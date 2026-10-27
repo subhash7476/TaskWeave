@@ -1,0 +1,157 @@
+import sys
+
+import pytest
+
+from claude_research_bridge.config import ConfigError, load_config
+
+
+@pytest.fixture
+def env(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    return {
+        "CLAUDE_BRIDGE_WORKSPACE": str(ws),
+        "CLAUDE_BIN": sys.executable,
+        "CLAUDE_BRIDGE_JOBS_DIR": str(tmp_path / "jobs"),
+    }
+
+
+def test_defaults(env):
+    cfg = load_config(env)
+    assert cfg.max_concurrent == 1
+    assert cfg.job_timeout_seconds == 1800
+    assert cfg.max_permission_mode == "read_only"
+    assert cfg.allow_web is False
+    assert cfg.pass_env == ()
+    assert cfg.auth_token is None
+    assert cfg.retention_days == 14
+    assert cfg.workspace.is_dir()
+
+
+def test_workspace_required():
+    with pytest.raises(ConfigError) as e:
+        load_config({"CLAUDE_BIN": sys.executable})
+    assert "CLAUDE_BRIDGE_WORKSPACE is required" in str(e.value)
+
+
+def test_workspace_missing(env, tmp_path):
+    env["CLAUDE_BRIDGE_WORKSPACE"] = str(tmp_path / "nope")
+    with pytest.raises(ConfigError, match="does not exist"):
+        load_config(env)
+
+
+def test_workspace_is_file(env, tmp_path):
+    f = tmp_path / "f.txt"
+    f.write_text("x")
+    env["CLAUDE_BRIDGE_WORKSPACE"] = str(f)
+    with pytest.raises(ConfigError, match="not a directory"):
+        load_config(env)
+
+
+def test_claude_bin_missing(env):
+    env["CLAUDE_BIN"] = "definitely-not-a-real-binary-xyz"
+    with pytest.raises(ConfigError, match="CLAUDE_BIN"):
+        load_config(env)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only shim handling")
+def test_cmd_shim_rejected_on_windows(env, tmp_path):
+    shim = tmp_path / "claude.cmd"
+    shim.write_text("@echo off\r\n")
+    env["CLAUDE_BIN"] = str(shim)
+    with pytest.raises(ConfigError, match="cmd.exe"):
+        load_config(env)
+
+
+def test_claude_not_on_path(env, monkeypatch):
+    del env["CLAUDE_BIN"]
+    monkeypatch.setattr("shutil.which", lambda *_a, **_k: None)
+    with pytest.raises(ConfigError, match="not found on PATH"):
+        load_config(env)
+
+
+def test_all_problems_reported_together(tmp_path):
+    with pytest.raises(ConfigError) as e:
+        load_config({"CLAUDE_BIN": "nope-xyz", "CLAUDE_BRIDGE_MAX_CONCURRENT": "zero"})
+    assert len(e.value.problems) == 3
+
+
+@pytest.mark.parametrize("name", [
+    "CLAUDE_BRIDGE_MAX_CONCURRENT", "CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS",
+])
+@pytest.mark.parametrize("bad", ["abc", "0", "-3", "1.5"])
+def test_bad_ints(env, name, bad):
+    env[name] = bad
+    with pytest.raises(ConfigError, match=name):
+        load_config(env)
+
+
+def test_int_overrides(env):
+    env.update({"CLAUDE_BRIDGE_MAX_CONCURRENT": "3", "CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS": "60"})
+    cfg = load_config(env)
+    assert (cfg.max_concurrent, cfg.job_timeout_seconds) == (3, 60)
+
+
+@pytest.mark.parametrize("mode", ["read_only", "read_write", "full_repository"])
+def test_max_permission_mode_accepted(env, mode):
+    env["CLAUDE_BRIDGE_MAX_PERMISSION_MODE"] = mode
+    assert load_config(env).max_permission_mode == mode
+
+
+@pytest.mark.parametrize("bad", ["full", "READ_ONLY", "admin", "true"])
+def test_max_permission_mode_rejected(env, bad):
+    env["CLAUDE_BRIDGE_MAX_PERMISSION_MODE"] = bad
+    with pytest.raises(ConfigError, match="MAX_PERMISSION_MODE"):
+        load_config(env)
+
+
+@pytest.mark.parametrize("raw,expected", [("true", "read_write"), ("YES", "read_write"), ("1", "read_write"),
+                                          ("false", "read_only"), ("0", "read_only"), ("off", "read_only")])
+def test_legacy_allow_edits_maps_to_ceiling(env, raw, expected):
+    env["CLAUDE_BRIDGE_ALLOW_EDITS"] = raw
+    cfg = load_config(env)
+    assert cfg.max_permission_mode == expected
+    assert any("deprecated" in w for w in cfg.warnings) is (expected == "read_write")
+
+
+def test_legacy_allow_edits_never_grants_full_repository(env):
+    env["CLAUDE_BRIDGE_ALLOW_EDITS"] = "true"
+    assert load_config(env).max_permission_mode != "full_repository"
+
+
+def test_explicit_ceiling_wins_over_legacy_flag(env):
+    env.update({"CLAUDE_BRIDGE_ALLOW_EDITS": "true", "CLAUDE_BRIDGE_MAX_PERMISSION_MODE": "read_only"})
+    assert load_config(env).max_permission_mode == "read_only"
+
+
+def test_allow_edits_garbage_rejected(env):
+    env["CLAUDE_BRIDGE_ALLOW_EDITS"] = "maybe"
+    with pytest.raises(ConfigError, match="ALLOW_EDITS"):
+        load_config(env)
+
+
+def test_web_and_pass_env_options(env):
+    env.update({"CLAUDE_BRIDGE_ALLOW_WEB": "true", "CLAUDE_BRIDGE_PASS_ENV": "AWS_PROFILE, AWS_REGION ,"})
+    cfg = load_config(env)
+    assert cfg.allow_web is True and cfg.pass_env == ("AWS_PROFILE", "AWS_REGION")
+
+
+def test_token_never_in_repr_or_errors(env):
+    env["CLAUDE_BRIDGE_AUTH_TOKEN"] = "s3cret-token-value"
+    cfg = load_config(env)
+    assert "s3cret" not in repr(cfg)
+    assert "s3cret" not in str(cfg)
+    env["CLAUDE_BRIDGE_MAX_CONCURRENT"] = "bad"
+    with pytest.raises(ConfigError) as e:
+        load_config(env)
+    assert "s3cret" not in str(e.value)
+
+
+def test_jobs_dir_inside_workspace_warns(env):
+    env["CLAUDE_BRIDGE_JOBS_DIR"] = str(__import__("pathlib").Path(env["CLAUDE_BRIDGE_WORKSPACE"]) / "jobs")
+    assert any("inside the workspace" in w for w in load_config(env).warnings)
+
+
+def test_default_jobs_dir_used(env):
+    del env["CLAUDE_BRIDGE_JOBS_DIR"]
+    assert "claude-research-bridge" in str(load_config(env).jobs_dir)

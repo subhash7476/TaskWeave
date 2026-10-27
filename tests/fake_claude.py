@@ -1,0 +1,97 @@
+"""Stub for the Claude CLI used by the automated tests. Never calls the real CLI.
+
+Behavior is selected with environment variables:
+
+  FAKE_CLAUDE_MODE        ok (default) | sleep | fail | large | grandchild | leak
+  FAKE_CLAUDE_DELAY       seconds to wait before acting (default 0)
+  FAKE_CLAUDE_SLEEP       seconds to sleep in sleep/grandchild modes (default 600)
+  FAKE_CLAUDE_EXIT        exit code for fail mode (default 3)
+  FAKE_CLAUDE_LARGE_BYTES size of the result text in large mode (default 200000)
+  FAKE_CLAUDE_PIDFILE     grandchild mode: file receiving "<own pid> <grandchild pid>"
+  FAKE_CLAUDE_HELP_OMIT   a flag name to leave out of --help (capability check tests)
+  FAKE_CLAUDE_ARGS_FILE   if set, argv/cwd/env-leak info is written here as JSON
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if "--version" in argv:
+        print("9.9.9 (Fake Claude)")
+        return 0
+    if "--help" in argv:
+        omit = os.environ.get("FAKE_CLAUDE_HELP_OMIT", "")
+        flags = ["--restricted", "--strict-mcp-config", "--permission-prompts", "--permission-mode",
+                 "--tools", "--allowedTools", "--disallowedTools", "--output-format"]
+        print("Usage: claude [options]\n" + "\n".join(f"  {x} <v>" for x in flags if x != omit))
+        return 0
+
+    args_file = os.environ.get("FAKE_CLAUDE_ARGS_FILE")
+    if args_file:
+        with open(args_file, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "argv": argv,
+                    "cwd": os.getcwd(),
+                    "bridge_env": sorted(k for k in os.environ if k.upper().startswith("CLAUDE_BRIDGE_")),
+                    "env_names": sorted(os.environ),
+                },
+                f,
+            )
+
+    time.sleep(float(os.environ.get("FAKE_CLAUDE_DELAY", "0")))
+    mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
+    long_sleep = float(os.environ.get("FAKE_CLAUDE_SLEEP", "600"))
+
+    if mode == "sleep":
+        print("partial output before timeout", flush=True)
+        time.sleep(long_sleep)
+        return 0
+
+    if mode == "fail":
+        print("something went wrong", file=sys.stderr, flush=True)
+        return int(os.environ.get("FAKE_CLAUDE_EXIT", "3"))
+
+    if mode == "leak":
+        print("debug: ANTHROPIC_API_KEY=sk-ant-abcdefghijklmnopqrstuvwxyz0123 Authorization: Bearer abc123def456ghi789",
+              file=sys.stderr, flush=True)
+        return 1
+
+    if mode == "grandchild":
+        child = subprocess.Popen(
+            [sys.executable, "-c", f"import time; time.sleep({long_sleep})"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        pidfile = os.environ.get("FAKE_CLAUDE_PIDFILE")
+        if pidfile:
+            with open(pidfile, "w", encoding="utf-8") as f:
+                f.write(f"{os.getpid()} {child.pid}")
+        print("spawned grandchild", flush=True)
+        time.sleep(long_sleep)
+        return 0
+
+    text = "BRIDGE_JOB_OK"
+    if mode == "large":
+        text = "x" * int(os.environ.get("FAKE_CLAUDE_LARGE_BYTES", "200000"))
+    print(
+        json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": False,
+                "result": text,
+                "session_id": "fake-session-id",
+                "modelUsage": {"fake-model": {"inputTokens": 1, "outputTokens": 1}},
+            }
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

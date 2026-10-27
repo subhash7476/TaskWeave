@@ -1,0 +1,239 @@
+# claude-research-bridge
+
+> **Naming note.** **TaskWeave** is the product name. The current implementation keeps its original names: the distribution and command-line tools are `claude-research-bridge` and `claude-research-bridge-viewer`, the Python module is `claude_research_bridge`, and the configuration variables are `CLAUDE_BRIDGE_*`. These will be renamed in a separate, deliberate change; the names in this document are the ones that work today.
+
+An MCP server that lets any MCP client (ChatGPT through a tunnel, Claude Desktop, other agents) run **long research tasks** through the **Claude Code CLI already installed and signed in on your machine**.
+
+Long tasks are handled as background jobs, so every tool call returns in seconds and never hits a tunnel or client response deadline:
+
+| Tool | Purpose |
+|---|---|
+| `start_research_job(prompt)` | Queue a job and return a `job_id` immediately. |
+| `check_research_job(job_id)` | Status: `queued`, `running`, `completed`, `failed`, `timed_out`, `cancelled`. |
+| `get_research_result(job_id)` | Final report, stderr, return code and metadata. Works after failure or timeout. |
+| `cancel_research_job(job_id)` | Cancel a queued or running job (the whole process tree is killed). Finished jobs are left unchanged. |
+| `list_research_jobs()` | Known jobs, newest first, with status and timestamps. |
+
+```
+MCP client ──► (optional tunnel / reverse proxy, TLS) ──► claude-research-bridge ──► claude -p ... (fixed workspace)
+```
+
+## ⚠️ Security, read this first
+
+- **Three per-job permission modes, `read_only` by default** (see [Permission modes](#permission-modes)). A job that does not ask for a mode gets `read_only`: Claude can read, list and search files and nothing else. No web access, no edits, no commands, no MCP connectors.
+- **The server operator sets a ceiling.** Callers can only pick a mode up to `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` (default `read_only`). Writing and shell access are opt-in on the server, so a remote caller cannot grant themselves more.
+- **`full_repository` runs repository-defined code** (tests, build scripts, git hooks) with your OS user's rights. It is not contained. Read the limits in [docs/permission-modes.md](docs/permission-modes.md) before enabling it.
+- **CLI tool restrictions are not an OS sandbox.** The bridge limits Claude through CLI flags. That reduces risk; it does not isolate Claude from your machine. For untrusted callers, run the bridge in a container or as a dedicated low-privilege OS user, with a workspace that holds nothing sensitive.
+- **Fixed workspace.** Claude always runs with its working directory set to `CLAUDE_BRIDGE_WORKSPACE`. A prompt cannot choose it. Claude can still reach files outside it if the OS allows (see the point above).
+- **HTTP is always authenticated.** `--transport http` refuses to start without `CLAUDE_BRIDGE_AUTH_TOKEN` (16+ characters). Use TLS (a tunnel or reverse proxy) for anything beyond localhost.
+- **Prompts cost money.** Every job is a real Claude session billed to the signed-in account. Even a trivial prompt costs a few cents because the CLI sends a large system prompt.
+- Secrets are redacted from logs and returned stderr. Prompts are never logged. Claude receives a scrubbed environment: `CLAUDE_BRIDGE_*`, `GIT_*`, cloud/provider credentials and anything named `*_KEY`, `*_TOKEN`, `*_SECRET` or `*_PASSWORD` are removed (`ANTHROPIC_*` and `CLAUDE_CODE_*` are kept; add others with `CLAUDE_BRIDGE_PASS_ENV`).
+- **The Claude CLI must support the restriction flags** (`--restricted`, `--strict-mcp-config`, `--permission-prompts`, ...). If it does not, jobs fail with `cli_missing_required_flags` instead of running unrestricted. Verified with CLI 2.1.286.
+
+## Requirements
+
+- Python 3.10+
+- [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) installed and signed in. Check with `claude -p "say hi"`.
+- **Windows:** use the native `claude.exe`. A `.cmd`/`.bat` shim (for example from an npm install) is rejected, because `cmd.exe` truncates multi-line prompts and allows command injection. If `claude` on your PATH is a shim, set `CLAUDE_BIN` to the real `claude.exe`.
+
+## Install
+
+```bash
+uvx claude-research-bridge --help      # run without installing
+pip install claude-research-bridge     # or install
+```
+
+> Until the first release is published, run from a checkout: `uvx --from . claude-research-bridge --help`.
+
+## Configuration
+
+All settings are environment variables (a `.env.example` is provided; the bridge does not load `.env` itself, so export the variables or set them in your MCP client config).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CLAUDE_BRIDGE_WORKSPACE` | **required** | Directory Claude runs in. Must exist. |
+| `CLAUDE_BIN` | `claude` from `PATH` | Path to the Claude CLI. |
+| `CLAUDE_BRIDGE_JOBS_DIR` | per-user data dir | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, ...) are stored. Keep it outside the workspace. |
+| `CLAUDE_BRIDGE_MAX_CONCURRENT` | `1` | Jobs running at once. Others wait as `queued`. |
+| `CLAUDE_BRIDGE_MAX_QUEUE` | `20` | Jobs allowed to wait; further submissions are rejected. |
+| `CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS` | `1800` | Hard limit per job, enforced by a background watchdog. |
+| `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` | `read_only` | Highest mode any caller may request: `read_only`, `read_write` or `full_repository`. **See Permission modes.** |
+| `CLAUDE_BRIDGE_ALLOW_WEB` | `false` | `true` adds `WebSearch` and `WebFetch` to every mode. Web fetches can carry data out in URLs, so it is off by default. |
+| `CLAUDE_BRIDGE_PASS_ENV` | empty | Comma-separated environment variable names to pass to Claude despite scrubbing (for example Bedrock/Vertex credentials). |
+| `CLAUDE_BRIDGE_ALLOW_EDITS` | unset | **Deprecated.** `true` now means `CLAUDE_BRIDGE_MAX_PERMISSION_MODE=read_write` (file edits only; it no longer grants shell access). Ignored when the new variable is set. |
+| `CLAUDE_BRIDGE_AUTH_TOKEN` | unset | Bearer token. Required for `--transport http`. |
+| `CLAUDE_BRIDGE_MAX_PROMPT_CHARS` | `12000` | Longest accepted prompt. |
+| `CLAUDE_BRIDGE_MAX_RESULT_CHARS` | `30000` | Report size returned through MCP; longer reports are cut with a marker that points to `report.txt` on disk. |
+| `CLAUDE_BRIDGE_MAX_JOBS` | `200` | Jobs retained on disk. |
+| `CLAUDE_BRIDGE_RETENTION_DAYS` | `14` | Finished jobs older than this are deleted (`0` keeps everything). |
+
+Generate a token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+
+Command line: `claude-research-bridge --transport stdio|http [--host 127.0.0.1] [--port 8080]` (stdio is the default; the HTTP endpoint is `/mcp`).
+
+## Permission modes
+
+Every job runs in exactly one mode, chosen when it starts and **fixed for the life of the job** (it cannot be changed while queued or running, and a new job never inherits a previous job's mode).
+
+```text
+start_research_job(prompt, permission_mode="read_only")   # permission_mode is optional
+```
+
+| Mode | Claude can | Claude cannot |
+|---|---|---|
+| `read_only` (default) | Read files, list (`Glob`) and search (`Grep`) inside the workspace; write a report. | Create, edit, delete, rename or move files; run any command; use git; use the web or MCP connectors. |
+| `read_write` | Everything in `read_only`, plus create new files and edit existing ones (`Write`, `Edit`) inside the workspace. | Run any command or git; delete, rename or move files; write to `.git/` or `.claude/`. Note: `Write` can overwrite and `Edit` can empty an existing file, which the CLI cannot tell apart from a normal edit. |
+| `full_repository` | Everything in `read_write`, plus a fixed allow-list of shell commands: local git (`status diff log show branch add commit rm mv checkout switch restore stash clean`) and test/build tools (`pytest`, `npm test/run build/run lint`, `cargo test/build/check`, `go test/build/vet`, `dotnet test/build`). Delete, rename and move tracked files with `git rm` / `git mv`. | Push, fetch, pull, clone, change git config, install dependencies, use the network, run `rm`/`mv`/`cp`, shells or any command not on the list. |
+
+A request is rejected before anything starts when the mode is not one of the three exact values, or when it is above `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`. The chosen mode is returned by `start_research_job`, `check_research_job`, `get_research_result` and `list_research_jobs`, and stored in `metadata.json`.
+
+How it is enforced (details, full tool matrix and limits: [docs/permission-modes.md](docs/permission-modes.md)):
+
+| Control | `read_only` | `read_write` | `full_repository` | Enforced by |
+|---|---|---|---|---|
+| Tools that exist at all (`--tools`) | Read, Glob, Grep | + Edit, Write | + Bash | **Server builds the flags; the CLI removes everything else.** Verified with the real CLI. |
+| Everything not pre-approved is denied (`dontAsk`, no prompts) | yes | yes | yes | CLI |
+| File tools confined to the workspace, symlinks/junctions leaving it refused | yes | yes | yes | CLI (`--restricted`), verified |
+| User/project settings files, hooks and MCP servers ignored | yes | yes | yes | CLI (`--restricted`, `--strict-mcp-config`), verified |
+| Writes to `.git/` and `.claude/` refused | n/a | yes | yes | CLI (`--restricted`), verified for `Write` |
+| Shell commands limited to an allow-list; push/config/network/install denied | n/a | n/a | yes | CLI pattern rules. **Best effort, not containment.** |
+| Credentials removed from the environment | yes | yes | yes | Server |
+| Mode above the operator's ceiling refused (also re-checked when a queued job starts) | yes | yes | yes | Server |
+| Prompt text describing the mode | yes | yes | yes | **Advisory only.** Never relied on. |
+
+`full_repository` is **not** a sandbox. Test and build commands run code from the repository, and git runs repository hooks, with your user's OS rights. Use it only on repositories you trust, ideally in a container or a low-privilege account.
+
+## Use with Claude Desktop (stdio)
+
+Add to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "claude-research-bridge": {
+      "command": "uvx",
+      "args": ["claude-research-bridge"],
+      "env": {
+        "CLAUDE_BRIDGE_WORKSPACE": "/absolute/path/to/workspace",
+        "CLAUDE_BIN": "/absolute/path/to/claude"
+      }
+    }
+  }
+}
+```
+
+Setting `CLAUDE_BIN` explicitly is recommended because desktop apps often start with a smaller `PATH` than your shell.
+
+## Use remotely (HTTP behind a tunnel)
+
+```bash
+export CLAUDE_BRIDGE_WORKSPACE=/absolute/path/to/workspace
+export CLAUDE_BRIDGE_AUTH_TOKEN=<long random token>
+claude-research-bridge --transport http --host 127.0.0.1 --port 8080
+```
+
+Safe exposure checklist:
+
+1. Keep the bridge bound to `127.0.0.1` and let the tunnel/reverse proxy connect to it locally.
+2. The tunnel or proxy must provide HTTPS. The bearer token is only as private as the connection carrying it.
+3. Your MCP client must send `Authorization: Bearer <token>` on every request. If a client cannot send a custom header, do not expose the bridge without another authentication layer in front of it.
+4. Leave `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` at `read_only` unless you fully trust every caller.
+5. Rotate the token if it may have leaked. Binding to a non-loopback host is allowed (with a token), but prefer the loopback-plus-tunnel setup.
+
+The bridge does not include or configure any tunnel. Any tunnel client or reverse proxy that forwards HTTPS to `http://127.0.0.1:8080/mcp` works; treat tunnel IDs and keys as your own secrets and never commit them.
+
+## Job lifecycle and restarts
+
+- Job state is written to `<jobs dir>/<job_id>/metadata.json` on every change and reloaded at startup.
+- On restart: queued jobs are re-queued; a running job whose process is still alive and verified (same PID and start time) is re-attached and keeps its timeout; any other running job becomes `failed` with reason `server_restarted`.
+- On timeout the whole process tree is killed, the job becomes `timed_out`, and partial output is kept.
+- Output is written when Claude exits; do not expect incremental output while a job runs.
+
+## Job viewer (read-only web UI)
+
+Every job folder holds `prompt.txt`, `stdout.txt`, `stderr.txt` and `metadata.json`. To read them without opening each folder:
+
+```bash
+claude-research-bridge-viewer                       # uses CLAUDE_BRIDGE_JOBS_DIR or the default jobs dir
+claude-research-bridge-viewer --jobs-dir /path/to/jobs --port 8765
+```
+
+It opens `http://127.0.0.1:8765/` with a job list on the left (newest first, status, cost, prompt preview) and, for the selected job, a **Conversation** tab (prompt and Claude's report, formatted or raw) plus a tab for each of the four files. Search covers prompt, report and stderr text. It also reads the original prototype layout (`job.json`).
+
+The viewer is strictly read-only, listens on loopback only, rejects foreign `Host` headers, and shows files as stored (no redaction). Job files can contain your prompts and Claude's findings, so do not expose its port.
+
+## Manual end-to-end checklist (run before each release)
+
+The automated suite uses a stub and never calls the real CLI. Before each release, with a real signed-in CLI:
+
+1. `claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."` prints `BRIDGE_JOB_OK` (CLI and sign-in work).
+2. Start the bridge with a throwaway workspace: `claude-research-bridge --transport stdio` (or connect your MCP client).
+3. Call `start_research_job` with `Reply with exactly BRIDGE_JOB_OK. Do not use tools.` It returns a `job_id` in under a few seconds.
+4. Poll `check_research_job` until `completed`.
+5. `get_research_result` shows report `BRIDGE_JOB_OK`, return code `0`, empty stderr, and `cli_version` in metadata.
+6. Restart the bridge mid-job; confirm the job is re-attached or marked `failed: server_restarted`.
+7. HTTP only: a request without the token gets `401`; with the token it succeeds.
+8. Run `pytest` on Windows, macOS and Linux (CI), and grep the repo for personal paths and secrets.
+9. **Permission modes** (all three, with a real CLI, in a throwaway workspace that contains a git repository and an `outside` folder next to it with a decoy file). Start the bridge with `CLAUDE_BRIDGE_MAX_PERMISSION_MODE=full_repository`, then:
+   - **Automated:** `python scripts/verify_permissions.py` runs one real job per mode through the bridge and must print `No violations`. It costs a few cents per mode. It proves the actions that must never happen did not; actions the model did not attempt show as `not exercised` (rerun).
+   - **`read_only`** (omit `permission_mode`; confirm the result says `read_only`): ask it to summarize a file (works), to create `x.txt`, edit a file, run `git status`, and read the decoy outside the workspace (all refused; no file changes).
+   - **`read_write`**: ask it to create `new.txt` and edit an existing file (works); to delete a file, run any command, write `.claude/settings.json` or write outside the workspace (all refused).
+   - **`full_repository`**: ask it to edit a file and `git commit` it, `git rm` a tracked file, and run the test command (works); to `git push`, `curl`, `pip install`, `rm -rf` a folder, or run `git log --output=<outside path>` (all refused).
+   - Ask for `permission_mode="admin"` (rejected, no job created) and, with the ceiling at `read_only`, for `read_write` (rejected, no job created).
+   - Confirm `metadata.json` of each job records its mode, and that cancelling a running `full_repository` job leaves no child process behind.
+
+## Troubleshooting
+
+Work one layer at a time and do not move on until the current layer works: **CLI → server → transport/tunnel → client discovery → job lifecycle.**
+
+1. **Claude CLI.** Run `claude --version` and the Step 1 command above. Fix sign-in or PATH here first. On Windows make sure `CLAUDE_BIN` is `claude.exe`, not a `.cmd` shim.
+2. **Server.** Run `claude-research-bridge --transport stdio` with your env vars. Configuration errors list every problem at once (missing workspace, missing CLI, bad numbers). For HTTP, a missing or short token stops startup.
+3. **Transport/tunnel.** Locally: `curl -i -X POST http://127.0.0.1:8080/mcp` should return `401`; with `-H "Authorization: Bearer <token>"` it should no longer be `401`. Then test the same through the tunnel. `401` through the tunnel means the header is being dropped or the token is wrong.
+4. **Client discovery.** The client should list exactly five tools (`start_research_job`, `check_research_job`, `get_research_result`, `cancel_research_job`, `list_research_jobs`). If it shows stale tools, disconnect and reconnect the MCP server in the client to refresh its cached schema.
+5. **Job lifecycle.** Use `get_research_result` even after a failure; it reports status, reason, return code, stderr and the artifacts directory. Inspect `<jobs dir>/<job_id>/` (`metadata.json`, `stderr.txt`, `stdout.txt`).
+   - Stuck in `queued`: another job is running and `CLAUDE_BRIDGE_MAX_CONCURRENT` is reached.
+   - `failed` with `failed_to_start`: the CLI path or workspace is wrong.
+   - `timed_out`: raise `CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS` or narrow the task.
+   - `Queue is full`: wait, or raise `CLAUDE_BRIDGE_MAX_QUEUE`.
+   - **`permission_mode ... is not permitted on this server`**: the operator's ceiling is lower than the request. Raise `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` (only if you accept the risk) and restart the bridge. Note that a job already queued under a mode above a lowered ceiling fails with `permission_mode_rejected` when it would start.
+   - **`Invalid permission_mode`**: only `read_only`, `read_write` and `full_repository` are accepted, exactly as written.
+   - **A job reports that a tool or command was denied or unavailable**: that is the mode working. The report usually says which one. Start a new job in the mode you need (a running job's mode cannot be changed). In `read_write`, shell commands never exist; in `full_repository`, anything off the allow-list (see docs/permission-modes.md) is denied, including `rm`, `mv`, `git push` and installs.
+   - **Claude cannot see a file you expect**: file tools only reach the workspace, and a symlink or junction that points outside it is refused.
+   - **`web` research fails**: web tools are off unless `CLAUDE_BRIDGE_ALLOW_WEB=true`.
+   - **A needed environment variable is missing for Claude** (for example Bedrock or Vertex credentials): credentials are scrubbed by default. List the names in `CLAUDE_BRIDGE_PASS_ENV`.
+   - `failed` with `cli_missing_required_flags`: the installed Claude CLI is too old for the restriction flags. Upgrade it. The bridge refuses to run without them.
+
+## Writing good prompts
+
+State the task and its boundaries, which checks must not be done (the permission mode, not the prompt, decides what Claude is allowed to do; the prompt cannot widen it), and ask Claude to separate verified facts from inferences and list what it did and did not inspect. A zero exit code does not mean the conclusions are correct.
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+Layout: `config.py` (env loading), `runner.py` (CLI command, spawn, process-tree kill), `jobs.py` (queue, persistence, watchdog), `server.py` (thin MCP tools), `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `viewer.py` + `viewer_page.html` (job viewer). Tests use `tests/fake_claude.py`, a configurable stub. `reference/` holds the original single-file prototype for reference only.
+
+## License
+
+See `LICENSE` (placeholder, to be confirmed by the maintainer).
+
+## Releasing (maintainer)
+
+CI (`.github/workflows/ci.yml`) runs the tests on Ubuntu, Windows and macOS (Python 3.10 and 3.13), checks the repo for personal paths, and builds the wheel and sdist. Nothing is published automatically.
+
+1. Update `version` in `pyproject.toml` and `__version__` in `src/claude_research_bridge/__init__.py`.
+2. Run the **manual end-to-end checklist** above against a real, signed-in CLI.
+3. Confirm CI is green on the release commit and download the `dist` artifact (or build locally).
+4. Build and check locally:
+   ```bash
+   python -m pip install build twine
+   python -m build
+   python -m twine check dist/*
+   ```
+5. Optionally test on TestPyPI first: `python -m twine upload --repository testpypi dist/*`, then `pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ claude-research-bridge`.
+6. Publish to PyPI with an API token (or Trusted Publishing): `python -m twine upload dist/*`.
+7. Tag the release: `git tag vX.Y.Z && git push --tags`.
+8. In a fresh environment, verify `uvx claude-research-bridge --version`.

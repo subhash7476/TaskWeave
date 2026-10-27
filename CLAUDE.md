@@ -1,0 +1,124 @@
+# CLAUDE.md: claude-research-bridge
+
+> **Status note.** This file is the original build brief that guided the implementation. The code has since moved on in a few places; where this file and the code differ, `README.md` and `docs/permission-modes.md` are authoritative. Main differences: `CLAUDE_BRIDGE_ALLOW_EDITS` was replaced by three per-job permission modes (`read_only`, `read_write`, `full_repository`) with an operator ceiling `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`; there are five tools (including `cancel_research_job` and `list_research_jobs`); and CLI 2.1.286 now accepts `--tools ""`. The product name is TaskWeave; the package, module and environment-variable names are still `claude-research-bridge` / `claude_research_bridge` / `CLAUDE_BRIDGE_*`.
+
+## What this project is
+
+A standalone, distributable MCP server that lets any MCP client (ChatGPT via a tunnel, Claude Desktop, other agents) run long research tasks through a locally installed, already-authenticated Claude Code CLI, using a background job model.
+
+It is a generalization of a working, machine-specific prototype. The prototype is in `reference/claude_research_job_server.py`. **Read it first.** It works; preserve its proven behavior (subprocess launch, stdin=DEVNULL, output capture, tool schema) and refactor from it rather than rewriting from scratch.
+
+## Tools exposed (keep these names and semantics)
+
+- `start_research_job(prompt)` -> returns `job_id` quickly (must never block on Claude finishing).
+- `check_research_job(job_id)` -> status: queued | running | completed | failed | timed_out | cancelled.
+- `get_research_result(job_id)` -> final report text, stderr, return code, metadata. Must work even after failure.
+
+Optional additions once the core is solid: `cancel_research_job(job_id)`, `list_research_jobs()`.
+
+## Why the job model exists
+
+A single synchronous `ask_claude` call exceeded the tunnel's response deadline on long tasks. Every tool call must return in seconds. Never reintroduce a blocking call.
+
+## Goals for this refactor
+
+1. **No hardcoded machine paths.** Everything configurable via env vars (and optionally a config file), with sensible defaults:
+   - `CLAUDE_BRIDGE_WORKSPACE`: the fixed working directory Claude runs in. **Required**, no default; fail fast with a clear message if unset or missing.
+   - `CLAUDE_BIN`: path to the CLI. Default: `shutil.which("claude")`.
+   - `CLAUDE_BRIDGE_JOBS_DIR`: default under the user's data dir (use `platformdirs`).
+   - `CLAUDE_BRIDGE_MAX_CONCURRENT`: default 1.
+   - `CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS`: default 1800.
+   - `CLAUDE_BRIDGE_ALLOW_EDITS`: default false (see Security).
+2. **Cross-platform.** Windows, macOS, Linux. Use `pathlib` everywhere, no shell string concatenation, and handle Windows process-tree termination properly (kill the child tree, not just the parent).
+3. **Persistent job state.** Write `metadata.json` per job directory on every state change; reload on startup. A server restart must not orphan jobs. Jobs that were `running` at restart become `failed` with reason `server_restarted` (or are re-attached if the PID is still alive and verifiable).
+4. **Real timeout watchdog.** A background task enforces the timeout independently of status polling. Terminate the process tree, mark `timed_out`, keep any partial output.
+5. **Configurable concurrency** with a queue. Excess jobs wait as `queued` rather than being rejected, up to a configurable queue limit.
+6. **Safe defaults.** See Security.
+7. **Two transports:** stdio (local clients) and streamable HTTP (remote use), selectable via CLI flag, e.g. `claude-research-bridge --transport stdio|http --host 127.0.0.1 --port 8080`.
+8. **Easy install:** `uvx claude-research-bridge` and `pip install claude-research-bridge` both work. Console-script entry point. No manual venv steps for the user.
+
+## Tech constraints
+
+- Python 3.10+. Use the MCP Python SDK pinned to the 1.x line (`mcp>=1.28,<2`). **MCP SDK 2.x broke the `FastMCP` import in the prototype environment; do not upgrade without verifying.**
+- Layout:
+
+```
+claude-research-bridge/
+├── pyproject.toml
+├── README.md
+├── CLAUDE.md
+├── LICENSE
+├── .gitignore
+├── .env.example
+├── reference/claude_research_job_server.py   # original prototype, read-only reference
+├── src/claude_research_bridge/
+│   ├── __init__.py
+│   ├── __main__.py     # CLI entry, argument parsing, transport selection
+│   ├── server.py       # FastMCP tool definitions only; thin
+│   ├── jobs.py         # JobManager: queue, launch, persistence, watchdog
+│   ├── runner.py       # builds the claude CLI command, spawns/terminates process trees
+│   └── config.py       # env/config loading and validation
+└── tests/
+    ├── fake_claude.py  # stub CLI used by tests
+    └── test_*.py
+```
+
+- Keep `server.py` thin; all logic lives in `jobs.py`, `runner.py`, `config.py` so it is unit-testable without MCP.
+- Job IDs: random (uuid4 hex), never sequential or guessable.
+- Validate `job_id` format before touching the filesystem (prevent path traversal).
+
+## Claude CLI invocation notes (learned the hard way)
+
+- Run non-interactively with `-p "<prompt>"` and a text/JSON output format; always pass `stdin=subprocess.DEVNULL` so it never waits for input.
+- `--tools ""` **fails** (the CLI requires a value). To block all tools, `--disallowedTools "*"` worked.
+- Verify current flag names against `claude --help` on the machine before relying on them; the CLI changes between versions. Detect and record the CLI version in job metadata.
+- Output may not be visible until the process exits; do not promise incremental output.
+
+## Security (this matters once strangers run it)
+
+- **Read-only by default.** Default to a restricted tool set that cannot edit files or run arbitrary commands. Editing or command execution requires explicit opt-in via `CLAUDE_BRIDGE_ALLOW_EDITS=true`, and the README must say so prominently.
+- **CLI tool restrictions are not an OS sandbox.** State this plainly in the README. Recommend running in a container or a dedicated low-privilege user for untrusted use.
+- **Fixed workspace.** Claude always runs with cwd = the configured workspace. The prompt cannot choose the workspace.
+- **HTTP transport must be authenticated.** Require a bearer token (`CLAUDE_BRIDGE_AUTH_TOKEN`) when `--transport http` is used; refuse to start on a non-loopback host without one. Compare tokens in constant time.
+- **Secrets.** Never log prompts or env vars that may contain keys. Redact the auth token and any `*_KEY` / `*_TOKEN` values in logs and error messages. Never write secrets into job metadata.
+- Bound prompt size and result size returned through MCP (truncate with a clear marker and a pointer to the file on disk).
+- Cap queue length and total jobs retained; add a cleanup policy for old job directories (configurable retention, default e.g. 14 days).
+
+## Testing
+
+- **Do not call the real Claude CLI in the automated suite.** It needs authentication and spends tokens. Use `tests/fake_claude.py`, a stub that can be configured (via env/args) to: print and exit 0; sleep past the timeout; exit nonzero with stderr; produce large output; spawn a grandchild process (to test tree-kill).
+- Point `CLAUDE_BIN` at the stub in tests.
+- Required test coverage: start/check/get happy path; failure path (get result still works); timeout enforced by the watchdog without polling; process-tree termination; concurrency limit and queueing; persistence across a simulated restart; invalid/path-traversal job IDs rejected; HTTP auth required and enforced; config validation errors are clear.
+- Run on a Windows/macOS/Linux matrix in GitHub Actions.
+- Add one **manual** end-to-end checklist in the README (real CLI, tiny prompt: "Reply with exactly BRIDGE_JOB_OK. Do not use tools.") that the maintainer runs before each release.
+
+## Task order (do these in sequence; commit after each)
+
+1. **Orientation.** Read `reference/claude_research_job_server.py`. Write a short summary of its behavior and any bugs or fragile spots into `docs/prototype-notes.md`. Do not change behavior yet.
+2. **Scaffold.** `pyproject.toml` (hatchling or setuptools, `src` layout, console script, pinned `mcp>=1.28,<2`), `.gitignore` (include `.env`, `jobs/`, `.venv/`), `.env.example`, LICENSE placeholder, empty package.
+3. **Config.** Implement `config.py` with validation and clear errors. Unit tests.
+4. **Runner.** Implement `runner.py`: command building, spawn, process-tree termination on every OS. Build `tests/fake_claude.py` alongside it. Unit tests.
+5. **Job manager.** Implement `jobs.py`: queue, concurrency, per-job directory and `metadata.json`, reload on startup, timeout watchdog. Unit tests including simulated restart and timeout.
+6. **MCP server.** Thin `server.py` exposing the three tools, then `__main__.py` with stdio. Test the MCP round-trip using the SDK's client against the stub.
+7. **HTTP transport + auth.** Add streamable HTTP with bearer-token enforcement and the non-loopback guard. Tests.
+8. **Safe-by-default tool restrictions.** Implement read-only default and the edit opt-in; test that the flags passed to the CLI differ by mode.
+9. **Housekeeping.** Retention/cleanup, size caps, log redaction. Tests.
+10. **Docs.** README with: what it is, install (`uvx`), config table, Claude Desktop config snippet, how to expose over a tunnel safely, the manual E2E checklist, security section, troubleshooting (adapt the one-layer-at-a-time approach: CLI -> server -> transport/tunnel -> client discovery -> job lifecycle).
+11. **CI and release.** GitHub Actions test matrix; build wheel and sdist; document the PyPI publish steps. Do not publish; the maintainer does that.
+12. **Optional.** `cancel_research_job`, `list_research_jobs`, MCPB desktop-extension manifest, Dockerfile (note the container needs the Claude CLI installed and authenticated).
+
+## Out of scope
+
+- The OpenAI tunnel client and its configuration. That is the user's own infrastructure, with their own tunnel ID and runtime key. The package must work without it (stdio, or HTTP behind any tunnel/reverse proxy). Document tunnel use as an example only.
+- Shipping any credential, tunnel ID, key, or personal path. Grep the repo for `D:\`, `tunnel_`, `CONTROL_PLANE`, and `C:\Users` before every commit; none may appear anywhere in the repository except in documents that quote these search patterns (this file, `docs/prototype-notes.md`) and the CI hygiene check. `reference/` was scrubbed of personal paths before the first publication.
+
+## Working agreements
+
+- Small commits, one task at a time, tests green before moving on.
+- If the prototype and this document disagree, stop and ask rather than guess.
+- If a CLI flag or SDK API behaves differently than assumed here, verify against the installed version and note it in `docs/prototype-notes.md`.
+- Never print or paste secrets in output, logs, or commit messages.
+
+## Definition of done
+
+`uvx claude-research-bridge --transport stdio` works in a fresh environment on Windows, macOS and Linux; the automated suite passes in CI on all three; the manual E2E checklist passes against a real authenticated CLI; no personal paths or secrets exist in the repo; and the README lets a new user go from zero to a working tool call without help.

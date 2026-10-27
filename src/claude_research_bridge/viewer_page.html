@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bridge Job Viewer</title>
+<style>
+  :root {
+    --bg:#f6f7f9; --panel:#ffffff; --text:#1c2128; --muted:#6a737d; --border:#d8dde3;
+    --accent:#3b6fd4; --sel:#e8effc; --code:#f0f2f5;
+    --ok:#1a7f37; --bad:#cf222e; --warn:#9a6700; --run:#0969da;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1318; --panel:#171c23; --text:#e3e8ee; --muted:#8b95a1; --border:#2b3340;
+            --accent:#6c9bff; --sel:#1e2a44; --code:#1f2630;
+            --ok:#3fb950; --bad:#f85149; --warn:#d29922; --run:#58a6ff; }
+  }
+  * { box-sizing:border-box; }
+  html,body { height:100%; margin:0; }
+  body { background:var(--bg); color:var(--text); font:14px/1.5 system-ui,Segoe UI,Roboto,sans-serif; display:flex; flex-direction:column; }
+  header { display:flex; gap:10px; align-items:center; padding:10px 16px; background:var(--panel); border-bottom:1px solid var(--border); }
+  header h1 { font-size:15px; margin:0 8px 0 0; white-space:nowrap; }
+  header input[type=search] { flex:1; max-width:520px; padding:7px 10px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); }
+  header label { color:var(--muted); font-size:12px; white-space:nowrap; }
+  button { background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit; }
+  button:hover { border-color:var(--accent); }
+  .layout { flex:1; display:flex; min-height:0; }
+  aside { width:380px; min-width:260px; border-right:1px solid var(--border); overflow:auto; background:var(--panel); }
+  main { flex:1; overflow:auto; padding:16px 20px 40px; min-width:0; }
+  .count { padding:8px 14px; color:var(--muted); font-size:12px; border-bottom:1px solid var(--border); position:sticky; top:0; background:var(--panel); }
+  .job { padding:10px 14px; border-bottom:1px solid var(--border); cursor:pointer; }
+  .job:hover { background:var(--bg); }
+  .job.sel { background:var(--sel); }
+  .job .top { display:flex; justify-content:space-between; gap:8px; font-size:12px; color:var(--muted); }
+  .job .pv { margin-top:3px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-word; }
+  .badge { font-size:11px; font-weight:600; padding:1px 7px; border-radius:10px; border:1px solid currentColor; text-transform:uppercase; letter-spacing:.3px; }
+  .completed { color:var(--ok); } .failed,.timed_out,.failed_to_start { color:var(--bad); }
+  .running,.queued { color:var(--run); } .cancelled,.unknown { color:var(--warn); }
+  .chips { display:flex; flex-wrap:wrap; gap:6px 14px; color:var(--muted); font-size:12px; margin:6px 0 14px; }
+  .chips b { color:var(--text); font-weight:600; }
+  h2 { font-size:16px; margin:0; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .id { font-family:ui-monospace,Consolas,monospace; font-size:12px; color:var(--muted); }
+  .tabs { display:flex; gap:2px; border-bottom:1px solid var(--border); margin-bottom:14px; flex-wrap:wrap; }
+  .tab { padding:7px 14px; cursor:pointer; border:1px solid transparent; border-bottom:none; border-radius:6px 6px 0 0; color:var(--muted); }
+  .tab.on { background:var(--panel); border-color:var(--border); color:var(--text); font-weight:600; position:relative; top:1px; }
+  .tab small { color:var(--muted); font-weight:400; margin-left:4px; }
+  .block { background:var(--panel); border:1px solid var(--border); border-radius:8px; margin-bottom:16px; overflow:hidden; }
+  .block > .bh { display:flex; justify-content:space-between; align-items:center; padding:8px 12px; border-bottom:1px solid var(--border); font-weight:600; font-size:13px; gap:8px; }
+  .block > .bh .tools { display:flex; gap:6px; }
+  .block > .bh .tools button { font-size:12px; padding:2px 8px; }
+  .body { padding:12px 16px; }
+  pre.raw { margin:0; padding:12px 16px; white-space:pre-wrap; word-break:break-word; font:12.5px/1.55 ui-monospace,Consolas,monospace; }
+  .md h1,.md h2,.md h3,.md h4 { margin:1em 0 .4em; line-height:1.3; }
+  .md h1 { font-size:1.35em; } .md h2 { font-size:1.2em; } .md h3 { font-size:1.05em; }
+  .md p { margin:.5em 0; } .md ul,.md ol { margin:.4em 0 .4em 1.4em; padding:0; }
+  .md code { background:var(--code); padding:1px 5px; border-radius:4px; font:12.5px ui-monospace,Consolas,monospace; }
+  .md pre { background:var(--code); padding:10px 12px; border-radius:6px; overflow:auto; }
+  .md pre code { background:none; padding:0; }
+  .md table { border-collapse:collapse; margin:.6em 0; display:block; overflow:auto; }
+  .md th,.md td { border:1px solid var(--border); padding:4px 10px; text-align:left; }
+  .md blockquote { margin:.5em 0; padding-left:12px; border-left:3px solid var(--border); color:var(--muted); }
+  .md hr { border:none; border-top:1px solid var(--border); }
+  .empty { color:var(--muted); padding:60px 20px; text-align:center; }
+  .note { color:var(--warn); font-size:12px; padding:6px 12px; }
+  kbd { background:var(--code); border:1px solid var(--border); border-radius:4px; padding:0 5px; font-size:11px; }
+  @media (max-width:800px) { .layout{flex-direction:column;} aside{width:100%;max-height:40vh;} }
+</style>
+</head>
+<body>
+<header>
+  <h1>Bridge Job Viewer</h1>
+  <input id="q" type="search" placeholder="Search prompts, reports, stderr, job id…  (press / to focus)">
+  <label><input id="auto" type="checkbox" checked> auto-refresh</label>
+  <button id="refresh">Refresh</button>
+</header>
+<div class="layout">
+  <aside id="list"></aside>
+  <main id="detail"><div class="empty">Select a job on the left.</div></main>
+</div>
+
+<script>
+"use strict";
+const $ = (s, el=document) => el.querySelector(s);
+let jobs = [], listData = {count:0, jobs:[], jobs_dir:""}, selected = null, tab = "conv", detail = null, rendered = {prompt:false, report:true};
+
+function el(tag, props={}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k,v] of Object.entries(props)) {
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const kid of kids) if (kid != null) e.append(kid);
+  return e;
+}
+const fmtTime = iso => { if (!iso) return "—"; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString(); };
+const fmtBytes = n => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" : (n/1048576).toFixed(1) + " MB";
+function fmtDur(a, b) {
+  if (!a || !b) return "—"; const s = (new Date(b) - new Date(a)) / 1000; if (isNaN(s)) return "—";
+  return s < 60 ? s.toFixed(0) + "s" : Math.floor(s/60) + "m " + Math.round(s%60) + "s";
+}
+
+/* ---- tiny, safe markdown renderer: everything is escaped first, no raw HTML or links ---- */
+const esc = s => s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+function inline(s) {
+  s = esc(s);
+  const codes = [];
+  s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return "\u0000" + (codes.length-1) + "\u0000"; });
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => "<code>" + codes[+i] + "</code>");
+}
+function markdown(src) {
+  const lines = src.replace(/\r\n/g, "\n").split("\n"); const out = []; let i = 0;
+  while (i < lines.length) {
+    const ln = lines[i];
+    if (/^```/.test(ln)) {
+      const buf = []; i++; while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]); i++;
+      out.push("<pre><code>" + esc(buf.join("\n")) + "</code></pre>"); continue;
+    }
+    let m;
+    if ((m = ln.match(/^(#{1,4})\s+(.*)$/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); i++; continue; }
+    if (/^\s*([-*_])\1\1+\s*$/.test(ln)) { out.push("<hr>"); i++; continue; }
+    if (/^\s*>/.test(ln)) { const b=[]; while (i<lines.length && /^\s*>/.test(lines[i])) b.push(lines[i++].replace(/^\s*>\s?/,"")); out.push("<blockquote>"+inline(b.join(" "))+"</blockquote>"); continue; }
+    if (/^\s*\|.*\|\s*$/.test(ln) && i+1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i+1])) {
+      const row = l => l.trim().replace(/^\||\|$/g,"").split("|").map(c => c.trim());
+      let t = "<table><thead><tr>" + row(ln).map(c => "<th>"+inline(c)+"</th>").join("") + "</tr></thead><tbody>"; i += 2;
+      while (i<lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) t += "<tr>" + row(lines[i++]).map(c => "<td>"+inline(c)+"</td>").join("") + "</tr>";
+      out.push(t + "</tbody></table>"); continue;
+    }
+    if (/^\s*([-*+]|\d+\.)\s+/.test(ln)) {
+      const ordered = /^\s*\d+\./.test(ln); const items = [];
+      while (i<lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) items.push("<li>"+inline(lines[i++].replace(/^\s*([-*+]|\d+\.)\s+/,""))+"</li>");
+      out.push((ordered?"<ol>":"<ul>") + items.join("") + (ordered?"</ol>":"</ul>")); continue;
+    }
+    if (!ln.trim()) { i++; continue; }
+    const p = []; while (i<lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*([-*+]|\d+\.)\s|\s*>|\s*\|)/.test(lines[i])) p.push(lines[i++]);
+    out.push("<p>" + inline(p.join(" ")) + "</p>");
+  }
+  return out.join("\n");
+}
+
+/* ---- list ---- */
+async function loadList() {
+  const q = $("#q").value.trim();
+  const r = await fetch("/api/jobs" + (q ? "?q=" + encodeURIComponent(q) : ""));
+  listData = await r.json(); jobs = listData.jobs; renderList(listData);
+}
+function renderList(data) {
+  const box = $("#list"); box.replaceChildren(el("div", {class:"count", text: `${data.count} job${data.count===1?"":"s"} — ${data.jobs_dir}`}));
+  for (const j of jobs) {
+    const cost = j.cost_usd != null ? " · $" + j.cost_usd.toFixed(2) : "";
+    box.append(el("div", {class: "job" + (j.job_id === selected ? " sel" : ""), onclick: () => select(j.job_id)},
+      el("div", {class:"top"}, el("span", {class:"badge " + j.status, text: j.status}), el("span", {text: fmtTime(j.created_at) + cost})),
+      el("div", {class:"pv", text: j.preview || "(no prompt)"}),
+      el("div", {class:"id", text: j.job_id.slice(0, 8)})));
+  }
+  if (!jobs.length) box.append(el("div", {class:"empty", text:"No matching jobs."}));
+}
+
+/* ---- detail ---- */
+async function select(id) {
+  selected = id; location.hash = id; renderList(listData);
+  await loadDetail();
+}
+async function loadDetail() {
+  if (!selected) return;
+  const r = await fetch("/api/jobs/" + selected);
+  if (!r.ok) { $("#detail").replaceChildren(el("div", {class:"empty", text:"Job not found."})); return; }
+  detail = await r.json(); renderDetail();
+}
+function copyBtn(getText) {
+  const b = el("button", {text:"Copy"});
+  b.addEventListener("click", async () => { try { await navigator.clipboard.writeText(getText()); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1200); } catch { b.textContent = "Failed"; } });
+  return b;
+}
+function textBlock(title, text, key, truncated, size) {
+  const body = el("div");
+  const draw = () => {
+    body.replaceChildren();
+    if (!text) { body.append(el("div", {class:"body", text:"(empty)"})); return; }
+    if (rendered[key]) body.append(Object.assign(el("div", {class:"body md"}), {innerHTML: markdown(text)}));
+    else body.append(el("pre", {class:"raw", text}));
+  };
+  const toggle = key ? el("button", {text: rendered[key] ? "Show raw" : "Show formatted", onclick: () => { rendered[key] = !rendered[key]; toggle.textContent = rendered[key] ? "Show raw" : "Show formatted"; draw(); }}) : null;
+  draw();
+  const wrap = el("div", {class:"block"},
+    el("div", {class:"bh"}, el("span", {text: title}), el("span", {class:"tools"}, toggle, copyBtn(() => text))));
+  if (truncated) wrap.append(el("div", {class:"note", text:`Showing the first part only (file is ${fmtBytes(size)}).`}));
+  wrap.append(body); return wrap;
+}
+function renderDetail() {
+  const d = detail, s = d.summary, root = $("#detail");
+  root.replaceChildren();
+  const metaName = Object.keys(d.files).find(n => n === "metadata.json" || n === "job.json");
+  root.append(el("h2", {}, el("span", {class:"badge " + s.status, text: s.status}), "Job ", el("span", {class:"id", text: s.job_id})));
+  const chip = (k, v) => el("span", {}, k + ": ", el("b", {text: v}));
+  root.append(el("div", {class:"chips"},
+    chip("started", fmtTime(s.started_at || s.created_at)), chip("duration", fmtDur(s.started_at, s.finished_at)),
+    chip("exit code", s.return_code == null ? "—" : String(s.return_code)), chip("mode", s.mode || "—"),
+    chip("model", s.models.join(", ") || "—"), chip("cost", s.cost_usd != null ? "$" + s.cost_usd.toFixed(3) : "—"),
+    s.reason ? chip("reason", s.reason) : null));
+  const tabs = [["conv","Conversation"]];
+  for (const n of ["prompt.txt","stdout.txt","stderr.txt"]) tabs.push([n, n, d.files[n] ? fmtBytes(d.files[n].size) : "missing"]);
+  if (metaName) tabs.push([metaName, metaName, fmtBytes(d.files[metaName].size)]);
+  const bar = el("div", {class:"tabs"});
+  for (const [id, label, sub] of tabs) bar.append(el("div", {class:"tab" + (tab === id ? " on" : ""), onclick: () => { tab = id; renderDetail(); }}, label, sub ? el("small", {text: sub}) : null));
+  root.append(bar);
+  if (tab === "conv") {
+    root.append(textBlock("Prompt  (ChatGPT → Claude)", d.prompt, "prompt", d.files["prompt.txt"]?.truncated, d.files["prompt.txt"]?.size));
+    const rep = textBlock("Report  (Claude → ChatGPT)" + (d.envelope_ok ? "" : "  — raw output"), d.report, "report", d.files["stdout.txt"]?.truncated, d.files["stdout.txt"]?.size);
+    root.append(rep);
+    if (d.files["stderr.txt"]?.text) root.append(textBlock("stderr", d.files["stderr.txt"].text, null));
+  } else {
+    const f = d.files[tab]; if (!f) { root.append(el("div", {class:"empty", text:"File not present."})); return; }
+    let text = f.text; if (tab.endsWith(".json")) { try { text = JSON.stringify(JSON.parse(f.text), null, 2); } catch {} }
+    root.append(textBlock(tab, text, null, f.truncated, f.size));
+  }
+}
+
+/* ---- wiring ---- */
+let timer; $("#q").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(loadList, 250); });
+$("#refresh").addEventListener("click", () => { loadList(); loadDetail(); });
+document.addEventListener("keydown", e => { if (e.key === "/" && document.activeElement !== $("#q")) { e.preventDefault(); $("#q").focus(); } });
+setInterval(() => { if ($("#auto").checked && !document.hidden) { loadList(); if (detail && ["running","queued"].includes(detail.summary.status)) loadDetail(); } }, 4000);
+window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (/^[0-9a-f]{32}$/.test(h) && h !== selected) select(h); });
+loadList().then(() => { const h = location.hash.slice(1); if (/^[0-9a-f]{32}$/.test(h)) select(h); else if (jobs.length) select(jobs[0].job_id); });
+</script>
+</body>
+</html>
