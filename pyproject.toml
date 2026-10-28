@@ -36,6 +36,7 @@ packages = ["src/claude_research_bridge"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/src", "/tests", "/docs", "/scripts", "/README.md", "/LICENSE", "/pyproject.toml", "/.env.example"]
+exclude = ["/docs/prototype-notes.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
