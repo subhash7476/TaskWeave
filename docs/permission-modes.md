@@ -90,8 +90,8 @@ every command it runs have your OS user's rights.
    `CLAUDE_BRIDGE_PASS_ENV`). The allow-list has no command that prints the environment, and `echo $VAR` was denied
    in probes, but a test script can read it.
 8. **Re-verify on CLI upgrades.** Behaviour comes from CLI 2.1.286. Run `scripts/verify_permissions.py` after any upgrade.
-9. A job's own `metadata.json`/`prompt.txt` live in the jobs directory; keep it outside the workspace (a warning is
-   logged otherwise) so Claude cannot read other jobs.
+9. A job's own `metadata.json`/`prompt.txt` live in the jobs directory. Startup rejects a jobs directory inside the
+   workspace so Claude cannot read other jobs.
 
 ## Evidence (real CLI 2.1.286, Windows, throwaway directories)
 

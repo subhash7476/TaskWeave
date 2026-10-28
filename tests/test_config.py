@@ -25,6 +25,13 @@ def test_defaults(env):
     assert cfg.pass_env == ()
     assert cfg.auth_token is None
     assert cfg.retention_days == 14
+    assert cfg.provider == "claude"
+    assert cfg.max_stdout_bytes == 10_000_000
+    assert cfg.max_stderr_bytes == 1_000_000
+    assert cfg.max_artifacts == 50
+    assert cfg.max_inline_artifact_bytes == 1_000_000
+    assert cfg.max_inline_artifact_response_bytes == 2_000_000
+    assert cfg.max_attachments == 10
     assert cfg.workspace.is_dir()
 
 
@@ -92,6 +99,14 @@ def test_int_overrides(env):
     assert (cfg.max_concurrent, cfg.job_timeout_seconds) == (3, 60)
 
 
+def test_inline_response_budget_env(env):
+    env["CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES"] = "4096"
+    assert load_config(env).max_inline_artifact_response_bytes == 4096
+    env["CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES"] = "0"
+    with pytest.raises(ConfigError, match="MAX_INLINE_ARTIFACT_RESPONSE_BYTES"):
+        load_config(env)
+
+
 @pytest.mark.parametrize("mode", ["read_only", "read_write", "full_repository"])
 def test_max_permission_mode_accepted(env, mode):
     env["CLAUDE_BRIDGE_MAX_PERMISSION_MODE"] = mode
@@ -147,9 +162,64 @@ def test_token_never_in_repr_or_errors(env):
     assert "s3cret" not in str(e.value)
 
 
-def test_jobs_dir_inside_workspace_warns(env):
+def test_jobs_dir_inside_workspace_rejected(env):
     env["CLAUDE_BRIDGE_JOBS_DIR"] = str(__import__("pathlib").Path(env["CLAUDE_BRIDGE_WORKSPACE"]) / "jobs")
-    assert any("inside the workspace" in w for w in load_config(env).warnings)
+    with pytest.raises(ConfigError, match="must not be inside"):
+        load_config(env)
+
+
+def test_jobs_dir_nested_inside_workspace_rejected(env):
+    env["CLAUDE_BRIDGE_JOBS_DIR"] = str(
+        __import__("pathlib").Path(env["CLAUDE_BRIDGE_WORKSPACE"]) / "a" / "b" / "jobs"
+    )
+    with pytest.raises(ConfigError, match="must not be inside"):
+        load_config(env)
+
+
+def test_jobs_dir_equal_to_workspace_rejected(env):
+    env["CLAUDE_BRIDGE_JOBS_DIR"] = env["CLAUDE_BRIDGE_WORKSPACE"]
+    with pytest.raises(ConfigError, match="must not be inside"):
+        load_config(env)
+
+
+def test_jobs_dir_outside_workspace_accepted(env, tmp_path):
+    env["CLAUDE_BRIDGE_JOBS_DIR"] = str(tmp_path / "separate" / "jobs")
+    cfg = load_config(env)
+    assert cfg.jobs_dir == (tmp_path / "separate" / "jobs").resolve()
+
+
+def test_jobs_dir_dotdot_resolving_outside_is_accepted(env, tmp_path):
+    ws = __import__("pathlib").Path(env["CLAUDE_BRIDGE_WORKSPACE"])
+    env["CLAUDE_BRIDGE_JOBS_DIR"] = str(ws / ".." / "jobs")
+    assert load_config(env).jobs_dir == (tmp_path / "jobs").resolve()
+
+
+def test_jobs_dir_symlink_inside_workspace_is_rejected(env, tmp_path):
+    import os
+
+    ws = __import__("pathlib").Path(env["CLAUDE_BRIDGE_WORKSPACE"])
+    target = ws / "nested"
+    target.mkdir()
+    link = tmp_path / "job-link"
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlink creation is not available: {exc}")
+    env["CLAUDE_BRIDGE_JOBS_DIR"] = str(link)
+    with pytest.raises(ConfigError, match="must not be inside"):
+        load_config(env)
+
+
+def test_provider_defaults_to_claude(env):
+    assert load_config(env).provider == "claude"
+    env["CLAUDE_BRIDGE_PROVIDER"] = "claude"
+    assert load_config(env).provider == "claude"
+
+
+def test_unknown_provider_rejected_in_this_release(env):
+    env["CLAUDE_BRIDGE_PROVIDER"] = "codex"
+    with pytest.raises(ConfigError, match="must be 'claude'"):
+        load_config(env)
 
 
 def test_default_jobs_dir_used(env):

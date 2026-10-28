@@ -105,3 +105,20 @@ def test_wrap_prompt_modes():
     assert "READ-ONLY" not in runner.wrap_prompt("task", "read_write")
     assert "READ-ONLY" not in runner.wrap_prompt("task", "full_repository")
     assert "task" in runner.wrap_prompt("task", "read_only")
+
+
+class _BrokenStatPath:
+    name = "stdout.txt"
+
+    def stat(self):
+        raise OSError(13, "Permission denied")
+
+
+def test_output_exceeded_stat_failure_is_explicit():
+    with pytest.raises(runner.TruncationError, match="Could not inspect"):
+        runner.output_exceeded(_BrokenStatPath(), 100)
+
+
+def test_truncate_output_stat_failure_is_explicit():
+    with pytest.raises(runner.TruncationError, match="Could not inspect"):
+        runner.truncate_output(_BrokenStatPath(), 100, "stdout")

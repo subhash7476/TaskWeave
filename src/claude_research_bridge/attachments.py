@@ -1,0 +1,302 @@
+"""Safe attachment validation and job-local staging.
+
+This release accepts attachment bytes only. It never accepts a client-supplied
+filesystem path, and it does not create provider-visible workspace copies.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import json
+import os
+import re
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+from .pathing import is_link_like, resolves_within
+from .providers.base import AttachmentRequest
+
+ALLOWED_MEDIA_TYPES: dict[str, str] = {
+    "text/plain": ".txt",
+    "text/markdown": ".md",
+    "text/csv": ".csv",
+    "application/pdf": ".pdf",
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+
+_TEXT_TYPES = {"text/plain", "text/markdown", "text/csv"}
+_IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+_ALLOWED_KEYS = {"filename", "media_type", "data_base64", "sha256"}
+_WINDOWS_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+_HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+class AttachmentError(Exception):
+    """A user-facing attachment validation or staging error."""
+
+
+@dataclass(frozen=True)
+class ValidatedAttachment:
+    filename: str
+    media_type: str
+    data: bytes
+    sha256: str
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _clean_filename(filename: object, max_chars: int) -> str:
+    if not isinstance(filename, str) or not filename.strip():
+        raise AttachmentError("Attachment filename must be a non-empty string.")
+    if filename != filename.strip() or "\x00" in filename:
+        raise AttachmentError("Attachment filename contains invalid whitespace or NUL bytes.")
+    if "/" in filename or "\\" in filename:
+        raise AttachmentError("Attachment filename must not contain a path.")
+    if any(ord(ch) < 32 for ch in filename):
+        raise AttachmentError("Attachment filename contains control characters.")
+    if len(filename) > max_chars:
+        raise AttachmentError(f"Attachment filename exceeds {max_chars} characters.")
+    if filename in (".", "..") or filename.endswith((" ", ".")):
+        raise AttachmentError("Attachment filename is not a safe regular filename.")
+    stem = filename.split(".", 1)[0].upper()
+    if stem in _WINDOWS_RESERVED:
+        raise AttachmentError("Attachment filename uses a reserved Windows device name.")
+    return filename
+
+
+def _decode_base64(value: object, max_bytes: int) -> bytes:
+    if not isinstance(value, str) or not value:
+        raise AttachmentError("Attachment data_base64 must be a non-empty string.")
+    # Reject obviously oversized encoded input before allocating the decoded bytes.
+    max_encoded = ((max_bytes + 2) // 3) * 4 + 4
+    if len(value) > max_encoded:
+        raise AttachmentError(f"Attachment exceeds the {max_bytes}-byte limit.")
+    try:
+        data = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        raise AttachmentError("Invalid base64 attachment data.") from None
+    if len(data) > max_bytes:
+        raise AttachmentError(f"Attachment exceeds the {max_bytes}-byte limit.")
+    return data
+
+
+def _looks_like(media_type: str, data: bytes) -> bool:
+    if media_type == "application/pdf":
+        return data.startswith(b"%PDF-")
+    if media_type == "image/png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if media_type == "image/jpeg":
+        return data.startswith(b"\xff\xd8\xff")
+    if media_type == "image/gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if media_type == "image/webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if media_type in _TEXT_TYPES:
+        if b"\x00" in data:
+            return False
+        try:
+            data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            return False
+        return True
+    return False
+
+
+def _verify_signature(media_type: str, data: bytes) -> None:
+    if not _looks_like(media_type, data):
+        raise AttachmentError(
+            f"Attachment content does not match the declared media type {media_type!r}."
+        )
+
+
+def coerce_requests(raw: object) -> tuple[AttachmentRequest, ...]:
+    """Convert the MCP JSON shape into typed requests without accepting paths."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise AttachmentError("attachments must be a list.")
+    out: list[AttachmentRequest] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise AttachmentError("Each attachment must be an object.")
+        extra = set(item) - _ALLOWED_KEYS
+        if extra:
+            raise AttachmentError(
+                "Attachment contains unsupported fields: " + ", ".join(sorted(extra))
+            )
+        out.append(
+            AttachmentRequest(
+                filename=item.get("filename"),  # type: ignore[arg-type]
+                media_type=item.get("media_type"),  # type: ignore[arg-type]
+                data_base64=item.get("data_base64"),  # type: ignore[arg-type]
+                sha256=item.get("sha256"),  # type: ignore[arg-type]
+            )
+        )
+    return tuple(out)
+
+
+class AttachmentStore:
+    def __init__(self, config: Any):
+        self.config = config
+
+    def validate_inputs(self, requests: Iterable[AttachmentRequest]) -> list[ValidatedAttachment]:
+        requests = list(requests)
+        if len(requests) > self.config.max_attachments:
+            raise AttachmentError(
+                f"Too many attachments: {len(requests)} > {self.config.max_attachments}."
+            )
+        validated: list[ValidatedAttachment] = []
+        total = 0
+        for request in requests:
+            filename = _clean_filename(request.filename, self.config.max_attachment_filename_chars)
+            if not isinstance(request.media_type, str):
+                raise AttachmentError("Attachment media_type must be a string.")
+            media_type = request.media_type.split(";", 1)[0].strip().lower()
+            if media_type not in ALLOWED_MEDIA_TYPES:
+                raise AttachmentError(
+                    f"Unsupported attachment media type {request.media_type!r}. "
+                    "Allowed: " + ", ".join(sorted(ALLOWED_MEDIA_TYPES))
+                )
+            data = _decode_base64(request.data_base64, self.config.max_attachment_bytes)
+            if not data:
+                raise AttachmentError("Attachment is empty.")
+            _verify_signature(media_type, data)
+            total += len(data)
+            if total > self.config.max_total_attachment_bytes:
+                raise AttachmentError(
+                    f"Total attachment bytes exceed {self.config.max_total_attachment_bytes}."
+                )
+            digest = hashlib.sha256(data).hexdigest()
+            if request.sha256 is not None:
+                if not isinstance(request.sha256, str) or not _HEX64.fullmatch(request.sha256):
+                    raise AttachmentError("Attachment sha256 must be 64 hexadecimal characters.")
+                if digest.lower() != request.sha256.lower():
+                    raise AttachmentError("Attachment sha256 does not match the supplied content.")
+            validated.append(
+                ValidatedAttachment(
+                    filename=filename,
+                    media_type=media_type,
+                    data=data,
+                    sha256=digest,
+                )
+            )
+        return validated
+
+    @staticmethod
+    def _require_inside(path: Path, job_root: Path) -> None:
+        if is_link_like(path) or not resolves_within(path, job_root):
+            raise AttachmentError("Attachment storage path left the job directory.")
+
+    def stage(self, job_dir: Path, attachments: Iterable[ValidatedAttachment]) -> list[dict[str, Any]]:
+        """Write canonical attachment bytes under the job directory.
+
+        Every target must resolve inside the job directory (not merely inside the
+        attachment directory), and symlinks/junctions are refused at both levels.
+        The metadata file contains no content. Storage names are server-generated;
+        display names are sanitized separately.
+        """
+        job_dir = Path(job_dir)
+        attachments = list(attachments)
+        if not attachments:
+            return []
+
+        if job_dir.exists() or is_link_like(job_dir):
+            if is_link_like(job_dir):
+                raise AttachmentError("Job directory must not be a symlink or junction.")
+            if not job_dir.is_dir():
+                raise AttachmentError("Job path is not a directory.")
+        else:
+            job_dir.mkdir(parents=True, exist_ok=True)
+        # Re-check after creation: a concurrent replacement must not be trusted.
+        if is_link_like(job_dir):
+            raise AttachmentError("Job directory must not be a symlink or junction.")
+        job_root = job_dir.resolve()
+        if not job_root.is_dir():
+            raise AttachmentError("Job directory is not a directory.")
+
+        attachment_dir = job_dir / "attachments"
+        if attachment_dir.exists() or is_link_like(attachment_dir):
+            if is_link_like(attachment_dir):
+                raise AttachmentError(
+                    "Attachment directory must not be a symlink or junction."
+                )
+            if not attachment_dir.is_dir():
+                raise AttachmentError("Attachment path exists but is not a directory.")
+        else:
+            attachment_dir.mkdir()
+        if is_link_like(attachment_dir):
+            raise AttachmentError(
+                "Attachment directory must not be a symlink or junction."
+            )
+        expected_dir = job_root / "attachments"
+        if attachment_dir.resolve() != expected_dir or not resolves_within(
+            attachment_dir.resolve(), job_root
+        ):
+            raise AttachmentError("Attachment directory resolves outside the job directory.")
+
+        metadata: list[dict[str, Any]] = []
+        written: list[Path] = []
+        try:
+            for attachment in attachments:
+                suffix = ALLOWED_MEDIA_TYPES[attachment.media_type]
+                storage_name = f"{uuid.uuid4().hex}{suffix}"
+                target = attachment_dir / storage_name
+                tmp = target.with_suffix(target.suffix + ".tmp")
+                self._require_inside(target.parent, job_root)
+                self._require_inside(tmp, job_root)
+                with open(tmp, "xb") as handle:
+                    written.append(tmp)
+                    handle.write(attachment.data)
+                os.replace(tmp, target)
+                written.pop()  # the temp name no longer exists
+                written.append(target)
+                self._require_inside(target, job_root)
+                if hashlib.sha256(target.read_bytes()).hexdigest() != attachment.sha256:
+                    raise AttachmentError("Stored attachment bytes failed checksum verification.")
+                metadata.append(
+                    {
+                        "attachment_id": uuid.uuid4().hex,
+                        "filename": attachment.filename,
+                        "media_type": attachment.media_type,
+                        "size_bytes": len(attachment.data),
+                        "sha256": attachment.sha256,
+                        "stored_name": storage_name,
+                        "created_at": _now(),
+                        "status": "staged",
+                    }
+                )
+            manifest = job_dir / "attachments.json"
+            tmp = manifest.with_suffix(".json.tmp")
+            self._require_inside(tmp, job_root)
+            self._require_inside(manifest, job_root)
+            with open(tmp, "w", encoding="utf-8") as handle:
+                written.append(tmp)
+                json.dump({"job_id": job_dir.name, "attachments": metadata}, handle, indent=2)
+            os.replace(tmp, manifest)
+            written.remove(tmp)
+            self._require_inside(manifest, job_root)
+            return metadata
+        except Exception:
+            for path in written:
+                # Never unlink through a link or outside the job directory.
+                if is_link_like(path) or not resolves_within(path, job_root):
+                    continue
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            raise

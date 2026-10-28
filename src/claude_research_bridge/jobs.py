@@ -23,7 +23,11 @@ from typing import Any
 import psutil
 
 from . import permissions, runner
+from .artifacts import ArtifactError, ArtifactStore
+from .attachments import AttachmentError, AttachmentStore, coerce_requests
 from .config import Config
+from .providers.base import JobRequest, ProviderError, ProviderOutput
+from .providers.registry import ProviderRegistry
 from .redaction import redact, secret_values
 
 log = logging.getLogger("claude_research_bridge.jobs")
@@ -48,6 +52,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _safe_filesystem_error(exc: BaseException) -> str:
+    """A client-facing persistence error without paths or raw filesystem text."""
+    return f"filesystem_error:{type(exc).__name__}"
+
+
 def _parse(ts: str | None) -> datetime | None:
     try:
         return datetime.fromisoformat(ts) if ts else None
@@ -56,23 +65,38 @@ def _parse(ts: str | None) -> datetime | None:
 
 
 class JobManager:
-    def __init__(self, config: Config, poll_interval: float = 0.25, start_watchdog: bool = True):
+    def __init__(
+        self,
+        config: Config,
+        poll_interval: float = 0.25,
+        start_watchdog: bool = True,
+        providers: ProviderRegistry | None = None,
+    ):
         self.config = config
         self.poll_interval = poll_interval
         self.jobs_dir = config.jobs_dir
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._probe_lock = threading.Lock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._procs: dict[str, subprocess.Popen] = {}
         self._queue: deque[str] = deque()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_cleanup = 0.0
-        self._cli_version: str | None = None
-        self._cli_version_checked = False
-        self._cli_missing_flags: list[str] | None = None
+        self.providers = providers or ProviderRegistry.from_config(config)
+        self.artifacts = ArtifactStore(config)
+        self.attachments = AttachmentStore(config)
+        self._provider_capabilities: dict[str, list[str]] = {}
+        self._provider_versions: dict[str, str | None] = {}
         self._recover()
-        self._dispatch()
+        try:
+            self._dispatch()
+        except OSError:
+            # A filesystem failure while starting a recovered queued job must
+            # not prevent the manager (and its watchdog) from starting. The job
+            # is never marked successful here; a restart can recover it.
+            log.exception("initial dispatch failed with a filesystem error")
         if start_watchdog:
             self.start()
 
@@ -153,18 +177,120 @@ class JobManager:
             self._jobs[meta["job_id"]] = meta
         for meta in found:
             job_id, status = meta["job_id"], meta.get("status")
+            unknown_provider = self._unknown_recovered_provider(meta)
+            if unknown_provider is not None:
+                try:
+                    self._fail_unknown_recovered_provider(job_id, unknown_provider)
+                except OSError as exc:
+                    log.exception("could not persist unknown-provider recovery for %s", job_id)
+                    self._mark_recovery_persistence_failure(
+                        job_id, FAILED, "unknown_provider_after_restart", exc
+                    )
+                continue
             if status == QUEUED:
                 if self._file(job_id, "prompt.txt").exists():
                     self._queue.append(job_id)
                 else:
-                    self._finish(job_id, FAILED, reason="prompt_missing_after_restart")
+                    try:
+                        self._finish(
+                            job_id, FAILED, reason="prompt_missing_after_restart"
+                        )
+                    except OSError as exc:
+                        log.exception("could not persist prompt recovery for %s", job_id)
+                        self._mark_recovery_persistence_failure(
+                            job_id, FAILED, "prompt_missing_after_restart", exc
+                        )
             elif status == RUNNING:
                 pid = meta.get("pid")
                 if pid and runner.is_same_process(pid, meta.get("pid_create_time")):
                     log.info("re-attached to running job %s", job_id)
-                    self._save(job_id, reattached=True)
+                    try:
+                        self._save(job_id, reattached=True)
+                    except OSError:
+                        # The process is still alive and remains tracked in
+                        # memory; only the informational reattach flag was not
+                        # durable. The original on-disk state still says RUNNING,
+                        # so a later restart will re-attach again.
+                        log.exception("could not persist reattach flag for %s", job_id)
                 else:
-                    self._finish(job_id, FAILED, reason="server_restarted")
+                    try:
+                        self._finish(job_id, FAILED, reason="server_restarted")
+                    except OSError as exc:
+                        log.exception("could not persist restart outcome for %s", job_id)
+                        self._mark_recovery_persistence_failure(
+                            job_id, FAILED, "server_restarted", exc
+                        )
+        # Warm the CLI probes before launch so the first queued job does not run
+        # slow subprocesses while the manager lock is held.
+        for queued_id in list(self._queue):
+            try:
+                self._probe_provider(self._provider_for(self._jobs[queued_id]))
+            except (ProviderError, OSError):
+                pass
+
+    def _unknown_recovered_provider(self, meta: dict[str, Any]) -> object | None:
+        """A non-empty provider that this release cannot run, or None when valid.
+
+        Missing/empty provider metadata keeps the legacy Claude meaning.
+        """
+        value = meta.get("provider")
+        if value is None or value == "":
+            return None
+        if isinstance(value, str) and self.providers.has(value):
+            return None
+        return value
+
+    def _fail_unknown_recovered_provider(self, job_id: str, value: object) -> None:
+        shown = value if isinstance(value, str) else type(value).__name__
+        with self._lock:
+            self._procs.pop(job_id, None)
+            self._save(
+                job_id,
+                status=FAILED,
+                reason="unknown_provider_after_restart",
+                error=(
+                    f"Recovered job metadata records unsupported provider {shown!r}; "
+                    "its output will not be parsed as Claude."
+                ),
+                finished_at=_now(),
+                termination_pending=False,
+                pending_terminal_status=None,
+                pending_terminal_reason=None,
+            )
+
+    def _mark_recovery_persistence_failure(
+        self,
+        job_id: str,
+        desired_status: str,
+        desired_reason: str,
+        exc: OSError,
+    ) -> None:
+        """Keep a non-successful in-memory outcome when recovery cannot be saved.
+
+        The on-disk metadata is deliberately left untouched: it is the durable
+        state a later restart can retry from. No new process is launched and no
+        success state is invented. The in-memory record is degraded to the
+        intended terminal status and marks that persistence is pending.
+        """
+        with self._lock:
+            self._procs.pop(job_id, None)
+            meta = self._jobs[job_id]
+            meta.update(
+                status=desired_status,
+                reason=desired_reason,
+                error=(
+                    "Recovery outcome could not be persisted; the job is not "
+                    "reported as successful."
+                ),
+                finished_at=meta.get("finished_at") or _now(),
+                recovery_pending=True,
+                recovery_desired_status=desired_status,
+                recovery_desired_reason=desired_reason,
+                recovery_persistence_error=_safe_filesystem_error(exc),
+                termination_pending=False,
+                pending_terminal_status=None,
+                pending_terminal_reason=None,
+            )
 
     # ------------------------------------------------------------------ dispatch
 
@@ -175,14 +301,60 @@ class JobManager:
         with self._lock:
             while self._queue and len(self._running_ids()) < self.config.max_concurrent:
                 job_id = self._queue.popleft()
-                if self._jobs.get(job_id, {}).get("status") == QUEUED:
+                if self._jobs.get(job_id, {}).get("status") != QUEUED:
+                    continue
+                try:
                     self._launch(job_id)
+                except OSError:
+                    log.exception("dispatching job %s failed with a filesystem error", job_id)
+                    # Keep a job that never reached a terminal state recoverable.
+                    # Break instead of spinning on a persistent filesystem fault;
+                    # the next watchdog pass attempts dispatch again.
+                    if self._jobs.get(job_id, {}).get("status") == QUEUED:
+                        self._queue.append(job_id)
+                    break
 
-    def _get_cli_version(self) -> str | None:
-        if not self._cli_version_checked:
-            self._cli_version = runner.get_cli_version(self.config.claude_bin)
-            self._cli_version_checked = True
-        return self._cli_version
+    def _job_provider(self, meta: dict[str, Any]) -> str:
+        """Old jobs without provider metadata are Claude jobs.
+
+        A non-empty provider is returned as-is even if unknown, so display never
+        silently rewrites it to Claude. Recovery fails such jobs explicitly.
+        """
+        value = meta.get("provider")
+        if value is None or value == "":
+            return "claude"
+        return value if isinstance(value, str) else "unknown"
+
+    def _job_model(self, meta: dict[str, Any]) -> str | None:
+        value = meta.get("model")
+        return value if isinstance(value, str) and value else None
+
+    def _provider_for(self, meta: dict[str, Any]):
+        return self.providers.get(self._job_provider(meta))
+
+    def _probe_provider(self, provider) -> None:
+        """Run slow CLI probes at most once per provider.
+
+        Called before the manager lock is taken (submit/recovery). The separate
+        probe lock prevents duplicate concurrent ``--help``/``--version`` calls
+        without serializing job state changes behind them.
+        """
+        with self._probe_lock:
+            if provider.id not in self._provider_capabilities:
+                missing = provider.preflight(self.config)
+                version = provider.version(self.config)
+                self._provider_capabilities[provider.id] = missing
+                self._provider_versions[provider.id] = version
+
+    def _provider_preflight(self, provider) -> list[str]:
+        if provider.id not in self._provider_capabilities:
+            self._probe_provider(provider)
+        return self._provider_capabilities[provider.id]
+
+    def _provider_version(self, provider) -> str | None:
+        if provider.id not in self._provider_versions:
+            self._probe_provider(provider)
+        return self._provider_versions[provider.id]
 
     def _job_mode(self, meta: dict[str, Any]) -> str:
         """The mode recorded for a job. Missing (jobs from older versions) means read_only;
@@ -197,45 +369,87 @@ class JobManager:
             mode = self._job_mode(meta)
             # Re-checked at launch: the ceiling may have been lowered since the job was queued.
             permissions.check_allowed(mode, self.config.max_permission_mode)
+            provider = self._provider_for(meta)
+            request = JobRequest(
+                prompt=self._file(job_id, "prompt.txt").read_text(encoding="utf-8"),
+                permission_mode=mode,
+                provider_id=provider.id,
+                model=self._job_model(meta),
+            )
+            provider.validate(request, self.config)
         except permissions.ModeError as exc:
             self._finish(job_id, FAILED, reason="permission_mode_rejected", error=str(exc))
             return
-        if self._cli_missing_flags is None:
-            try:
-                self._cli_missing_flags = runner.missing_cli_flags(self.config.claude_bin)
-            except OSError as exc:
-                self._finish(job_id, FAILED, reason="failed_to_start",
-                             error=f"{type(exc).__name__}: could not run Claude CLI")
-                return
-        if self._cli_missing_flags:
+        except ProviderError as exc:
+            reason = exc.code if exc.code in {
+                "permission_mode_rejected", "invalid_model", "unsupported_attachment",
+                "unsupported_provider_option", "unknown_provider",
+            } else "failed_to_start"
+            self._finish(job_id, FAILED, reason=reason, error=exc.message)
+            return
+        except OSError as exc:
+            log.exception("launch preparation failed for job %s", job_id)
             self._finish(
-                job_id, FAILED, reason="cli_missing_required_flags",
-                error="Claude CLI does not advertise required flags: "
-                + ", ".join(self._cli_missing_flags) + ". Upgrade the CLI; the bridge fails closed.",
+                job_id, FAILED, reason="failed_to_start",
+                error=f"filesystem_error:{type(exc).__name__}",
             )
             return
         try:
-            raw = self._file(job_id, "prompt.txt").read_text(encoding="utf-8")
-            cmd = runner.build_command(
-                self.config.claude_bin, runner.wrap_prompt(raw, mode), mode, self.config.allow_web
+            missing = self._provider_preflight(provider)
+        except OSError as exc:
+            self._finish(
+                job_id, FAILED, reason="failed_to_start",
+                error=f"{type(exc).__name__}: could not run {provider.display_name} CLI",
             )
-            version = self._get_cli_version()
+            return
+        if missing:
+            self._finish(
+                job_id, FAILED, reason="cli_missing_required_flags",
+                error=f"{provider.display_name} CLI does not advertise required flags: "
+                + ", ".join(missing) + ". Upgrade the CLI; the bridge fails closed.",
+            )
+            return
+        try:
+            version = self._provider_version(provider)
+            launch = provider.build_launch(request, self.config)
             proc = runner.spawn(
-                cmd, self.config.workspace,
+                launch.argv, launch.cwd,
                 self._file(job_id, "stdout.txt"), self._file(job_id, "stderr.txt"),
-                pass_env=self.config.pass_env,
+                env=launch.env, env_is_final=True,
             )
         except Exception as exc:
             self._finish(job_id, FAILED, reason="failed_to_start",
-                         error=f"{type(exc).__name__}: could not start Claude CLI")
+                         error=f"{type(exc).__name__}: could not start {provider.display_name} CLI")
             log.warning("job %s failed to start: %s", job_id, type(exc).__name__)
             return
         self._procs[job_id] = proc
-        self._save(
-            job_id, status=RUNNING, started_at=_now(), pid=proc.pid,
-            pid_create_time=runner.process_create_time(proc.pid), cli_version=version,
-            available_tools=",".join(permissions.policy_for(mode, self.config.allow_web).tools),
-        )
+        try:
+            self._save(
+                job_id, status=RUNNING, started_at=_now(), pid=proc.pid,
+                pid_create_time=runner.process_create_time(proc.pid), cli_version=version,
+                provider=provider.id, model=request.model,
+                available_tools=",".join(provider.available_tools(request, self.config)),
+            )
+        except OSError as exc:
+            log.exception("filesystem error while recording launch of job %s", job_id)
+            try:
+                runner.terminate_tree_verified(proc.pid)
+            except Exception:
+                log.exception("could not stop job %s after persistence failure", job_id)
+            self._procs.pop(job_id, None)
+            self._jobs[job_id].update(
+                status=FAILED,
+                reason="failed_to_start",
+                error=f"filesystem_error:{type(exc).__name__}",
+                finished_at=_now(),
+                report_persisted=False,
+                report_persistence_error=_safe_filesystem_error(exc),
+            )
+            try:
+                self._save(job_id)
+            except OSError:
+                log.exception("could not persist failed launch state for job %s", job_id)
+            return
 
     # ------------------------------------------------------------------ completion
 
@@ -243,8 +457,94 @@ class JobManager:
         started = _parse(meta.get("started_at"))
         return (datetime.now(timezone.utc) - started).total_seconds() if started else 0.0
 
+    def _output_over_limit(self, job_id: str) -> bool:
+        return (
+            runner.output_exceeded(self._file(job_id, "stdout.txt"), self.config.max_stdout_bytes)
+            or runner.output_exceeded(self._file(job_id, "stderr.txt"), self.config.max_stderr_bytes)
+        )
+
+    def _output_limit_state(self, job_id: str) -> tuple[bool, str | None]:
+        """Return (over_limit, inspection_error) without conflating stat failure."""
+        try:
+            return self._output_over_limit(job_id), None
+        except runner.TruncationError as exc:
+            return False, str(exc)
+
+    def _fail_output_inspection(self, job_id: str, message: str) -> None:
+        """A safely uninspectable output must never become a successful job."""
+        if self._terminate(job_id):
+            self._finish(
+                job_id,
+                FAILED,
+                reason="output_inspection_failed",
+                error="Captured output could not be inspected safely; the run is not reported as successful.",
+                output_truncation_error=message,
+            )
+        else:
+            self._mark_termination_pending(
+                job_id,
+                FAILED,
+                "output_inspection_failed",
+                "Captured output could not be inspected and the process tree could not be "
+                "confirmed stopped; will retry.",
+            )
+
+    def _truncate_outputs(self, job_id: str) -> tuple[bool, bool, list[str]]:
+        errors: list[str] = []
+        results: list[bool] = []
+        for name, limit in (
+            ("stdout.txt", self.config.max_stdout_bytes),
+            ("stderr.txt", self.config.max_stderr_bytes),
+        ):
+            label = name.split(".", 1)[0]
+            try:
+                results.append(runner.truncate_output(self._file(job_id, name), limit, label))
+            except runner.TruncationError as exc:
+                results.append(False)
+                errors.append(str(exc))
+        return results[0], results[1], errors
+
+    def _mark_termination_pending(
+        self, job_id: str, status: str, reason: str, error: str
+    ) -> None:
+        """Record a failed stop without pretending the process is gone."""
+        self._save(
+            job_id,
+            termination_pending=True,
+            termination_error=error,
+            pending_terminal_status=status,
+            pending_terminal_reason=reason,
+        )
+
     def _check_running(self, job_id: str) -> None:
         meta = self._jobs[job_id]
+        over_limit, inspection_error = self._output_limit_state(job_id)
+        if inspection_error is not None:
+            self._fail_output_inspection(job_id, inspection_error)
+            return
+        if over_limit:
+            if self._terminate(job_id):
+                proc_after = self._procs.get(job_id)
+                return_code = proc_after.poll() if proc_after is not None else None
+                stdout_truncated, stderr_truncated, truncation_errors = self._truncate_outputs(job_id)
+                self._finish(
+                    job_id, FAILED, reason="output_limit_exceeded",
+                    error=(
+                        f"Captured output exceeded the configured limits "
+                        f"(stdout {self.config.max_stdout_bytes}, stderr {self.config.max_stderr_bytes} bytes)."
+                    ),
+                    return_code=return_code,
+                    stdout_truncated=stdout_truncated,
+                    stderr_truncated=stderr_truncated,
+                    output_truncation_error="; ".join(truncation_errors) or None,
+                )
+            else:
+                self._mark_termination_pending(
+                    job_id, FAILED, "output_limit_exceeded",
+                    "Captured output exceeded the configured limit, but the process tree "
+                    "could not be confirmed stopped; will retry.",
+                )
+            return
         proc = self._procs.get(job_id)
         if proc is not None:
             rc = proc.poll()
@@ -255,11 +555,38 @@ class JobManager:
 
         if alive:
             if self._elapsed(meta) > self.config.job_timeout_seconds:
-                self._terminate(job_id)
-                self._finish(
-                    job_id, TIMED_OUT, reason="timeout",
-                    error=f"Job exceeded {self.config.job_timeout_seconds} seconds and was terminated.",
-                )
+                if self._terminate(job_id):
+                    stdout_truncated, stderr_truncated, truncation_errors = self._truncate_outputs(job_id)
+                    self._finish(
+                        job_id, TIMED_OUT, reason="timeout",
+                        error=f"Job exceeded {self.config.job_timeout_seconds} seconds and was terminated.",
+                        stdout_truncated=stdout_truncated,
+                        stderr_truncated=stderr_truncated,
+                        output_truncation_error="; ".join(truncation_errors) or None,
+                    )
+                else:
+                    self._mark_termination_pending(
+                        job_id, TIMED_OUT, "timeout",
+                        f"Job exceeded {self.config.job_timeout_seconds} seconds, but the "
+                        "process tree could not be confirmed stopped; will retry.",
+                    )
+            return
+
+        pending_status = meta.get("pending_terminal_status")
+        if pending_status in {FAILED, TIMED_OUT, CANCELLED}:
+            reason = meta.get("pending_terminal_reason") or "termination_failed"
+            stdout_truncated, stderr_truncated, truncation_errors = self._truncate_outputs(job_id)
+            self._finish(
+                job_id, pending_status, reason=reason,
+                error=meta.get("termination_error"),
+                return_code=rc,
+                stdout_truncated=stdout_truncated,
+                stderr_truncated=stderr_truncated,
+                output_truncation_error="; ".join(truncation_errors) or None,
+                termination_pending=False,
+                pending_terminal_status=None,
+                pending_terminal_reason=None,
+            )
             return
 
         if proc is None:
@@ -269,59 +596,191 @@ class JobManager:
                          reason=None if rc == 0 else "nonzero_exit")
 
     def _finish_unknown_exit(self, job_id: str) -> None:
-        text, payload = self._read_report(job_id)
-        ok = isinstance(payload, dict) and payload.get("type") == "result" and not payload.get("is_error")
+        over_limit, inspection_error = self._output_limit_state(job_id)
+        if inspection_error is not None:
+            self._fail_output_inspection(job_id, inspection_error)
+            return
+        if over_limit:
+            if self._terminate(job_id):
+                stdout_truncated, stderr_truncated, truncation_errors = self._truncate_outputs(job_id)
+                self._finish(
+                    job_id, FAILED, reason="output_limit_exceeded", return_code=None,
+                    error="Captured output exceeded the configured limits after restart.",
+                    stdout_truncated=stdout_truncated,
+                    stderr_truncated=stderr_truncated,
+                    output_truncation_error="; ".join(truncation_errors) or None,
+                )
+            else:
+                self._mark_termination_pending(
+                    job_id, FAILED, "output_limit_exceeded",
+                    "Captured output exceeded the configured limit after restart, but the "
+                    "process could not be confirmed stopped; will retry.",
+                )
+            return
+        output = self._read_output(job_id)
+        ok = output.envelope_success is True
         self._finish(job_id, COMPLETED if ok else FAILED, return_code=None,
                      reason=None if ok else "exit_unknown_after_restart")
 
-    def _terminate(self, job_id: str) -> None:
+    def _terminate(self, job_id: str) -> bool:
+        """Stop the job's process tree and return True only when that is confirmed."""
         proc = self._procs.get(job_id)
         pid = proc.pid if proc else self._jobs[job_id].get("pid")
-        if pid:
-            runner.terminate_tree(pid)
+        if not pid:
+            return True
+        try:
+            stopped = runner.terminate_tree_verified(pid)
+        except Exception:
+            log.exception("process-tree termination raised for job %s", job_id)
+            stopped = False
         if proc is not None:
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                pass
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            if proc.poll() is None:
+                stopped = False
+        return stopped
 
-    def _read_report(self, job_id: str) -> tuple[str, Any]:
-        """Return (report text, parsed JSON envelope or None) from stdout.txt."""
+    def _read_output(self, job_id: str) -> ProviderOutput:
+        """Read a bounded stdout and let the job's provider normalize it."""
+        raw, truncated = runner.read_text_bounded(
+            self._file(job_id, "stdout.txt"), self.config.max_stdout_bytes
+        )
+        if truncated:
+            raw += (
+                f"\n[TRUNCATED: stdout exceeded the {self.config.max_stdout_bytes}-byte read limit]"
+            )
+        if not raw:
+            return ProviderOutput(report="", envelope_success=None)
         try:
-            raw = self._file(job_id, "stdout.txt").read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return "", None
+            provider = self._provider_for(self._jobs[job_id])
+        except ProviderError:
+            log.warning("job %s has an unknown provider; refusing Claude fallback", job_id)
+            return ProviderOutput(
+                report=raw, envelope_success=None, error_code="unknown_provider"
+            )
         try:
-            payload = json.loads(raw)
-        except json.JSONDecodeError:
-            return raw, None
-        if isinstance(payload, dict) and payload.get("type") == "result":
-            result = payload.get("result")
-            return (result if isinstance(result, str) else ""), payload
-        return raw, payload
+            return provider.parse_output(raw)
+        except Exception:
+            log.exception("provider output parsing failed for job %s", job_id)
+            return ProviderOutput(report=raw, envelope_success=None)
 
     def _finish(self, job_id: str, status: str, **fields: Any) -> None:
         with self._lock:
             if self._jobs[job_id]["status"] in TERMINAL:
                 return
             self._procs.pop(job_id, None)
-            if self._file(job_id, "stdout.txt").exists():
-                text, payload = self._read_report(job_id)
-                if status == COMPLETED and isinstance(payload, dict) and payload.get("is_error"):
+            provider_id = self._job_provider(self._jobs[job_id])
+            stdout_truncated, stderr_truncated, truncation_errors = self._truncate_outputs(job_id)
+            if stdout_truncated or stderr_truncated:
+                fields.setdefault("stdout_truncated", stdout_truncated)
+                fields.setdefault("stderr_truncated", stderr_truncated)
+                if status == COMPLETED:
                     status = FAILED
-                    fields["reason"] = "claude_reported_error"
-                self._file(job_id, "report.txt").write_text(text, encoding="utf-8")
-                if isinstance(payload, dict):
-                    usage = payload.get("modelUsage")
-                    if isinstance(usage, dict):
-                        fields["models_used"] = sorted(str(k) for k in usage)
-                    if isinstance(payload.get("session_id"), str):
-                        fields["claude_session_id"] = payload["session_id"]
+                    fields["reason"] = "output_limit_exceeded"
+                    fields["error"] = (
+                        f"Captured output exceeded the configured limits "
+                        f"(stdout {self.config.max_stdout_bytes}, stderr {self.config.max_stderr_bytes} bytes)."
+                    )
+            if truncation_errors:
+                message = "; ".join(truncation_errors)
+                fields["output_truncation_error"] = message
+                if status == COMPLETED:
+                    status = FAILED
+                    fields["reason"] = "output_truncation_failed"
+                    fields["error"] = (
+                        "Output truncation failed: output exceeded its limit but could not "
+                        f"be truncated; the run is not reported as successful. {message}"
+                    )
+                else:
+                    existing = fields.get("error")
+                    fields["error"] = (
+                        (existing + " " if existing else "")
+                        + f"Output truncation failed: {message}"
+                    )
+            output = self._read_output(job_id)
+            if status == COMPLETED and output.envelope_success is False:
+                status = FAILED
+                fields["reason"] = output.error_code or "provider_reported_error"
+            persistence_error: str | None = None
+            report_persisted = False
+            if self._file(job_id, "stdout.txt").exists():
+                try:
+                    self._file(job_id, "report.txt").write_text(
+                        output.report, encoding="utf-8"
+                    )
+                except OSError as exc:
+                    log.exception("report persistence failed for job %s", job_id)
+                    persistence_error = _safe_filesystem_error(exc)
+                else:
+                    report_persisted = True
+            else:
+                persistence_error = "report_source_missing"
+            fields["report_persisted"] = report_persisted
+            fields["report_persistence_error"] = persistence_error
+            if persistence_error is not None:
+                if status == COMPLETED:
+                    status = FAILED
+                    fields["reason"] = "report_write_failed"
+                    fields["error"] = (
+                        "The run completed but its result could not be persisted to "
+                        "report.txt; it is not reported as successful."
+                    )
+                else:
+                    existing = fields.get("error")
+                    fields["error"] = (
+                        (existing + " " if existing else "")
+                        + "The result could not be persisted to report.txt."
+                    )
+            if output.models_used:
+                fields["models_used"] = list(output.models_used)
+            if output.session_id:
+                fields["session_id"] = output.session_id
+                if provider_id == "claude":
+                    fields["claude_session_id"] = output.session_id
+            fields.setdefault("termination_pending", False)
+            fields.setdefault("pending_terminal_status", None)
+            fields.setdefault("pending_terminal_reason", None)
             self._save(job_id, status=status, finished_at=_now(), **fields)
+            try:
+                self.artifacts.finalize(
+                    self.job_dir(job_id),
+                    provider=provider_id,
+                    job_status=status,
+                    reason=self._jobs[job_id].get("reason"),
+                )
+            except Exception as exc:
+                # Keep full diagnostics in the local log, but never send raw
+                # filesystem exception text (which can include absolute paths)
+                # to MCP clients.
+                log.exception("artifact finalization failed for job %s", job_id)
+                self._save(
+                    job_id,
+                    artifacts_finalized=False,
+                    artifact_finalization_error=_safe_filesystem_error(exc),
+                )
+            else:
+                self._save(
+                    job_id,
+                    artifacts_finalized=True,
+                    artifact_finalization_error=None,
+                )
 
     # ------------------------------------------------------------------ public API
 
-    def submit(self, prompt: str, permission_mode: str | None = None) -> dict[str, Any]:
+    def submit(
+        self,
+        prompt: str,
+        permission_mode: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        provider_options: dict[str, Any] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         try:  # validated before anything is created or launched
             mode = permissions.parse_mode(permission_mode)
             permissions.check_allowed(mode, self.config.max_permission_mode)
@@ -331,6 +790,33 @@ class JobManager:
             raise JobError("Prompt must not be empty.")
         if len(prompt) > self.config.max_prompt_chars:
             raise JobError(f"Prompt exceeds {self.config.max_prompt_chars} characters.")
+        if provider_options is not None and not isinstance(provider_options, dict):
+            raise JobError("provider_options must be an object.")
+        try:
+            attachment_requests = coerce_requests(attachments)
+            validated_attachments = self.attachments.validate_inputs(attachment_requests)
+        except AttachmentError as exc:
+            raise JobError(str(exc)) from None
+        provider_id = provider or self.config.provider
+        try:
+            adapter = self.providers.get(provider_id)
+            request = JobRequest(
+                prompt=prompt,
+                permission_mode=mode,
+                provider_id=provider_id,
+                model=model,
+                provider_options=provider_options or {},
+                attachments=attachment_requests,
+            )
+            request = adapter.validate(request, self.config)
+        except ProviderError as exc:
+            raise JobError(exc.message) from None
+        # Slow CLI probes intentionally run outside the job-manager lock. Failure
+        # to probe is not fatal here; _launch reports it as failed_to_start.
+        try:
+            self._probe_provider(adapter)
+        except OSError:
+            pass
         with self._lock:
             if len(self._queue) >= self.config.max_queue and len(
                 self._running_ids()
@@ -341,20 +827,47 @@ class JobManager:
                 if len(self._jobs) >= self.config.max_jobs:
                     raise JobError("Too many retained jobs; none can be removed yet. Try again later.")
             job_id = uuid.uuid4().hex
-            self.job_dir(job_id).mkdir(parents=True, exist_ok=False)
-            self._file(job_id, "prompt.txt").write_text(prompt, encoding="utf-8")
-            self._file(job_id, "stdout.txt").touch()
-            self._file(job_id, "stderr.txt").touch()
+            try:
+                self.job_dir(job_id).mkdir(parents=True, exist_ok=False)
+                self._file(job_id, "prompt.txt").write_text(prompt, encoding="utf-8")
+                self._file(job_id, "stdout.txt").touch()
+                self._file(job_id, "stderr.txt").touch()
+                if validated_attachments:
+                    self.attachments.stage(self.job_dir(job_id), validated_attachments)
+            except AttachmentError as exc:
+                shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
+                raise JobError(str(exc)) from None
+            except OSError as exc:
+                shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
+                log.exception("filesystem error while creating job %s", job_id)
+                raise JobError(f"filesystem_error:{type(exc).__name__}") from None
+            except Exception:
+                shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
+                raise
             self._jobs[job_id] = {
                 "job_id": job_id, "status": QUEUED, "created_at": _now(),
                 "permission_mode": mode,
                 "prompt_chars": len(prompt), "return_code": None,
                 "timeout_seconds": self.config.job_timeout_seconds,
+                "provider": provider_id, "model": request.model,
+                "attachment_count": len(validated_attachments),
             }
-            self._save(job_id)
+            try:
+                self._save(job_id)
+            except OSError as exc:
+                self._jobs.pop(job_id, None)
+                shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
+                log.exception("filesystem error while persisting job %s", job_id)
+                raise JobError(f"filesystem_error:{type(exc).__name__}") from None
             self._queue.append(job_id)
             self._dispatch()
-            return {"job_id": job_id, "status": self._jobs[job_id]["status"], "permission_mode": mode}
+            return {
+                "job_id": job_id,
+                "status": self._jobs[job_id]["status"],
+                "permission_mode": mode,
+                "provider": provider_id,
+                "model": request.model,
+            }
 
     def _meta(self, job_id: str) -> dict[str, Any]:
         self.job_dir(job_id)  # validates the format before anything touches disk
@@ -379,52 +892,153 @@ class JobManager:
                 position = list(self._queue).index(job_id) + 1
         return {
             "job_id": job_id, "status": meta["status"], "reason": meta.get("reason"),
-            "permission_mode": meta.get("permission_mode"), "queue_position": position, "created_at": meta.get("created_at"),
+            "permission_mode": meta.get("permission_mode"), "queue_position": position,
+            "provider": self._job_provider(meta), "model": self._job_model(meta),
+            "created_at": meta.get("created_at"),
             "started_at": meta.get("started_at"), "finished_at": meta.get("finished_at"),
             "updated_at": meta.get("updated_at"), "return_code": meta.get("return_code"),
             "stdout_bytes": self._size(self._file(job_id, "stdout.txt")),
             "stderr_bytes": self._size(self._file(job_id, "stderr.txt")),
+            "stdout_truncated": bool(meta.get("stdout_truncated", False)),
+            "stderr_truncated": bool(meta.get("stderr_truncated", False)),
+            "termination_pending": bool(meta.get("termination_pending", False)),
+            "termination_error": meta.get("termination_error"),
+            "pending_terminal_status": meta.get("pending_terminal_status"),
+            "pending_terminal_reason": meta.get("pending_terminal_reason"),
+            "report_persisted": meta.get("report_persisted"),
+            "report_persistence_error": meta.get("report_persistence_error"),
+            "recovery_pending": bool(meta.get("recovery_pending", False)),
+            "recovery_desired_status": meta.get("recovery_desired_status"),
+            "recovery_desired_reason": meta.get("recovery_desired_reason"),
+            "recovery_persistence_error": meta.get("recovery_persistence_error"),
+            "artifacts_finalized": meta.get("artifacts_finalized"),
+            "artifact_finalization_error": meta.get("artifact_finalization_error"),
             "error": meta.get("error"),
         }
+
+    def _read_report_for_result(self, job_id: str) -> tuple[str, bool, int]:
+        """Read a bounded beginning of the report without holding the whole file in memory.
+
+        The rest is streamed only to count characters for the truncation marker.
+        """
+        path = self._file(job_id, "report.txt")
+        limit = self.config.max_result_chars
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                head = handle.read(limit + 1)
+                if len(head) <= limit:
+                    return head, False, len(head)
+                total = len(head)
+                for chunk in iter(lambda: handle.read(64 * 1024), ""):
+                    total += len(chunk)
+                return head[:limit], True, total
+        except OSError:
+            return "", False, 0
 
     def get_result(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             meta = dict(self._meta(job_id))
         status = meta["status"]
+        provider_id = self._job_provider(meta)
         if status in (QUEUED, RUNNING):
-            return {"job_id": job_id, "status": status,
-                    "message": "Not finished yet; call check_research_job again later."}
-        report = ""
-        report_file = self._file(job_id, "report.txt")
-        try:
-            report = report_file.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            pass
-        try:
-            stderr = self._file(job_id, "stderr.txt").read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            stderr = ""
-        limit = self.config.max_result_chars
-        truncated = len(report) > limit
+            return {
+                "job_id": job_id, "status": status, "provider": provider_id,
+                "model": self._job_model(meta),
+                "message": "Not finished yet; call check_research_job again later.",
+            }
+        report, truncated, total_chars = self._read_report_for_result(job_id)
+        report = redact(report, secret_values())
         if truncated:
             report = (
-                report[:limit]
-                + f"\n\n[TRUNCATED: showing {limit} of {len(report)} characters. "
-                f"Full report: {report_file}]"
+                report
+                + f"\n\n[TRUNCATED: showing {self.config.max_result_chars} of {total_chars} characters. "
+                  "Full report: report.txt in the job directory.]"
             )
+        stderr, stderr_cut = runner.read_text_bounded(
+            self._file(job_id, "stderr.txt"), STDERR_TAIL_CHARS, tail=True
+        )
+        if stderr_cut:
+            stderr = (
+                f"[TRUNCATED: showing the last {STDERR_TAIL_CHARS} bytes of stderr]\n" + stderr
+            )
+        try:
+            artifacts = self.artifacts.summaries(
+                self.job_dir(job_id),
+                provider=provider_id,
+                job_status=status,
+                reason=meta.get("reason"),
+            )
+        except Exception:
+            log.exception("artifact summary failed for job %s", job_id)
+            artifacts = []
         return {
             "job_id": job_id, "status": status, "reason": meta.get("reason"),
             "permission_mode": meta.get("permission_mode"),
+            "provider": provider_id, "model": self._job_model(meta),
             "return_code": meta.get("return_code"), "report": report, "truncated": truncated,
-            "stderr": redact(stderr[-STDERR_TAIL_CHARS:], secret_values()), "error": meta.get("error"),
-            "artifacts_directory": str(self.job_dir(job_id)), "metadata": meta,
+            "stderr": redact(stderr, secret_values()),
+            "stderr_truncated": bool(stderr_cut or meta.get("stderr_truncated", False)),
+            "error": meta.get("error"),
+            "termination_pending": bool(meta.get("termination_pending", False)),
+            "report_persisted": meta.get("report_persisted"),
+            "report_persistence_error": meta.get("report_persistence_error"),
+            "recovery_pending": bool(meta.get("recovery_pending", False)),
+            "recovery_desired_status": meta.get("recovery_desired_status"),
+            "recovery_desired_reason": meta.get("recovery_desired_reason"),
+            "recovery_persistence_error": meta.get("recovery_persistence_error"),
+            "artifacts_directory": f"job:{job_id}",
+            "artifacts_finalized": meta.get("artifacts_finalized"),
+            "artifact_finalization_error": meta.get("artifact_finalization_error"),
+            "artifacts": artifacts,
+            "metadata": meta,
         }
 
     def list_jobs(self) -> list[dict[str, Any]]:
         with self._lock:
             items = sorted(self._jobs.values(), key=lambda m: m.get("created_at", ""), reverse=True)
             return [{"job_id": m["job_id"], "status": m["status"], "permission_mode": m.get("permission_mode"),
+                     "provider": self._job_provider(m), "model": self._job_model(m),
                      "created_at": m.get("created_at"), "finished_at": m.get("finished_at")} for m in items]
+
+    def list_artifacts(self, job_id: str) -> dict[str, Any]:
+        with self._lock:
+            meta = dict(self._meta(job_id))
+        provider_id = self._job_provider(meta)
+        try:
+            listing = self.artifacts.list_artifacts(
+                self.job_dir(job_id),
+                provider=provider_id,
+                job_status=meta["status"],
+                reason=meta.get("reason"),
+            )
+        except ArtifactError as exc:
+            raise JobError(str(exc)) from None
+        listing["artifacts_finalized"] = meta.get("artifacts_finalized")
+        listing["artifact_finalization_error"] = meta.get("artifact_finalization_error")
+        return listing
+
+    def get_artifact(self, job_id: str, artifact_id: str, encoding: str = "auto") -> dict[str, Any]:
+        with self._lock:
+            meta = dict(self._meta(job_id))
+        provider_id = self._job_provider(meta)
+        try:
+            return self.artifacts.get_artifact(
+                self.job_dir(job_id), artifact_id,
+                encoding=encoding,
+                provider=provider_id,
+                job_status=meta["status"],
+                reason=meta.get("reason"),
+            )
+        except ArtifactError as exc:
+            raise JobError(str(exc)) from None
+
+    def list_providers(self) -> list[dict[str, Any]]:
+        descriptors = {d.id: d for d in self.providers.descriptors()}
+        statuses = {s.provider_id: s for s in self.providers.statuses(self.config)}
+        return [
+            {**descriptors[provider_id].as_dict(), "status": statuses[provider_id].as_dict()}
+            for provider_id in sorted(descriptors)
+        ]
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         with self._lock:
@@ -436,8 +1050,14 @@ class JobManager:
                     pass
                 self._finish(job_id, CANCELLED, reason="cancelled_by_user")
             elif meta["status"] == RUNNING:
-                self._terminate(job_id)
-                self._finish(job_id, CANCELLED, reason="cancelled_by_user")
+                if self._terminate(job_id):
+                    self._finish(job_id, CANCELLED, reason="cancelled_by_user")
+                else:
+                    self._mark_termination_pending(
+                        job_id, CANCELLED, "cancelled_by_user",
+                        "Cancellation requested, but the process tree could not be "
+                        "confirmed stopped; will retry.",
+                    )
             return self.get_status(job_id)
 
     # ------------------------------------------------------------------ housekeeping

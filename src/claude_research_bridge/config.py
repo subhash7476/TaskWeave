@@ -20,6 +20,7 @@ APP_NAME = "claude-research-bridge"
 
 ENV_WORKSPACE = "CLAUDE_BRIDGE_WORKSPACE"
 ENV_CLAUDE_BIN = "CLAUDE_BIN"
+ENV_PROVIDER = "CLAUDE_BRIDGE_PROVIDER"
 ENV_JOBS_DIR = "CLAUDE_BRIDGE_JOBS_DIR"
 ENV_MAX_CONCURRENT = "CLAUDE_BRIDGE_MAX_CONCURRENT"
 ENV_TIMEOUT = "CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS"
@@ -33,6 +34,17 @@ ENV_MAX_JOBS = "CLAUDE_BRIDGE_MAX_JOBS"
 ENV_RETENTION_DAYS = "CLAUDE_BRIDGE_RETENTION_DAYS"
 ENV_MAX_PROMPT_CHARS = "CLAUDE_BRIDGE_MAX_PROMPT_CHARS"
 ENV_MAX_RESULT_CHARS = "CLAUDE_BRIDGE_MAX_RESULT_CHARS"
+ENV_MAX_STDOUT_BYTES = "CLAUDE_BRIDGE_MAX_STDOUT_BYTES"
+ENV_MAX_STDERR_BYTES = "CLAUDE_BRIDGE_MAX_STDERR_BYTES"
+ENV_MAX_ARTIFACTS = "CLAUDE_BRIDGE_MAX_ARTIFACTS"
+ENV_MAX_ARTIFACT_BYTES = "CLAUDE_BRIDGE_MAX_ARTIFACT_BYTES"
+ENV_MAX_TOTAL_ARTIFACT_BYTES = "CLAUDE_BRIDGE_MAX_TOTAL_ARTIFACT_BYTES"
+ENV_MAX_INLINE_ARTIFACT_BYTES = "CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_BYTES"
+ENV_MAX_INLINE_ARTIFACT_RESPONSE_BYTES = "CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES"
+ENV_MAX_ATTACHMENTS = "CLAUDE_BRIDGE_MAX_ATTACHMENTS"
+ENV_MAX_ATTACHMENT_BYTES = "CLAUDE_BRIDGE_MAX_ATTACHMENT_BYTES"
+ENV_MAX_TOTAL_ATTACHMENT_BYTES = "CLAUDE_BRIDGE_MAX_TOTAL_ATTACHMENT_BYTES"
+ENV_MAX_ATTACHMENT_FILENAME_CHARS = "CLAUDE_BRIDGE_MAX_ATTACHMENT_FILENAME_CHARS"
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off", ""}
@@ -65,6 +77,18 @@ class Config:
     retention_days: int = 14
     max_prompt_chars: int = 12000
     max_result_chars: int = 30000
+    max_stdout_bytes: int = 10_000_000
+    max_stderr_bytes: int = 1_000_000
+    max_artifacts: int = 50
+    max_artifact_bytes: int = 25_000_000
+    max_total_artifact_bytes: int = 50_000_000
+    max_inline_artifact_bytes: int = 1_000_000
+    max_inline_artifact_response_bytes: int = 2_000_000
+    max_attachments: int = 10
+    max_attachment_bytes: int = 10 * 1024 * 1024
+    max_total_attachment_bytes: int = 25 * 1024 * 1024
+    max_attachment_filename_chars: int = 120
+    provider: str = "claude"
     warnings: tuple[str, ...] = ()
 
     def __repr__(self) -> str:  # never show the token, even if repr=False is bypassed
@@ -75,7 +99,7 @@ class Config:
             f"job_timeout_seconds={self.job_timeout_seconds}, "
             f"max_permission_mode={self.max_permission_mode}, allow_web={self.allow_web}, "
             f"auth_token={token}, max_queue={self.max_queue}, max_jobs={self.max_jobs}, "
-            f"retention_days={self.retention_days})"
+            f"retention_days={self.retention_days}, provider={self.provider!r})"
         )
 
 
@@ -182,9 +206,9 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         problems.append(f"{ENV_JOBS_DIR} exists but is not a directory: {jobs_dir}")
     jobs_dir = jobs_dir.resolve()
     if workspace != Path(".") and _is_within(jobs_dir, workspace):
-        warnings.append(
-            "Jobs directory is inside the workspace, so Claude can read other jobs' prompts "
-            "and results. Prefer a location outside the workspace."
+        problems.append(
+            f"{ENV_JOBS_DIR} must not be inside {ENV_WORKSPACE}: {jobs_dir} is within {workspace}. "
+            "Keep job prompts, reports, and artifacts outside the workspace."
         )
 
     max_concurrent = _int(env, ENV_MAX_CONCURRENT, 1, 1, problems)
@@ -208,6 +232,35 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     retention_days = _int(env, ENV_RETENTION_DAYS, 14, 0, problems)
     max_prompt = _int(env, ENV_MAX_PROMPT_CHARS, 12000, 1, problems)
     max_result = _int(env, ENV_MAX_RESULT_CHARS, 30000, 100, problems)
+    max_stdout = _int(env, ENV_MAX_STDOUT_BYTES, 10_000_000, 1, problems)
+    max_stderr = _int(env, ENV_MAX_STDERR_BYTES, 1_000_000, 1, problems)
+    max_artifacts = _int(env, ENV_MAX_ARTIFACTS, 50, 0, problems)
+    max_artifact_bytes = _int(env, ENV_MAX_ARTIFACT_BYTES, 25_000_000, 1, problems)
+    max_total_artifact_bytes = _int(
+        env, ENV_MAX_TOTAL_ARTIFACT_BYTES, 50_000_000, 1, problems
+    )
+    max_inline_artifact_bytes = _int(
+        env, ENV_MAX_INLINE_ARTIFACT_BYTES, 1_000_000, 1, problems
+    )
+    max_inline_artifact_response_bytes = _int(
+        env, ENV_MAX_INLINE_ARTIFACT_RESPONSE_BYTES, 2_000_000, 1, problems
+    )
+    max_attachments = _int(env, ENV_MAX_ATTACHMENTS, 10, 0, problems)
+    max_attachment_bytes = _int(
+        env, ENV_MAX_ATTACHMENT_BYTES, 10 * 1024 * 1024, 1, problems
+    )
+    max_total_attachment_bytes = _int(
+        env, ENV_MAX_TOTAL_ATTACHMENT_BYTES, 25 * 1024 * 1024, 1, problems
+    )
+    max_attachment_filename_chars = _int(
+        env, ENV_MAX_ATTACHMENT_FILENAME_CHARS, 120, 1, problems
+    )
+    provider = _get(env, ENV_PROVIDER) or "claude"
+    if provider != "claude":
+        problems.append(
+            f"{ENV_PROVIDER} must be 'claude' in this release; "
+            f"got {provider!r}."
+        )
     auth_token = _get(env, ENV_AUTH_TOKEN)
 
     if problems:
@@ -228,5 +281,17 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         retention_days=retention_days,
         max_prompt_chars=max_prompt,
         max_result_chars=max_result,
+        max_stdout_bytes=max_stdout,
+        max_stderr_bytes=max_stderr,
+        max_artifacts=max_artifacts,
+        max_artifact_bytes=max_artifact_bytes,
+        max_total_artifact_bytes=max_total_artifact_bytes,
+        max_inline_artifact_bytes=max_inline_artifact_bytes,
+        max_inline_artifact_response_bytes=max_inline_artifact_response_bytes,
+        max_attachments=max_attachments,
+        max_attachment_bytes=max_attachment_bytes,
+        max_total_attachment_bytes=max_total_attachment_bytes,
+        max_attachment_filename_chars=max_attachment_filename_chars,
+        provider=provider,
         warnings=tuple(warnings),
     )

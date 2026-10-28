@@ -13,6 +13,9 @@ Long tasks are handled as background jobs, so every tool call returns in seconds
 | `get_research_result(job_id)` | Final report, stderr, return code and metadata. Works after failure or timeout. |
 | `cancel_research_job(job_id)` | Cancel a queued or running job (the whole process tree is killed). Finished jobs are left unchanged. |
 | `list_research_jobs()` | Known jobs, newest first, with status and timestamps. |
+| `list_job_artifacts(job_id)` | Artifact metadata for the report and generated files. No file content. |
+| `get_job_artifact(job_id, artifact_id)` | Small text/base64 artifact content; larger files return `too_large`. |
+| `list_providers()` | Configured providers and only the capabilities implemented in this release. |
 
 ```
 MCP client ──► (optional tunnel / reverse proxy, TLS) ──► claude-research-bridge ──► claude -p ... (fixed workspace)
@@ -25,6 +28,7 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► claude-res
 - **`full_repository` runs repository-defined code** (tests, build scripts, git hooks) with your OS user's rights. It is not contained. Read the limits in [docs/permission-modes.md](docs/permission-modes.md) before enabling it.
 - **CLI tool restrictions are not an OS sandbox.** The bridge limits Claude through CLI flags. That reduces risk; it does not isolate Claude from your machine. For untrusted callers, run the bridge in a container or as a dedicated low-privilege OS user, with a workspace that holds nothing sensitive.
 - **Fixed workspace.** Claude always runs with its working directory set to `CLAUDE_BRIDGE_WORKSPACE`. A prompt cannot choose it. Claude can still reach files outside it if the OS allows (see the point above).
+- **Job data is outside the workspace.** `CLAUDE_BRIDGE_JOBS_DIR` must not be the workspace or nested inside it; startup rejects that configuration. Prompts, reports, artifacts and attachment bytes therefore do not appear in Claude's working tree, and a workspace scan cannot turn them into provider-visible files.
 - **HTTP is always authenticated.** `--transport http` refuses to start without `CLAUDE_BRIDGE_AUTH_TOKEN` (16+ characters). Use TLS (a tunnel or reverse proxy) for anything beyond localhost.
 - **Prompts cost money.** Every job is a real Claude session billed to the signed-in account. Even a trivial prompt costs a few cents because the CLI sends a large system prompt.
 - Secrets are redacted from logs and returned stderr. Prompts are never logged. Claude receives a scrubbed environment: `CLAUDE_BRIDGE_*`, `GIT_*`, cloud/provider credentials and anything named `*_KEY`, `*_TOKEN`, `*_SECRET` or `*_PASSWORD` are removed (`ANTHROPIC_*` and `CLAUDE_CODE_*` are kept; add others with `CLAUDE_BRIDGE_PASS_ENV`).
@@ -53,7 +57,8 @@ All settings are environment variables (a `.env.example` is provided; the bridge
 |---|---|---|
 | `CLAUDE_BRIDGE_WORKSPACE` | **required** | Directory Claude runs in. Must exist. |
 | `CLAUDE_BIN` | `claude` from `PATH` | Path to the Claude CLI. |
-| `CLAUDE_BRIDGE_JOBS_DIR` | per-user data dir | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, ...) are stored. Keep it outside the workspace. |
+| `CLAUDE_BRIDGE_PROVIDER` | `claude` | Provider for new jobs. Only `claude` is enabled in this release. |
+| `CLAUDE_BRIDGE_JOBS_DIR` | per-user data dir | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, artifacts, ...) are stored. It **must not** be inside the workspace; startup rejects that configuration. |
 | `CLAUDE_BRIDGE_MAX_CONCURRENT` | `1` | Jobs running at once. Others wait as `queued`. |
 | `CLAUDE_BRIDGE_MAX_QUEUE` | `20` | Jobs allowed to wait; further submissions are rejected. |
 | `CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS` | `1800` | Hard limit per job, enforced by a background watchdog. |
@@ -63,11 +68,17 @@ All settings are environment variables (a `.env.example` is provided; the bridge
 | `CLAUDE_BRIDGE_ALLOW_EDITS` | unset | **Deprecated.** `true` now means `CLAUDE_BRIDGE_MAX_PERMISSION_MODE=read_write` (file edits only; it no longer grants shell access). Ignored when the new variable is set. |
 | `CLAUDE_BRIDGE_AUTH_TOKEN` | unset | Bearer token. Required for `--transport http`. |
 | `CLAUDE_BRIDGE_MAX_PROMPT_CHARS` | `12000` | Longest accepted prompt. |
-| `CLAUDE_BRIDGE_MAX_RESULT_CHARS` | `30000` | Report size returned through MCP; longer reports are cut with a marker that points to `report.txt` on disk. |
+| `CLAUDE_BRIDGE_MAX_RESULT_CHARS` | `30000` | Report size returned through MCP; longer reports are cut and end with `[TRUNCATED: showing <N> of <M> characters. Full report: report.txt in the job directory.]`. Clients must treat that marker as literal text, not report content. |
+| `CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_BYTES` | `1000000` | Raw artifact bytes eligible for inline retrieval. |
+| `CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES` | `2000000` | Maximum actual returned JSON bytes, including Base64 expansion and metadata. |
 | `CLAUDE_BRIDGE_MAX_JOBS` | `200` | Jobs retained on disk. |
 | `CLAUDE_BRIDGE_RETENTION_DAYS` | `14` | Finished jobs older than this are deleted (`0` keeps everything). |
 
 Generate a token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+
+Resource limits are configurable with `CLAUDE_BRIDGE_MAX_STDOUT_BYTES` (default 10,000,000), `CLAUDE_BRIDGE_MAX_STDERR_BYTES` (1,000,000), `CLAUDE_BRIDGE_MAX_ARTIFACTS` (50), `CLAUDE_BRIDGE_MAX_ARTIFACT_BYTES` (25,000,000), `CLAUDE_BRIDGE_MAX_TOTAL_ARTIFACT_BYTES` (50,000,000), `CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_BYTES` (1,000,000 raw bytes), and `CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES` (2,000,000 bytes of the actual returned JSON, including Base64 expansion and response metadata). Attachment limits are `CLAUDE_BRIDGE_MAX_ATTACHMENTS` (10), `CLAUDE_BRIDGE_MAX_ATTACHMENT_BYTES` (10 MiB), `CLAUDE_BRIDGE_MAX_TOTAL_ATTACHMENT_BYTES` (25 MiB), and `CLAUDE_BRIDGE_MAX_ATTACHMENT_FILENAME_CHARS` (120).
+
+These output limits are intentional. `stdout` or `stderr` above its capture limit fails the job with `output_limit_exceeded`; the file is truncated with a visible marker and the job is never reported as a success. If the file cannot be inspected or truncated (for example it is locked), the job records `output_truncation_error` / `output_inspection_failed` and a completed run is downgraded rather than reported successful. An artifact over either inline limit returns the documented `too_large` shape with `content: null`; it is not silently shortened. If `report.txt` cannot be written, the job ends `failed` with reason `report_write_failed` and reports `report_persisted: false` / `report_persistence_error` instead of a false success.
 
 Command line: `claude-research-bridge --transport stdio|http [--host 127.0.0.1] [--port 8080]` (stdio is the default; the HTTP endpoint is `/mcp`).
 
@@ -146,12 +157,13 @@ The bridge does not include or configure any tunnel. Any tunnel client or revers
 
 - Job state is written to `<jobs dir>/<job_id>/metadata.json` on every change and reloaded at startup.
 - On restart: queued jobs are re-queued; a running job whose process is still alive and verified (same PID and start time) is re-attached and keeps its timeout; any other running job becomes `failed` with reason `server_restarted`.
+- If a recovery outcome cannot be written to `metadata.json`, `check_research_job` and `get_research_result` expose `recovery_pending: true`, `recovery_desired_status`, `recovery_desired_reason`, and `recovery_persistence_error`. The degraded recovery state exists only in memory: the old on-disk `metadata.json` is left unchanged as the basis for retry on a later restart. Recovery is not durably recorded while filesystem writes fail, and the job is not reported as successfully recovered.
 - On timeout the whole process tree is killed, the job becomes `timed_out`, and partial output is kept.
 - Output is written when Claude exits; do not expect incremental output while a job runs.
 
 ## Job viewer (read-only web UI)
 
-Every job folder holds `prompt.txt`, `stdout.txt`, `stderr.txt` and `metadata.json`. To read them without opening each folder:
+Every job folder holds `prompt.txt`, `stdout.txt`, `stderr.txt`, `metadata.json`, `artifacts.json`, and optionally generated files under `artifacts/`. To read the core files without opening each folder:
 
 ```bash
 claude-research-bridge-viewer                       # uses CLAUDE_BRIDGE_JOBS_DIR or the default jobs dir
@@ -160,7 +172,30 @@ claude-research-bridge-viewer --jobs-dir /path/to/jobs --port 8765
 
 It opens `http://127.0.0.1:8765/` with a job list on the left (newest first, status, cost, prompt preview) and, for the selected job, a **Conversation** tab (prompt and Claude's report, formatted or raw) plus a tab for each of the four files. Search covers prompt, report and stderr text. It also reads the original prototype layout (`job.json`).
 
-The viewer is strictly read-only, listens on loopback only, rejects foreign `Host` headers, and shows files as stored (no redaction). Job files can contain your prompts and Claude's findings, so do not expose its port.
+The viewer is strictly read-only, listens on loopback only, rejects foreign `Host` headers, and shows files as stored (no redaction through the viewer). MCP result and text-artifact retrieval apply best-effort redaction. Job files can contain your prompts and Claude's findings, so do not expose the viewer port.
+
+## Artifacts and attachments
+
+See [docs/providers.md](docs/providers.md) for the provider contract and capability discovery.
+
+Every terminal job attempts to write a report artifact and a job-local `artifacts.json` manifest. The manifest is written after the process exits and records stable IDs, sanitized names, detected media types, sizes, SHA-256 hashes, kinds, timestamps, and `complete`/`partial`/`unknown` status. If manifest finalization fails, the job outcome is preserved but `get_research_result` reports `artifacts_finalized: false` with `artifact_finalization_error`; artifact listings then fall back to the synthetic report entry. The server never claims a finalized manifest that was not written. Only `report.txt` and `jobs_dir/<job_id>/artifacts/` are scanned; the workspace is not scanned for artifacts. Use `list_job_artifacts` and `get_job_artifact`; larger files return metadata with `too_large` instead of an inline blob. `artifacts_directory` is an opaque `job:<id>` reference, not a host path.
+
+HTML, XHTML and SVG artifacts are returned only as inert plain text (`representation: "plain_text"`, `trusted_renderable: false`) or, when Base64 is requested, as download-only bytes (`representation: "base64_bytes"`). The server does not render them, and the response says so; this is not a claim that the content is safe. The viewer does not render artifacts either. CSV files are returned unmodified with `csv_formula_risk: true` when risk detection finds a cell beginning with `=`, `+`, `-`, `@`, tab or carriage return, plus a warning to neutralize the file before opening it in a spreadsheet. Detection checks comma-, semicolon- and tab-delimited forms conservatively; it is risk detection, not sanitization. In this batch, files created elsewhere in the workspace are **not** automatically copied into the job artifact directory; only `report.txt` and files already under `jobs_dir/<job_id>/artifacts/` are discovered.
+
+`list_job_artifacts` and `get_job_artifact` reject symlinks and Windows junctions, including junctioned `artifacts/` directories and subdirectories. The scanner never hashes or retrieves a path that resolves outside `jobs_dir/<job_id>/artifacts/` (or `report.txt`).
+
+Text artifact retrieval applies best-effort redaction to the returned text and reports `redacted: true|false`. Base64 retrieval returns the original artifact bytes encoded as Base64; it does not apply text redaction to the payload. CSV `csv_formula_risk` metadata and warnings are advisory risk detection, not sanitization. Consumers must treat retrieved artifacts as untrusted content.
+
+Attachment input has a validation/staging foundation under `jobs_dir/<job_id>/attachments/` with MIME/signature checks, size/count limits, safe filenames, SHA-256 verification, and symlink/junction rejection. **No provider consumes attachments in this release**; Claude submissions with attachments are rejected before a job is created with a clear capability error. Attachments are never passed as client filesystem paths, and no provider-visible workspace copy is created yet. The `attachment_media_types` capability list is deliberately empty.
+
+### Compatibility changes from the pre-release behavior
+
+- `artifacts_directory` in `get_research_result` is now the opaque reference `job:<id>`, not an absolute host path. This is a deliberate breaking semantic change: the server no longer discloses host paths to MCP clients. Use `list_job_artifacts` / `get_job_artifact` with the job ID instead. There is no compatibility switch that re-exposes host paths.
+- A truncated MCP report now ends with `[TRUNCATED: showing <N> of <M> characters. Full report: report.txt in the job directory.]`. Clients that previously received an untruncated report, or that parse report text exactly, should expect this literal suffix; read `report.txt` for the full text.
+- A job whose process cannot be confirmed stopped stays `running` with `termination_pending: true` (and `pending_terminal_status` / `pending_terminal_reason`) instead of being reported terminal. It is finalized only after the process is confirmed gone.
+- Recovered jobs with an unknown, non-empty `provider` value fail with reason `unknown_provider_after_restart`; missing/empty provider metadata still means Claude for legacy jobs.
+
+These changes are not claimed to be fully backward compatible. See [docs/providers.md](docs/providers.md) for capability details.
 
 ## Manual end-to-end checklist (run before each release)
 
@@ -189,7 +224,7 @@ Work one layer at a time and do not move on until the current layer works: **CLI
 1. **Claude CLI.** Run `claude --version` and the Step 1 command above. Fix sign-in or PATH here first. On Windows make sure `CLAUDE_BIN` is `claude.exe`, not a `.cmd` shim.
 2. **Server.** Run `claude-research-bridge --transport stdio` with your env vars. Configuration errors list every problem at once (missing workspace, missing CLI, bad numbers). For HTTP, a missing or short token stops startup.
 3. **Transport/tunnel.** Locally: `curl -i -X POST http://127.0.0.1:8080/mcp` should return `401`; with `-H "Authorization: Bearer <token>"` it should no longer be `401`. Then test the same through the tunnel. `401` through the tunnel means the header is being dropped or the token is wrong.
-4. **Client discovery.** The client should list exactly five tools (`start_research_job`, `check_research_job`, `get_research_result`, `cancel_research_job`, `list_research_jobs`). If it shows stale tools, disconnect and reconnect the MCP server in the client to refresh its cached schema.
+4. **Client discovery.** The client should list exactly eight tools (`start_research_job`, `check_research_job`, `get_research_result`, `cancel_research_job`, `list_research_jobs`, `list_job_artifacts`, `get_job_artifact`, `list_providers`). If it shows stale tools, disconnect and reconnect the MCP server in the client to refresh its cached schema.
 5. **Job lifecycle.** Use `get_research_result` even after a failure; it reports status, reason, return code, stderr and the artifacts directory. Inspect `<jobs dir>/<job_id>/` (`metadata.json`, `stderr.txt`, `stdout.txt`).
    - Stuck in `queued`: another job is running and `CLAUDE_BRIDGE_MAX_CONCURRENT` is reached.
    - `failed` with `failed_to_start`: the CLI path or workspace is wrong.
@@ -214,7 +249,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Layout: `config.py` (env loading), `runner.py` (CLI command, spawn, process-tree kill), `jobs.py` (queue, persistence, watchdog), `server.py` (thin MCP tools), `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `viewer.py` + `viewer_page.html` (job viewer). Tests use `tests/fake_claude.py`, a configurable stub. `reference/` holds the original single-file prototype for reference only.
+Layout: `config.py` (env loading), `runner.py` (generic spawn, process-tree kill, output caps), `jobs.py` (queue, persistence, watchdog, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract and Claude adapter), `attachments.py`, `artifacts.py`, `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `viewer.py` + `viewer_page.html` (job viewer). Tests use `tests/fake_claude.py`, a configurable stub. `reference/` holds the original single-file prototype for reference only.
 
 ## License
 

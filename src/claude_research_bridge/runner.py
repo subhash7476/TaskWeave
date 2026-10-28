@@ -121,10 +121,13 @@ def spawn(
     stderr_path: Path,
     env: Mapping[str, str] | None = None,
     pass_env: tuple[str, ...] = (),
+    env_is_final: bool = False,
 ) -> subprocess.Popen:
     """Start the process with stdin=DEVNULL and output redirected to files.
 
     The child leads its own process group/session so the tree can be signalled as a unit.
+    ``env_is_final`` is used by provider adapters that already built the exact
+    child environment; the default preserves the existing scrubber behavior.
     """
     kwargs: dict = {}
     if os.name == "nt":
@@ -133,6 +136,7 @@ def spawn(
         )
     else:
         kwargs["start_new_session"] = True
+    child = dict(env) if env_is_final and env is not None else child_env(env, pass_env)
     with open(stdout_path, "wb") as out, open(stderr_path, "wb") as err:
         return subprocess.Popen(
             cmd,
@@ -141,9 +145,76 @@ def spawn(
             stdout=out,
             stderr=err,
             shell=False,
-            env=child_env(env, pass_env),
+            env=child,
             **kwargs,
         )
+
+
+class TruncationError(Exception):
+    """The output file exists but could not be truncated (locked, read-only, ...)."""
+
+
+def output_exceeded(path: Path, limit: int) -> bool:
+    try:
+        return path.stat().st_size > limit
+    except OSError as exc:
+        raise TruncationError(
+            f"Could not inspect output {path.name!r}: {type(exc).__name__}"
+        ) from exc
+
+
+def truncate_output(path: Path, limit: int, label: str) -> bool:
+    """Bound a completed output file and append a visible truncation marker.
+
+    Truncation happens only after the child has exited or has been terminated.
+    Returns True when the file was truncated. Raises TruncationError when the
+    file cannot be inspected, or is over the limit but cannot be rewritten;
+    callers must not report a successful job in that case.
+    """
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise TruncationError(
+            f"Could not inspect {label} output: {type(exc).__name__}"
+        ) from exc
+    if size <= limit:
+        return False
+    marker = f"\n[TRUNCATED: {label} exceeded {limit} bytes; later output was discarded]\n".encode()
+    try:
+        with path.open("r+b") as handle:
+            handle.truncate(limit)
+            handle.seek(limit)
+            handle.write(marker)
+    except OSError as exc:
+        raise TruncationError(
+            f"Could not truncate {label} after it exceeded {limit} bytes: {type(exc).__name__}"
+        ) from exc
+    return True
+
+
+def read_text_bounded(path: Path, max_bytes: int, *, tail: bool = False) -> tuple[str, bool]:
+    """Read at most ``max_bytes`` from the head or tail of a text file.
+
+    Returns ``(text, truncated)``. ``truncated`` means more bytes exist than were
+    returned. Filesystem errors yield ``("", False)``; callers keep their existing
+    fallback behavior.
+    """
+    if max_bytes <= 0:
+        return "", False
+    try:
+        with path.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            if tail and size > max_bytes:
+                handle.seek(size - max_bytes)
+                data = handle.read(max_bytes)
+                return data.decode("utf-8", errors="replace"), True
+            handle.seek(0)
+            data = handle.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                return data[:max_bytes].decode("utf-8", errors="replace"), True
+            return data.decode("utf-8", errors="replace"), False
+    except OSError:
+        return "", False
 
 
 def process_create_time(pid: int) -> float | None:
@@ -171,16 +242,23 @@ def _kill_quietly(proc: psutil.Process) -> None:
         pass
 
 
-def terminate_tree(pid: int, grace: float = 3.0) -> list[int]:
-    """Terminate a process and all of its descendants. Returns the PIDs targeted.
+def _process_alive(proc: psutil.Process) -> bool:
+    """Fail closed: an unreadable process is treated as still alive."""
+    try:
+        if not proc.is_running():
+            return False
+        return proc.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+    except (psutil.AccessDenied, psutil.Error):
+        return True
 
-    Descendants are collected before the parent dies (afterwards they cannot be found),
-    asked to terminate, then killed after `grace` seconds. Repeats while new children appear.
-    """
+
+def _terminate_tree(pid: int, grace: float) -> tuple[list[int], list[psutil.Process]]:
     try:
         root = psutil.Process(pid)
     except psutil.NoSuchProcess:
-        return []
+        return [], []
 
     victims: dict[int, psutil.Process] = {root.pid: root}
     for attempt in range(5):  # catch children spawned while we are killing
@@ -212,4 +290,21 @@ def terminate_tree(pid: int, grace: float = 3.0) -> list[int]:
             os.killpg(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError, OSError):
             pass
+    survivors = [p for p in victims.values() if _process_alive(p)]
+    return targeted, survivors
+
+
+def terminate_tree(pid: int, grace: float = 3.0) -> list[int]:
+    """Terminate a process and all of its descendants. Returns the PIDs targeted.
+
+    Descendants are collected before the parent dies (afterwards they cannot be found),
+    asked to terminate, then killed after `grace` seconds. Repeats while new children appear.
+    """
+    targeted, _survivors = _terminate_tree(pid, grace)
     return targeted
+
+
+def terminate_tree_verified(pid: int, grace: float = 3.0) -> bool:
+    """True only when every targeted process is confirmed stopped."""
+    _targeted, survivors = _terminate_tree(pid, grace)
+    return not survivors

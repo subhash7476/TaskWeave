@@ -30,7 +30,10 @@ async def test_round_trip(tmp_path, workspace, fake_bin):
         async with ClientSession(read, write) as session:
             await session.initialize()
             tools = {t.name for t in (await session.list_tools()).tools}
-            assert {"start_research_job", "check_research_job", "get_research_result"} <= tools
+            assert {
+                "start_research_job", "check_research_job", "get_research_result",
+                "list_job_artifacts", "get_job_artifact", "list_providers",
+            } <= tools
 
             started = await call(session, "start_research_job", prompt="Reply with exactly BRIDGE_JOB_OK.")
             job_id = started["job_id"]
@@ -157,6 +160,31 @@ async def test_full_repository_accepted_only_with_operator_opt_in(tmp_path, work
                     break
                 await asyncio.sleep(0.1)
             assert (await call(session, "get_research_result", job_id=job["job_id"]))["permission_mode"] == "full_repository"
+
+
+async def test_artifact_and_provider_tools_over_mcp(tmp_path, workspace, fake_bin):
+    params = server_params(tmp_path, workspace, fake_bin)
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            providers = await call(session, "list_providers")
+            assert [p["id"] for p in providers["providers"]] == ["claude"]
+            job = await call(session, "start_research_job", prompt="x")
+            for _ in range(200):
+                status = await call(session, "check_research_job", job_id=job["job_id"])
+                if status["status"] == "completed":
+                    break
+                await asyncio.sleep(0.1)
+            assert status["status"] == "completed"
+            listing = await call(session, "list_job_artifacts", job_id=job["job_id"])
+            assert listing["count"] >= 1
+            artifact = listing["artifacts"][0]
+            content = await call(
+                session, "get_job_artifact",
+                job_id=job["job_id"], artifact_id=artifact["artifact_id"],
+            )
+            assert content["encoding"] == "text"
+            assert "BRIDGE_JOB_OK" in content["content"]
 
 
 def test_missing_workspace_fails_fast(tmp_path, fake_bin):

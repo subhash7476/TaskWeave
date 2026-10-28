@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Callable
 
 from mcp.server.fastmcp import FastMCP
 
 from .jobs import JobError, JobManager
+
+log = logging.getLogger("claude_research_bridge.server")
 
 
 def _respond(fn: Callable[[], Any]) -> str:
@@ -15,16 +18,28 @@ def _respond(fn: Callable[[], Any]) -> str:
         return json.dumps(fn(), ensure_ascii=False)
     except JobError as exc:
         return json.dumps({"error": str(exc)})
+    except OSError as exc:
+        # Never put filesystem exception text (which can contain absolute
+        # paths) into an MCP response. Keep it in the local log.
+        log.exception("filesystem error while handling an MCP tool call")
+        return json.dumps({"error": f"filesystem_error:{type(exc).__name__}"})
 
 
 def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
     mcp = FastMCP("Claude Research Bridge", **fastmcp_kwargs)
 
     @mcp.tool()
-    def start_research_job(prompt: str, permission_mode: str = "read_only") -> str:
-        """Start a long-running Claude Code research job in the background.
+    def start_research_job(
+        prompt: str,
+        permission_mode: str = "read_only",
+        provider: str | None = None,
+        model: str | None = None,
+        provider_options: dict[str, Any] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """Start a long-running research job in the background.
 
-        Returns a job_id immediately (it never waits for Claude). Then poll
+        Returns a job_id immediately (it never waits for the provider). Then poll
         check_research_job(job_id) and fetch the report with get_research_result(job_id).
 
         permission_mode is fixed for the job and enforced by the server, not by the prompt:
@@ -33,10 +48,19 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         "full_repository": also run approved test/build/git commands and delete/rename/move
         tracked files with git. The server operator sets the highest mode it will accept;
         a request above it is rejected before any job starts.
+
+        provider defaults to the configured provider (Claude in this release). model and
+        provider_options are provider-specific. Attachments are not enabled for any
+        provider in this release: the request is rejected before a job is created, and
+        no attachment bytes are staged.
         """
 
         def run() -> dict[str, Any]:
-            job = manager.submit(prompt, permission_mode)
+            job = manager.submit(
+                prompt, permission_mode,
+                provider=provider, model=model,
+                provider_options=provider_options, attachments=attachments,
+            )
             job["next"] = "Poll check_research_job(job_id), then call get_research_result(job_id)."
             return job
 
@@ -61,5 +85,24 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
     def list_research_jobs() -> str:
         """List known jobs (newest first) with their status and timestamps."""
         return _respond(lambda: {"jobs": manager.list_jobs()})
+
+    @mcp.tool()
+    def list_job_artifacts(job_id: str) -> str:
+        """List metadata for a job's report and generated artifacts. No file content is returned."""
+        return _respond(lambda: manager.list_artifacts(job_id))
+
+    @mcp.tool()
+    def get_job_artifact(job_id: str, artifact_id: str, encoding: str = "auto") -> str:
+        """Return a small text or base64 artifact within the configured inline limit.
+
+        Larger artifacts return metadata and too_large=true instead of a binary blob.
+        encoding is "auto", "text", or "base64".
+        """
+        return _respond(lambda: manager.get_artifact(job_id, artifact_id, encoding=encoding))
+
+    @mcp.tool()
+    def list_providers() -> str:
+        """Discover configured providers and only the capabilities implemented in this release."""
+        return _respond(lambda: {"providers": manager.list_providers()})
 
     return mcp
