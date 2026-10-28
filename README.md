@@ -218,7 +218,7 @@ Layout: `config.py` (env loading), `runner.py` (CLI command, spawn, process-tree
 
 ## License
 
-See `LICENSE` (placeholder, to be confirmed by the maintainer).
+TaskWeave is proprietary. No license is granted. See `LICENSE`.
 
 ## Releasing (maintainer)
 
