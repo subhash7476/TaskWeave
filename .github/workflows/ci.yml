@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -41,6 +45,7 @@ jobs:
   build:
     name: build wheel and sdist
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [test, hygiene]
     steps:
       - uses: actions/checkout@v4
@@ -50,13 +55,49 @@ jobs:
       - run: python -m pip install build twine
       - run: python -m build
       - run: python -m twine check dist/*
-      - name: Smoke-test the wheel in a clean environment
-        run: |
-          python -m venv /tmp/smoke
-          /tmp/smoke/bin/pip install dist/*.whl
-          /tmp/smoke/bin/claude-research-bridge --version
-          /tmp/smoke/bin/claude-research-bridge-viewer --help
+      - name: Check the archives (contents, metadata, commands, no pre-rename names)
+        run: python scripts/check_dist.py dist
       - uses: actions/upload-artifact@v4
         with:
           name: dist
           path: dist/
+
+  smoke:
+    name: installed wheel (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    needs: [build]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.13"]
+    steps:
+      # The checkout is only used for the two scripts and the stub CLI; the package under test comes
+      # from the built wheel, installed into a new environment and run from outside the checkout.
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Install the wheel into a clean environment
+        shell: bash
+        run: |
+          set -eu
+          python -m venv "$RUNNER_TEMP/clean-env"
+          if [ -d "$RUNNER_TEMP/clean-env/Scripts" ]; then
+            VENV_PY="$RUNNER_TEMP/clean-env/Scripts/python"
+          else
+            VENV_PY="$RUNNER_TEMP/clean-env/bin/python"
+          fi
+          "$VENV_PY" -m pip install dist/*.whl
+          echo "VENV_PY=$VENV_PY" >> "$GITHUB_ENV"
+      - name: Smoke-test the installed wheel (stub CLI only; run from outside the checkout)
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -eu
+          "$VENV_PY" "$GITHUB_WORKSPACE/scripts/smoke_installed.py" --fake-claude "$GITHUB_WORKSPACE/tests/fake_claude.py"

@@ -307,7 +307,7 @@ TaskWeave is proprietary. No license is granted. See `LICENSE`.
 
 ## Releasing (maintainer)
 
-CI (`.github/workflows/ci.yml`) runs the tests on Ubuntu, Windows and macOS (Python 3.10, 3.12 and 3.13), checks the repo for personal paths, and builds the wheel and sdist. Nothing is published automatically.
+CI (`.github/workflows/ci.yml`) runs on pushes to `main`, on pull requests, and on demand (the *Run workflow* button). It runs the tests on Ubuntu, Windows and macOS (Python 3.10, 3.12 and 3.13), checks the repo for personal paths, builds the wheel and sdist and checks them with `twine` and `scripts/check_dist.py`, and then installs the built wheel into a clean environment on all three systems (Python 3.10 and 3.13) and smoke-tests it with the stub CLI. Nothing is published automatically, and CI never uses the real Claude CLI.
 
 1. Update `version` in `pyproject.toml` and `__version__` in `src/taskweave_mcp/__init__.py` (they must match; `scripts/check_dist.py` checks this).
 2. Run the **manual end-to-end checklist** above against a real, signed-in CLI.
