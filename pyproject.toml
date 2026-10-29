@@ -36,9 +36,9 @@ Issues = "https://github.com/subhash7476/TaskWeave/issues"
 taskweave = "taskweave_mcp.__main__:main"
 taskweave-mcp = "taskweave_mcp.__main__:main"
 taskweave-viewer = "taskweave_mcp.viewer:main"
-# Deprecated names from before the rename; they go through the compatibility shim.
-claude-research-bridge = "claude_research_bridge.__main__:main"
-claude-research-bridge-viewer = "claude_research_bridge.viewer:main"
+# Deprecated names from before the rename; each prints a one-line notice on stderr, then runs the real command.
+claude-research-bridge = "taskweave_mcp._legacy:main"
+claude-research-bridge-viewer = "taskweave_mcp._legacy:viewer_main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/taskweave_mcp", "src/claude_research_bridge"]

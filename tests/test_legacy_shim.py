@@ -78,8 +78,9 @@ def test_python_dash_m_with_the_old_name_runs_the_real_command():
     proc = subprocess.run([sys.executable, "-m", "claude_research_bridge", "--version"],
                           capture_output=True, text=True, timeout=60, env=clean_env())
     assert proc.returncode == 0
-    assert proc.stdout.strip() == f"taskweave {taskweave_mcp.__version__}"
+    assert proc.stdout == f"taskweave {taskweave_mcp.__version__}\n"
     assert "RuntimeWarning" not in proc.stderr
+    assert "'python -m claude_research_bridge' has been renamed 'taskweave'" in proc.stderr
 
 
 def test_old_module_entry_point_fails_fast_like_the_new_one():
@@ -101,8 +102,8 @@ def test_console_scripts_are_the_documented_set():
         "taskweave": "taskweave_mcp.__main__:main",
         "taskweave-mcp": "taskweave_mcp.__main__:main",
         "taskweave-viewer": "taskweave_mcp.viewer:main",
-        "claude-research-bridge": "claude_research_bridge.__main__:main",
-        "claude-research-bridge-viewer": "claude_research_bridge.viewer:main",
+        "claude-research-bridge": "taskweave_mcp._legacy:main",
+        "claude-research-bridge-viewer": "taskweave_mcp._legacy:viewer_main",
     }
 
 
@@ -112,14 +113,12 @@ def test_every_console_script_target_resolves_to_a_callable(old, script, target)
     assert callable(getattr(importlib.import_module(module_name), attr))
 
 
-def test_legacy_and_new_commands_share_one_implementation(old):
+def test_scripts_installed_before_the_rename_still_find_their_entry_point(old):
+    """Console scripts generated earlier import claude_research_bridge.__main__:main."""
     import claude_research_bridge.__main__ as legacy_main
-    import claude_research_bridge.viewer as legacy_viewer
-    import taskweave_mcp.__main__ as new_main
-    import taskweave_mcp.viewer as new_viewer
+    import taskweave_mcp._legacy as legacy
 
-    assert legacy_main.main is new_main.main
-    assert legacy_viewer.main is new_viewer.main
+    assert legacy_main.main is legacy.main
 
 
 def test_viewer_page_ships_inside_the_real_package():
