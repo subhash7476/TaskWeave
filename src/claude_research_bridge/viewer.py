@@ -219,7 +219,7 @@ def _headers() -> dict[str, str]:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="claude-research-bridge-viewer",
-        description="Read-only local web viewer for claude-research-bridge job folders.",
+        description="Read-only local viewer for TaskWeave job folders.",
     )
     p.add_argument("--jobs-dir", help=f"Jobs directory (default: ${ENV_JOBS_DIR} or the per-user data dir)")
     p.add_argument("--port", type=int, default=8765)

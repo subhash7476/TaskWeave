@@ -1,8 +1,14 @@
-# claude-research-bridge
+# TaskWeave
 
-> **Naming note.** **TaskWeave** is the product name. The current implementation keeps its original names: the distribution and command-line tools are `claude-research-bridge` and `claude-research-bridge-viewer`, the Python module is `claude_research_bridge`, and the configuration variables are `CLAUDE_BRIDGE_*`. These will be renamed in a separate, deliberate change; the names in this document are the ones that work today.
+TaskWeave runs long tasks in the background using the Claude Code you already have signed in on your computer. You describe the task, walk away, and collect the finished report later. By default it can only *read* the folder you choose: it cannot change files or run programs.
 
-An MCP server that lets any MCP client (ChatGPT through a tunnel, Claude Desktop, other agents) run **long research tasks** through the **Claude Code CLI already installed and signed in on your machine**.
+**You need:** Python 3.10 or newer, Claude Code installed and signed in, and a folder you want it to look at.
+
+**Works today:** Claude Code. **Not available yet:** Codex, Gemini and file attachments. They are planned and are not part of this release.
+
+> **Names in this document.** TaskWeave is the product name. The install name, command names, Python module and settings still carry the original names while they are being renamed: the distribution and commands are `claude-research-bridge` and `claude-research-bridge-viewer`, the Python module is `claude_research_bridge`, and the settings are `CLAUDE_BRIDGE_*`. The names below are the ones that work today.
+
+Technically, TaskWeave is an MCP server that lets any MCP client (ChatGPT through a tunnel, Claude Desktop, other agents) run **long research tasks** through the **Claude Code CLI already installed and signed in on your machine**.
 
 Long tasks are handled as background jobs, so every tool call returns in seconds and never hits a tunnel or client response deadline:
 

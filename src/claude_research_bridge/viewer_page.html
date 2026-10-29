@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bridge Job Viewer</title>
+<title>TaskWeave Job Viewer</title>
 <style>
   :root {
     --bg:#f6f7f9; --panel:#ffffff; --text:#1c2128; --muted:#6a737d; --border:#d8dde3;
@@ -68,7 +68,7 @@
 </head>
 <body>
 <header>
-  <h1>Bridge Job Viewer</h1>
+  <h1>TaskWeave Job Viewer</h1>
   <input id="q" type="search" placeholder="Search prompts, reports, stderr, job id…  (press / to focus)">
   <label><input id="auto" type="checkbox" checked> auto-refresh</label>
   <button id="refresh">Refresh</button>
@@ -205,8 +205,8 @@ function renderDetail() {
   for (const [id, label, sub] of tabs) bar.append(el("div", {class:"tab" + (tab === id ? " on" : ""), onclick: () => { tab = id; renderDetail(); }}, label, sub ? el("small", {text: sub}) : null));
   root.append(bar);
   if (tab === "conv") {
-    root.append(textBlock("Prompt  (ChatGPT → Claude)", d.prompt, "prompt", d.files["prompt.txt"]?.truncated, d.files["prompt.txt"]?.size));
-    const rep = textBlock("Report  (Claude → ChatGPT)" + (d.envelope_ok ? "" : "  — raw output"), d.report, "report", d.files["stdout.txt"]?.truncated, d.files["stdout.txt"]?.size);
+    root.append(textBlock("Prompt", d.prompt, "prompt", d.files["prompt.txt"]?.truncated, d.files["prompt.txt"]?.size));
+    const rep = textBlock("Report" + (d.envelope_ok ? "" : "  — raw output"), d.report, "report", d.files["stdout.txt"]?.truncated, d.files["stdout.txt"]?.size);
     root.append(rep);
     if (d.files["stderr.txt"]?.text) root.append(textBlock("stderr", d.files["stderr.txt"].text, null));
   } else {

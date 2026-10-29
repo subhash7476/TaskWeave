@@ -44,7 +44,7 @@ def client(jobs_dir):
 
 def test_page_served(client):
     r = client.get("/")
-    assert r.status_code == 200 and "Bridge Job Viewer" in r.text
+    assert r.status_code == 200 and "TaskWeave Job Viewer" in r.text
     assert "default-src 'none'" in r.headers["content-security-policy"]
 
 

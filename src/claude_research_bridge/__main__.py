@@ -15,7 +15,7 @@ from .server import create_server
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="claude-research-bridge",
-        description="MCP server that runs long research jobs through a local Claude Code CLI.",
+        description="TaskWeave runs long tasks in the background using your own signed-in Claude Code.",
     )
     p.add_argument("--transport", choices=["stdio", "http"], default="stdio")
     p.add_argument("--host", default="127.0.0.1", help="HTTP bind address (default: 127.0.0.1)")

@@ -63,7 +63,7 @@ class ConfigError(Exception):
         self.problems = list(problems)
         self.warnings = list(warnings or [])
         message = (
-            "Invalid claude-research-bridge configuration:\n"
+            "Invalid TaskWeave configuration:\n"
             + "\n".join(f"  - {p}" for p in self.problems)
         )
         if self.warnings:

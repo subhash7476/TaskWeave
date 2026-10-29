@@ -26,7 +26,7 @@ def _respond(fn: Callable[[], Any]) -> str:
 
 
 def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
-    mcp = FastMCP("Claude Research Bridge", **fastmcp_kwargs)
+    mcp = FastMCP("TaskWeave", **fastmcp_kwargs)
 
     @mcp.tool()
     def start_research_job(
