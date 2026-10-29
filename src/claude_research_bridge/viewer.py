@@ -21,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from .config import ENV_JOBS_DIR, ConfigError, default_jobs_dir, jobs_dir_override
+from .config import ENV_JOBS_DIR, ConfigError, jobs_dir_override, resolve_default_jobs_dir
 
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 MAX_FILE_BYTES = 2_000_000
@@ -229,7 +229,11 @@ def main(argv: list[str] | None = None) -> int:
         jobs_dir = Path(args.jobs_dir).expanduser()
     else:
         try:
-            jobs_dir = jobs_dir_override() or default_jobs_dir()
+            jobs_dir = jobs_dir_override()
+            if jobs_dir is None:
+                jobs_dir, notices = resolve_default_jobs_dir()
+                for notice in notices:
+                    print(notice, file=sys.stderr)
         except ConfigError as exc:
             print(exc, file=sys.stderr)
             return 2

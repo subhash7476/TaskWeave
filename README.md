@@ -64,7 +64,7 @@ All settings are environment variables (a `.env.example` is provided; the bridge
 | `TASKWEAVE_WORKSPACE` | **required** | Directory Claude runs in. Must exist. |
 | `TASKWEAVE_CLAUDE_BIN` | `claude` from `PATH` | Path to the Claude CLI. |
 | `TASKWEAVE_PROVIDER` | `claude` | Provider for new jobs. Only `claude` is enabled in this release. |
-| `TASKWEAVE_JOBS_DIR` | per-user data dir | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, artifacts, ...) are stored. It **must not** be inside the workspace; startup rejects that configuration. |
+| `TASKWEAVE_JOBS_DIR` | per-user data dir (see "Where jobs are stored") | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, artifacts, ...) are stored. It **must not** be inside the workspace; startup rejects that configuration. |
 | `TASKWEAVE_MAX_CONCURRENT` | `1` | Jobs running at once. Others wait as `queued`. |
 | `TASKWEAVE_MAX_QUEUE` | `20` | Jobs allowed to wait; further submissions are rejected. |
 | `TASKWEAVE_JOB_TIMEOUT_SECONDS` | `1800` | Hard limit per job, enforced by a background watchdog. |
@@ -91,6 +91,19 @@ All explicitly supplied permission settings are constraints, not precedence rule
 TaskWeave's own settings (anything starting with `TASKWEAVE_`, `CLAUDE_BRIDGE_` or `MODEL_CLI_`) are never passed to Claude, and `TASKWEAVE_PASS_ENV` cannot re-enable them.
 
 Generate a token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
+
+**Where jobs are stored.** If you do not set `TASKWEAVE_JOBS_DIR`, jobs go in the per-user data folder `taskweave` (on Windows `%LOCALAPPDATA%\taskweave\jobs`). Earlier versions used a folder named `claude-research-bridge` instead. To keep your existing jobs visible, the rules are:
+
+| `taskweave\jobs` | `claude-research-bridge\jobs` | Used |
+|---|---|---|
+| missing | missing | `taskweave` (created when the server starts) |
+| exists | missing | `taskweave` |
+| missing | exists | the original folder, with a notice |
+| exists, holds no jobs | exists, holds jobs | the original folder, with a notice |
+| exists (with or without jobs) | exists, holds no jobs | `taskweave` |
+| exists, holds jobs | exists, holds jobs | **startup stops**: set `TASKWEAVE_JOBS_DIR` to the one you want |
+
+A folder "holds jobs" if it contains at least one job folder (a 32-character hexadecimal name). TaskWeave never moves, merges or deletes job folders, and an explicit `TASKWEAVE_JOBS_DIR` (or the older `CLAUDE_BRIDGE_JOBS_DIR`) is always used as given. The viewer follows the same rules.
 
 Resource limits are configurable with `TASKWEAVE_MAX_STDOUT_BYTES` (default 10,000,000), `TASKWEAVE_MAX_STDERR_BYTES` (1,000,000), `TASKWEAVE_MAX_ARTIFACTS` (50), `TASKWEAVE_MAX_ARTIFACT_BYTES` (25,000,000), `TASKWEAVE_MAX_TOTAL_ARTIFACT_BYTES` (50,000,000), `TASKWEAVE_MAX_INLINE_ARTIFACT_BYTES` (1,000,000 raw bytes), and `TASKWEAVE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES` (2,000,000 bytes of the actual returned JSON, including Base64 expansion and response metadata). Attachment limits are `TASKWEAVE_MAX_ATTACHMENTS` (10), `TASKWEAVE_MAX_ATTACHMENT_BYTES` (10 MiB), `TASKWEAVE_MAX_TOTAL_ATTACHMENT_BYTES` (25 MiB), and `TASKWEAVE_MAX_ATTACHMENT_FILENAME_CHARS` (120).
 

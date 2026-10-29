@@ -17,6 +17,7 @@ deprecated aliases. Rules, applied per setting:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +27,11 @@ from platformdirs import user_data_dir
 
 from .permissions import MODES, READ_ONLY, READ_WRITE
 
-APP_NAME = "claude-research-bridge"
+# Per-user data folder names. New installs use APP_NAME; a folder created under the original
+# name keeps being used (see resolve_default_jobs_dir). Neither is ever moved or deleted.
+APP_NAME = "taskweave"
+LEGACY_APP_NAME = "claude-research-bridge"
+_JOB_FOLDER_RE = re.compile(r"[0-9a-f]{32}")
 
 ENV_PREFIX = "TASKWEAVE_"
 LEGACY_ENV_PREFIX = "CLAUDE_BRIDGE_"
@@ -131,8 +136,66 @@ class Config:
         )
 
 
+def _jobs_path_for(app_name: str) -> Path:
+    return Path(user_data_dir(app_name, appauthor=False)) / "jobs"
+
+
+def _has_jobs(path: Path) -> bool:
+    """True if `path` holds at least one job folder (a 32-character hex name)."""
+    try:
+        return any(child.is_dir() and _JOB_FOLDER_RE.fullmatch(child.name) for child in path.iterdir())
+    except OSError as exc:
+        raise ConfigError([
+            f"Cannot read the job folder {path} ({exc.strerror or type(exc).__name__}). "
+            f"Fix its permissions, or choose a folder explicitly with {ENV_JOBS_DIR}."
+        ]) from None
+
+
+def resolve_default_jobs_dir() -> tuple[Path, list[str]]:
+    """The jobs folder to use when no jobs directory setting is given, plus notices to show.
+
+    New installs use the TaskWeave folder. A folder created under the original name stays in use
+    so existing jobs remain visible. Nothing is created, moved, merged or deleted here.
+
+    * neither exists, or only the new one exists: the new one;
+    * only the original exists: the original (with a notice);
+    * both exist, only one holds jobs: that one (a notice if it is the original);
+    * both exist and neither holds jobs: the new one;
+    * both exist and both hold jobs: ConfigError. Choosing one would hide the other's jobs, so the
+      operator must choose with the jobs directory setting.
+    """
+    new, old = _jobs_path_for(APP_NAME), _jobs_path_for(LEGACY_APP_NAME)
+    problems = [f"{p} exists but is not a directory." for p in (new, old) if p.exists() and not p.is_dir()]
+    if problems:
+        raise ConfigError(problems)
+    new_exists, old_exists = new.is_dir(), old.is_dir()
+    if not old_exists:
+        return new, []
+    old_has = _has_jobs(old)
+    if not new_exists:
+        return old, [_using_original_notice(old, new)]
+    new_has = _has_jobs(new)
+    if new_has and old_has:
+        raise ConfigError([
+            f"Job folders exist in two places and both contain jobs: {new} and {old}. TaskWeave will not "
+            f"guess which one to use. Set {ENV_JOBS_DIR} to the one you want (jobs in the other will not "
+            "be shown), or move its job folders into it yourself."
+        ])
+    if old_has:
+        return old, [_using_original_notice(old, new)]
+    return new, []
+
+
+def _using_original_notice(old: Path, new: Path) -> str:
+    return (
+        f"Using the existing job folder {old} (created before the rename to TaskWeave). New jobs are "
+        f"saved there too. Jobs are never moved automatically; to start using {new}, set "
+        f"{ENV_JOBS_DIR} to it."
+    )
+
+
 def default_jobs_dir() -> Path:
-    return Path(user_data_dir(APP_NAME, appauthor=False)) / "jobs"
+    return resolve_default_jobs_dir()[0]
 
 
 def legacy_names(canonical: str) -> tuple[str, ...]:
@@ -334,7 +397,15 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
 
     # Jobs dir.
     jobs_name, raw_jobs = _setting(env, ENV_JOBS_DIR, problems, warnings, kind="path", sensitive=True)
-    jobs_dir = Path(raw_jobs).expanduser() if raw_jobs else default_jobs_dir()
+    if raw_jobs:
+        jobs_dir = Path(raw_jobs).expanduser()
+    else:
+        try:
+            jobs_dir, storage_notices = resolve_default_jobs_dir()
+            warnings.extend(storage_notices)
+        except ConfigError as exc:
+            problems.extend(exc.problems)
+            jobs_dir = _jobs_path_for(APP_NAME)
     if jobs_dir.exists() and not jobs_dir.is_dir():
         problems.append(f"{jobs_name} exists but is not a directory: {jobs_dir}")
     jobs_dir = jobs_dir.resolve()
