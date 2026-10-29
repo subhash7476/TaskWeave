@@ -67,7 +67,9 @@ def test_default_claude_command_and_metadata(make_config, managers, monkeypatch,
     assert "--model" not in argv
     assert str(m.config.workspace.resolve()).lower() == info["cwd"].lower()
     assert info["bridge_env"] == []
-    assert not any(name.upper().startswith("CLAUDE_BRIDGE_") for name in info["env_names"])
+    assert not any(
+        name.upper().startswith(("TASKWEAVE_", "CLAUDE_BRIDGE_", "MODEL_CLI_")) for name in info["env_names"]
+    )
     meta = json.loads((m.job_dir(job["job_id"]) / "metadata.json").read_text())
     assert meta["provider"] == "claude"
     assert meta["model"] is None

@@ -2,6 +2,16 @@
 
 All problems are collected and raised together as a single ConfigError so the
 user can fix everything in one pass. Secrets are never included in messages.
+
+Settings use the canonical ``TASKWEAVE_`` prefix. The original ``CLAUDE_BRIDGE_``
+names (and ``MODEL_CLI_`` for the permission settings) are still accepted as
+deprecated aliases. Rules, applied per setting:
+
+* ordinary setting: the canonical name wins when several names are set;
+* sensitive setting (it can widen access or change what runs): different values
+  under different names are a configuration error, never a silent choice;
+* permission settings: every name supplied is a constraint, and they must all
+  resolve to the same mode (see ``load_config``).
 """
 
 from __future__ import annotations
@@ -18,38 +28,44 @@ from .permissions import MODES, READ_ONLY, READ_WRITE
 
 APP_NAME = "claude-research-bridge"
 
-ENV_WORKSPACE = "CLAUDE_BRIDGE_WORKSPACE"
-ENV_CLAUDE_BIN = "CLAUDE_BIN"
-ENV_PROVIDER = "CLAUDE_BRIDGE_PROVIDER"
-ENV_JOBS_DIR = "CLAUDE_BRIDGE_JOBS_DIR"
-ENV_MAX_CONCURRENT = "CLAUDE_BRIDGE_MAX_CONCURRENT"
-ENV_TIMEOUT = "CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS"
-ENV_ALLOW_EDITS = "CLAUDE_BRIDGE_ALLOW_EDITS"  # deprecated alias, see load_config
-ENV_MAX_PERMISSION_MODE = "CLAUDE_BRIDGE_MAX_PERMISSION_MODE"  # legacy name
+ENV_PREFIX = "TASKWEAVE_"
+LEGACY_ENV_PREFIX = "CLAUDE_BRIDGE_"
+
+ENV_WORKSPACE = "TASKWEAVE_WORKSPACE"
+ENV_CLAUDE_BIN = "TASKWEAVE_CLAUDE_BIN"
+LEGACY_ENV_CLAUDE_BIN = "CLAUDE_BIN"  # accepted without a deprecation warning
+ENV_PROVIDER = "TASKWEAVE_PROVIDER"
+ENV_JOBS_DIR = "TASKWEAVE_JOBS_DIR"
+ENV_MAX_CONCURRENT = "TASKWEAVE_MAX_CONCURRENT"
+ENV_TIMEOUT = "TASKWEAVE_JOB_TIMEOUT_SECONDS"
+ENV_MAX_PERMISSION_MODE = "TASKWEAVE_MAX_PERMISSION_MODE"  # canonical permission ceiling
+LEGACY_ENV_MAX_PERMISSION_MODE = "CLAUDE_BRIDGE_MAX_PERMISSION_MODE"  # deprecated
+ENV_MODEL_CLI_MAX_PERMISSION_MODE = "MODEL_CLI_MAX_PERMISSION_MODE"  # deprecated
 ENV_MODEL_CLI_ALLOW_EDITS = "MODEL_CLI_ALLOW_EDITS"  # deprecated boolean alias
-ENV_MODEL_CLI_MAX_PERMISSION_MODE = "MODEL_CLI_MAX_PERMISSION_MODE"
-ENV_ALLOW_WEB = "CLAUDE_BRIDGE_ALLOW_WEB"
-ENV_PASS_ENV = "CLAUDE_BRIDGE_PASS_ENV"
-ENV_AUTH_TOKEN = "CLAUDE_BRIDGE_AUTH_TOKEN"
-ENV_MAX_QUEUE = "CLAUDE_BRIDGE_MAX_QUEUE"
-ENV_MAX_JOBS = "CLAUDE_BRIDGE_MAX_JOBS"
-ENV_RETENTION_DAYS = "CLAUDE_BRIDGE_RETENTION_DAYS"
-ENV_MAX_PROMPT_CHARS = "CLAUDE_BRIDGE_MAX_PROMPT_CHARS"
-ENV_MAX_RESULT_CHARS = "CLAUDE_BRIDGE_MAX_RESULT_CHARS"
-ENV_MAX_STDOUT_BYTES = "CLAUDE_BRIDGE_MAX_STDOUT_BYTES"
-ENV_MAX_STDERR_BYTES = "CLAUDE_BRIDGE_MAX_STDERR_BYTES"
-ENV_MAX_ARTIFACTS = "CLAUDE_BRIDGE_MAX_ARTIFACTS"
-ENV_MAX_ARTIFACT_BYTES = "CLAUDE_BRIDGE_MAX_ARTIFACT_BYTES"
-ENV_MAX_TOTAL_ARTIFACT_BYTES = "CLAUDE_BRIDGE_MAX_TOTAL_ARTIFACT_BYTES"
-ENV_MAX_INLINE_ARTIFACT_BYTES = "CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_BYTES"
-ENV_MAX_INLINE_ARTIFACT_RESPONSE_BYTES = "CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES"
-ENV_MAX_ATTACHMENTS = "CLAUDE_BRIDGE_MAX_ATTACHMENTS"
-ENV_MAX_ATTACHMENT_BYTES = "CLAUDE_BRIDGE_MAX_ATTACHMENT_BYTES"
-ENV_MAX_TOTAL_ATTACHMENT_BYTES = "CLAUDE_BRIDGE_MAX_TOTAL_ATTACHMENT_BYTES"
-ENV_MAX_ATTACHMENT_FILENAME_CHARS = "CLAUDE_BRIDGE_MAX_ATTACHMENT_FILENAME_CHARS"
+ENV_ALLOW_EDITS = "CLAUDE_BRIDGE_ALLOW_EDITS"  # deprecated boolean alias, see load_config
+ENV_ALLOW_WEB = "TASKWEAVE_ALLOW_WEB"
+ENV_PASS_ENV = "TASKWEAVE_PASS_ENV"
+ENV_AUTH_TOKEN = "TASKWEAVE_AUTH_TOKEN"
+ENV_MAX_QUEUE = "TASKWEAVE_MAX_QUEUE"
+ENV_MAX_JOBS = "TASKWEAVE_MAX_JOBS"
+ENV_RETENTION_DAYS = "TASKWEAVE_RETENTION_DAYS"
+ENV_MAX_PROMPT_CHARS = "TASKWEAVE_MAX_PROMPT_CHARS"
+ENV_MAX_RESULT_CHARS = "TASKWEAVE_MAX_RESULT_CHARS"
+ENV_MAX_STDOUT_BYTES = "TASKWEAVE_MAX_STDOUT_BYTES"
+ENV_MAX_STDERR_BYTES = "TASKWEAVE_MAX_STDERR_BYTES"
+ENV_MAX_ARTIFACTS = "TASKWEAVE_MAX_ARTIFACTS"
+ENV_MAX_ARTIFACT_BYTES = "TASKWEAVE_MAX_ARTIFACT_BYTES"
+ENV_MAX_TOTAL_ARTIFACT_BYTES = "TASKWEAVE_MAX_TOTAL_ARTIFACT_BYTES"
+ENV_MAX_INLINE_ARTIFACT_BYTES = "TASKWEAVE_MAX_INLINE_ARTIFACT_BYTES"
+ENV_MAX_INLINE_ARTIFACT_RESPONSE_BYTES = "TASKWEAVE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES"
+ENV_MAX_ATTACHMENTS = "TASKWEAVE_MAX_ATTACHMENTS"
+ENV_MAX_ATTACHMENT_BYTES = "TASKWEAVE_MAX_ATTACHMENT_BYTES"
+ENV_MAX_TOTAL_ATTACHMENT_BYTES = "TASKWEAVE_MAX_TOTAL_ATTACHMENT_BYTES"
+ENV_MAX_ATTACHMENT_FILENAME_CHARS = "TASKWEAVE_MAX_ATTACHMENT_FILENAME_CHARS"
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off", ""}
+_NO_DEPRECATION_WARNING = {LEGACY_ENV_CLAUDE_BIN}
 
 
 class ConfigError(Exception):
@@ -119,6 +135,15 @@ def default_jobs_dir() -> Path:
     return Path(user_data_dir(APP_NAME, appauthor=False)) / "jobs"
 
 
+def legacy_names(canonical: str) -> tuple[str, ...]:
+    """Deprecated names still accepted for a canonical setting name."""
+    if canonical == ENV_CLAUDE_BIN:
+        return (LEGACY_ENV_CLAUDE_BIN,)
+    if canonical.startswith(ENV_PREFIX):
+        return (LEGACY_ENV_PREFIX + canonical[len(ENV_PREFIX):],)
+    return ()
+
+
 def _get(env: Mapping[str, str], name: str) -> str | None:
     value = env.get(name)
     if value is None:
@@ -127,23 +152,105 @@ def _get(env: Mapping[str, str], name: str) -> str | None:
     return value or None
 
 
-def _int(env: Mapping[str, str], name: str, default: int, minimum: int, problems: list[str]) -> int:
-    raw = _get(env, name)
+def _comparable(kind: str, value: str):
+    """Normalize a value so that equivalent spellings compare equal."""
+    if kind == "path":
+        try:
+            return os.path.normcase(str(Path(value).expanduser().resolve()))
+        except (OSError, RuntimeError):
+            return value
+    if kind == "list":
+        return frozenset(n.strip().upper() for n in value.split(",") if n.strip())
+    if kind == "bool":
+        low = value.lower()
+        if low in _TRUE:
+            return True
+        if low in _FALSE:
+            return False
+        return low
+    return value
+
+
+def _setting(
+    env: Mapping[str, str],
+    canonical: str,
+    problems: list[str],
+    warnings: list[str],
+    kind: str = "text",
+    sensitive: bool = False,
+) -> tuple[str, str | None]:
+    """Resolve a setting from its canonical name and deprecated aliases.
+
+    Returns ``(name_used, value)``; ``value`` is None when no name is set (an empty or
+    whitespace-only value counts as unset). The canonical name is preferred. Every deprecated
+    name that is set adds a warning, even when the canonical name is also set. For a sensitive
+    setting, different values under different names are a problem, and so is a canonical name
+    that is present but empty (it must not quietly fall back to a stale deprecated name);
+    values are never shown.
+    """
+    canonical_unusable = False
+    if sensitive and canonical in env:
+        raw = env[canonical]
+        if not isinstance(raw, str):
+            problems.append(f"{canonical} must be a string.")
+            canonical_unusable = True
+        elif not raw.strip():
+            problems.append(
+                f"{canonical} is set but empty. Give it a value, or remove it from the environment."
+            )
+            canonical_unusable = True
+    found = []
+    for name in (canonical, *legacy_names(canonical)):
+        if canonical_unusable and name == canonical:
+            continue
+        value = _get(env, name)
+        if value is not None:
+            found.append((name, value))
+    if not found:
+        return canonical, None
+    for name, _ in found:
+        if name != canonical and name not in _NO_DEPRECATION_WARNING:
+            warnings.append(f"{name} is deprecated; use {canonical} instead.")
+    if sensitive and len({_comparable(kind, value) for _, value in found}) > 1:
+        names = " and ".join(name for name, _ in found)
+        problems.append(
+            f"{names} are both set, to different values. Remove the deprecated one or make "
+            "them match (values are not shown)."
+        )
+    return found[0]
+
+
+def _int(
+    env: Mapping[str, str],
+    name: str,
+    default: int,
+    minimum: int,
+    problems: list[str],
+    warnings: list[str],
+) -> int:
+    used, raw = _setting(env, name, problems, warnings)
     if raw is None:
         return default
     try:
         value = int(raw)
     except ValueError:
-        problems.append(f"{name} must be an integer, got {raw!r}.")
+        problems.append(f"{used} must be an integer, got {raw!r}.")
         return default
     if value < minimum:
-        problems.append(f"{name} must be >= {minimum}, got {value}.")
+        problems.append(f"{used} must be >= {minimum}, got {value}.")
         return default
     return value
 
 
-def _bool(env: Mapping[str, str], name: str, default: bool, problems: list[str]) -> bool:
-    raw = _get(env, name)
+def _bool(
+    env: Mapping[str, str],
+    name: str,
+    default: bool,
+    problems: list[str],
+    warnings: list[str],
+    sensitive: bool = False,
+) -> bool:
+    used, raw = _setting(env, name, problems, warnings, kind="bool", sensitive=sensitive)
     if raw is None:
         return default
     low = raw.lower()
@@ -151,7 +258,7 @@ def _bool(env: Mapping[str, str], name: str, default: bool, problems: list[str])
         return True
     if low in _FALSE:
         return False
-    problems.append(f"{name} must be true or false, got {raw!r}.")
+    problems.append(f"{used} must be true or false, got {raw!r}.")
     return default
 
 
@@ -163,6 +270,20 @@ def _is_within(child: Path, parent: Path) -> bool:
         return False
 
 
+def jobs_dir_override(env: Mapping[str, str] | None = None) -> Path | None:
+    """The explicitly configured jobs directory, or None. Raises ConfigError on a name conflict.
+
+    For tools (such as the viewer) that need the jobs directory but not a full Config.
+    """
+    env = os.environ if env is None else env
+    problems: list[str] = []
+    warnings: list[str] = []
+    _, raw = _setting(env, ENV_JOBS_DIR, problems, warnings, kind="path", sensitive=True)
+    if problems:
+        raise ConfigError(problems, warnings)
+    return Path(raw).expanduser() if raw else None
+
+
 def load_config(env: Mapping[str, str] | None = None) -> Config:
     """Build a validated Config from environment variables (default: os.environ)."""
     env = os.environ if env is None else env
@@ -171,7 +292,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
 
     # Workspace: required, no default.
     workspace = Path(".")
-    raw_ws = _get(env, ENV_WORKSPACE)
+    ws_name, raw_ws = _setting(env, ENV_WORKSPACE, problems, warnings, kind="path", sensitive=True)
     if raw_ws is None:
         problems.append(
             f"{ENV_WORKSPACE} is required. Set it to the directory Claude should work in "
@@ -180,20 +301,20 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     else:
         candidate = Path(raw_ws).expanduser()
         if not candidate.exists():
-            problems.append(f"{ENV_WORKSPACE} does not exist: {raw_ws}")
+            problems.append(f"{ws_name} does not exist: {raw_ws}")
         elif not candidate.is_dir():
-            problems.append(f"{ENV_WORKSPACE} is not a directory: {raw_ws}")
+            problems.append(f"{ws_name} is not a directory: {raw_ws}")
         else:
             workspace = candidate.resolve()
 
     # Claude CLI.
     claude_bin = ""
-    raw_bin = _get(env, ENV_CLAUDE_BIN)
+    bin_name, raw_bin = _setting(env, ENV_CLAUDE_BIN, problems, warnings, kind="path", sensitive=True)
     if raw_bin is not None:
         expanded = Path(raw_bin).expanduser()
         resolved = str(expanded.resolve()) if expanded.is_file() else shutil.which(raw_bin)
         if resolved is None:
-            problems.append(f"{ENV_CLAUDE_BIN} does not point to an executable file: {raw_bin}")
+            problems.append(f"{bin_name} does not point to an executable file: {raw_bin}")
         else:
             claude_bin = resolved
     else:
@@ -206,31 +327,32 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             claude_bin = found
     if claude_bin and os.name == "nt" and claude_bin.lower().endswith((".cmd", ".bat")):
         problems.append(
-            f"{ENV_CLAUDE_BIN} resolves to a .cmd/.bat shim ({claude_bin}). Windows would pass prompts "
+            f"{bin_name} resolves to a .cmd/.bat shim ({claude_bin}). Windows would pass prompts "
             "through cmd.exe, which truncates multi-line prompts and allows command injection. "
-            "Point CLAUDE_BIN at the native claude.exe instead."
+            f"Point {ENV_CLAUDE_BIN} at the native claude.exe instead."
         )
 
     # Jobs dir.
-    raw_jobs = _get(env, ENV_JOBS_DIR)
+    jobs_name, raw_jobs = _setting(env, ENV_JOBS_DIR, problems, warnings, kind="path", sensitive=True)
     jobs_dir = Path(raw_jobs).expanduser() if raw_jobs else default_jobs_dir()
     if jobs_dir.exists() and not jobs_dir.is_dir():
-        problems.append(f"{ENV_JOBS_DIR} exists but is not a directory: {jobs_dir}")
+        problems.append(f"{jobs_name} exists but is not a directory: {jobs_dir}")
     jobs_dir = jobs_dir.resolve()
     if workspace != Path(".") and _is_within(jobs_dir, workspace):
         problems.append(
-            f"{ENV_JOBS_DIR} must not be inside {ENV_WORKSPACE}: {jobs_dir} is within {workspace}. "
+            f"{jobs_name} must not be inside {ws_name}: {jobs_dir} is within {workspace}. "
             "Keep job prompts, reports, and artifacts outside the workspace."
         )
 
-    max_concurrent = _int(env, ENV_MAX_CONCURRENT, 1, 1, problems)
-    timeout = _int(env, ENV_TIMEOUT, 1800, 1, problems)
+    max_concurrent = _int(env, ENV_MAX_CONCURRENT, 1, 1, problems, warnings)
+    timeout = _int(env, ENV_TIMEOUT, 1800, 1, problems, warnings)
     # Permission settings are constraints: every explicitly supplied setting
     # must be valid, and all valid constraints must agree.
     permission_constraints: list[tuple[str, str]] = []
     permission_modes = (
-        (ENV_MODEL_CLI_MAX_PERMISSION_MODE, False),
         (ENV_MAX_PERMISSION_MODE, False),
+        (ENV_MODEL_CLI_MAX_PERMISSION_MODE, False),
+        (LEGACY_ENV_MAX_PERMISSION_MODE, False),
         (ENV_MODEL_CLI_ALLOW_EDITS, True),
         (ENV_ALLOW_EDITS, True),
     )
@@ -239,22 +361,16 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         if name not in env:
             continue
 
+        if name != ENV_MAX_PERMISSION_MODE:
+            warnings.append(f"{name} is deprecated; use {ENV_MAX_PERMISSION_MODE} instead.")
+
         # Presence is checked separately from _get(): an explicitly empty
         # permission setting is invalid, not equivalent to an absent setting.
         raw_value = env[name]
         if not isinstance(raw_value, str):
             problems.append(f"{name} must be a string.")
-            if name != ENV_MODEL_CLI_MAX_PERMISSION_MODE:
-                warnings.append(
-                    f"{name} is deprecated; use {ENV_MODEL_CLI_MAX_PERMISSION_MODE} instead."
-                )
             continue
         value = raw_value.strip()
-
-        if name != ENV_MODEL_CLI_MAX_PERMISSION_MODE:
-            warnings.append(
-                f"{name} is deprecated; use {ENV_MODEL_CLI_MAX_PERMISSION_MODE} instead."
-            )
 
         if not value:
             problems.append(f"{name} must not be empty or whitespace-only.")
@@ -289,43 +405,45 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         if permission_constraints
         else READ_ONLY
     )
-    allow_web = _bool(env, ENV_ALLOW_WEB, False, problems)
-    pass_env = tuple(n.strip() for n in (_get(env, ENV_PASS_ENV) or "").split(",") if n.strip())
-    max_queue = _int(env, ENV_MAX_QUEUE, 20, 0, problems)
-    max_jobs = _int(env, ENV_MAX_JOBS, 200, 1, problems)
-    retention_days = _int(env, ENV_RETENTION_DAYS, 14, 0, problems)
-    max_prompt = _int(env, ENV_MAX_PROMPT_CHARS, 12000, 1, problems)
-    max_result = _int(env, ENV_MAX_RESULT_CHARS, 30000, 100, problems)
-    max_stdout = _int(env, ENV_MAX_STDOUT_BYTES, 10_000_000, 1, problems)
-    max_stderr = _int(env, ENV_MAX_STDERR_BYTES, 1_000_000, 1, problems)
-    max_artifacts = _int(env, ENV_MAX_ARTIFACTS, 50, 0, problems)
-    max_artifact_bytes = _int(env, ENV_MAX_ARTIFACT_BYTES, 25_000_000, 1, problems)
+    allow_web = _bool(env, ENV_ALLOW_WEB, False, problems, warnings, sensitive=True)
+    _, raw_pass = _setting(env, ENV_PASS_ENV, problems, warnings, kind="list", sensitive=True)
+    pass_env = tuple(n.strip() for n in (raw_pass or "").split(",") if n.strip())
+    max_queue = _int(env, ENV_MAX_QUEUE, 20, 0, problems, warnings)
+    max_jobs = _int(env, ENV_MAX_JOBS, 200, 1, problems, warnings)
+    retention_days = _int(env, ENV_RETENTION_DAYS, 14, 0, problems, warnings)
+    max_prompt = _int(env, ENV_MAX_PROMPT_CHARS, 12000, 1, problems, warnings)
+    max_result = _int(env, ENV_MAX_RESULT_CHARS, 30000, 100, problems, warnings)
+    max_stdout = _int(env, ENV_MAX_STDOUT_BYTES, 10_000_000, 1, problems, warnings)
+    max_stderr = _int(env, ENV_MAX_STDERR_BYTES, 1_000_000, 1, problems, warnings)
+    max_artifacts = _int(env, ENV_MAX_ARTIFACTS, 50, 0, problems, warnings)
+    max_artifact_bytes = _int(env, ENV_MAX_ARTIFACT_BYTES, 25_000_000, 1, problems, warnings)
     max_total_artifact_bytes = _int(
-        env, ENV_MAX_TOTAL_ARTIFACT_BYTES, 50_000_000, 1, problems
+        env, ENV_MAX_TOTAL_ARTIFACT_BYTES, 50_000_000, 1, problems, warnings
     )
     max_inline_artifact_bytes = _int(
-        env, ENV_MAX_INLINE_ARTIFACT_BYTES, 1_000_000, 1, problems
+        env, ENV_MAX_INLINE_ARTIFACT_BYTES, 1_000_000, 1, problems, warnings
     )
     max_inline_artifact_response_bytes = _int(
-        env, ENV_MAX_INLINE_ARTIFACT_RESPONSE_BYTES, 2_000_000, 1, problems
+        env, ENV_MAX_INLINE_ARTIFACT_RESPONSE_BYTES, 2_000_000, 1, problems, warnings
     )
-    max_attachments = _int(env, ENV_MAX_ATTACHMENTS, 10, 0, problems)
+    max_attachments = _int(env, ENV_MAX_ATTACHMENTS, 10, 0, problems, warnings)
     max_attachment_bytes = _int(
-        env, ENV_MAX_ATTACHMENT_BYTES, 10 * 1024 * 1024, 1, problems
+        env, ENV_MAX_ATTACHMENT_BYTES, 10 * 1024 * 1024, 1, problems, warnings
     )
     max_total_attachment_bytes = _int(
-        env, ENV_MAX_TOTAL_ATTACHMENT_BYTES, 25 * 1024 * 1024, 1, problems
+        env, ENV_MAX_TOTAL_ATTACHMENT_BYTES, 25 * 1024 * 1024, 1, problems, warnings
     )
     max_attachment_filename_chars = _int(
-        env, ENV_MAX_ATTACHMENT_FILENAME_CHARS, 120, 1, problems
+        env, ENV_MAX_ATTACHMENT_FILENAME_CHARS, 120, 1, problems, warnings
     )
-    provider = _get(env, ENV_PROVIDER) or "claude"
+    provider_name, raw_provider = _setting(env, ENV_PROVIDER, problems, warnings, sensitive=True)
+    provider = raw_provider or "claude"
     if provider != "claude":
         problems.append(
-            f"{ENV_PROVIDER} must be 'claude' in this release; "
+            f"{provider_name} must be 'claude' in this release; "
             f"got {provider!r}."
         )
-    auth_token = _get(env, ENV_AUTH_TOKEN)
+    _, auth_token = _setting(env, ENV_AUTH_TOKEN, problems, warnings, sensitive=True)
 
     if problems:
         raise ConfigError(problems, warnings)

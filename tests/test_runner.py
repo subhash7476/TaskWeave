@@ -46,7 +46,12 @@ def test_large_output(fake_bin, workspace, tmp_path, monkeypatch):
 
 def test_cwd_is_workspace_and_bridge_env_stripped(fake_bin, workspace, tmp_path, monkeypatch):
     args_file = tmp_path / "args.json"
-    monkeypatch.setenv("CLAUDE_BRIDGE_AUTH_TOKEN", "topsecret")
+    for name, value in {
+        "TASKWEAVE_AUTH_TOKEN": "topsecret", "TASKWEAVE_MAX_PERMISSION_MODE": "full_repository",
+        "CLAUDE_BRIDGE_AUTH_TOKEN": "topsecret", "CLAUDE_BRIDGE_WORKSPACE": "/ws",
+        "MODEL_CLI_MAX_PERMISSION_MODE": "full_repository", "MODEL_CLI_ALLOW_EDITS": "true",
+    }.items():
+        monkeypatch.setenv(name, value)
     proc, _, _ = run(fake_bin, workspace, tmp_path, monkeypatch, FAKE_CLAUDE_ARGS_FILE=args_file)
     assert proc.wait(timeout=30) == 0
     info = json.loads(args_file.read_text())

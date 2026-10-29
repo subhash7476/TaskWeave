@@ -8,7 +8,7 @@ Status: implemented and tested with the stub CLI (automated suite). Enforcement 
 
 - The server turns the validated mode into CLI flags itself (`permissions.policy_for`). The prompt is passed as a
   single argument and cannot add or change flags; the prompt text describing a mode is advisory only.
-- Default is `read_only`. The operator sets a ceiling with `MODEL_CLI_MAX_PERMISSION_MODE` (default `read_only`). The deprecated settings `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`, `MODEL_CLI_ALLOW_EDITS`, and `CLAUDE_BRIDGE_ALLOW_EDITS` remain accepted for migration. Every explicitly supplied setting is a constraint: all must agree or startup fails closed. Explicit empty or whitespace-only values are rejected.
+- Default is `read_only`. The operator sets a ceiling with `TASKWEAVE_MAX_PERMISSION_MODE` (default `read_only`). The deprecated settings `MODEL_CLI_MAX_PERMISSION_MODE`, `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`, `MODEL_CLI_ALLOW_EDITS`, and `CLAUDE_BRIDGE_ALLOW_EDITS` remain accepted for migration. Every explicitly supplied setting is a constraint: all must agree or startup fails closed. Explicit empty or whitespace-only values are rejected.
 - Anything not pre-approved is denied (`--permission-mode dontAsk`, `--permission-prompts none`).
 - A working directory is **not** a security boundary. File-tool confinement comes from `--restricted`, and
   shell commands are not confined at all (see Limits).
@@ -47,7 +47,7 @@ The bridge fails closed: if `claude --help` lacks any required flag, the job fai
 | Tests/build: python -m pytest/unittest, pytest, npm test/run test/build/lint, cargo test/build/check, go test/build/vet, dotnet test/build | - | - | Y | pattern allow-list |
 | Dependency installation (pip, npm, yarn, pnpm, cargo, go, dotnet, apt, brew, ...) | - | - | denied | pattern deny rules; policy is "pre-install dependencies yourself" |
 | `curl`, `wget`, `ssh`, `scp`, `sudo`, `rm`, `mv`, `cp`, shells, `env`, `printenv` | - | - | denied | pattern deny rules (and not on the allow-list) |
-| Web search / fetch | off | off | off | opt in for all modes with `CLAUDE_BRIDGE_ALLOW_WEB=true` |
+| Web search / fetch | off | off | off | opt in for all modes with `TASKWEAVE_ALLOW_WEB=true` |
 | MCP connectors, skills, sub-agents, scheduling, notifications | - | - | - | `--strict-mcp-config`, not in `--tools` |
 | Bypass-permissions / auto mode | - | - | - | never passed; `--restricted` refuses bypass |
 | Credentials in Claude's environment | scrubbed | scrubbed | scrubbed | server (`runner.child_env`) |
@@ -87,7 +87,7 @@ every command it runs have your OS user's rights.
 6. **Network:** web tools are off by default, but test and build commands may use the network on their own.
    Only the shell allow-list, not a firewall, limits it.
 7. **Credentials the CLI needs stay in its environment** (`ANTHROPIC_*`, `CLAUDE_CODE_*`, and anything in
-   `CLAUDE_BRIDGE_PASS_ENV`). The allow-list has no command that prints the environment, and `echo $VAR` was denied
+   `TASKWEAVE_PASS_ENV`). The allow-list has no command that prints the environment, and `echo $VAR` was denied
    in probes, but a test script can read it.
 8. **Re-verify on CLI upgrades.** Behaviour comes from CLI 2.1.286. Run `scripts/verify_permissions.py` after any upgrade.
 9. A job's own `metadata.json`/`prompt.txt` live in the jobs directory. Startup rejects a jobs directory inside the

@@ -38,7 +38,11 @@ def main() -> int:
                 {
                     "argv": argv,
                     "cwd": os.getcwd(),
-                    "bridge_env": sorted(k for k in os.environ if k.upper().startswith("CLAUDE_BRIDGE_")),
+                    # Any TaskWeave setting (current or deprecated prefix) reaching the child is a leak.
+                    "bridge_env": sorted(
+                        k for k in os.environ
+                        if k.upper().startswith(("TASKWEAVE_", "CLAUDE_BRIDGE_", "MODEL_CLI_"))
+                    ),
                     "env_names": sorted(os.environ),
                 },
                 f,

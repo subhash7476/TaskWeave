@@ -10,9 +10,9 @@ def env(tmp_path):
     ws = tmp_path / "ws"
     ws.mkdir()
     return {
-        "CLAUDE_BRIDGE_WORKSPACE": str(ws),
-        "CLAUDE_BIN": sys.executable,
-        "CLAUDE_BRIDGE_JOBS_DIR": str(tmp_path / "jobs"),
+        "TASKWEAVE_WORKSPACE": str(ws),
+        "TASKWEAVE_CLAUDE_BIN": sys.executable,
+        "TASKWEAVE_JOBS_DIR": str(tmp_path / "jobs"),
     }
 
 
@@ -38,12 +38,12 @@ def test_defaults(env):
 
 def test_workspace_required():
     with pytest.raises(ConfigError) as e:
-        load_config({"CLAUDE_BIN": sys.executable})
-    assert "CLAUDE_BRIDGE_WORKSPACE is required" in str(e.value)
+        load_config({"TASKWEAVE_CLAUDE_BIN": sys.executable})
+    assert "TASKWEAVE_WORKSPACE is required" in str(e.value)
 
 
 def test_workspace_missing(env, tmp_path):
-    env["CLAUDE_BRIDGE_WORKSPACE"] = str(tmp_path / "nope")
+    env["TASKWEAVE_WORKSPACE"] = str(tmp_path / "nope")
     with pytest.raises(ConfigError, match="does not exist"):
         load_config(env)
 
@@ -51,14 +51,14 @@ def test_workspace_missing(env, tmp_path):
 def test_workspace_is_file(env, tmp_path):
     f = tmp_path / "f.txt"
     f.write_text("x")
-    env["CLAUDE_BRIDGE_WORKSPACE"] = str(f)
+    env["TASKWEAVE_WORKSPACE"] = str(f)
     with pytest.raises(ConfigError, match="not a directory"):
         load_config(env)
 
 
 def test_claude_bin_missing(env):
-    env["CLAUDE_BIN"] = "definitely-not-a-real-binary-xyz"
-    with pytest.raises(ConfigError, match="CLAUDE_BIN"):
+    env["TASKWEAVE_CLAUDE_BIN"] = "definitely-not-a-real-binary-xyz"
+    with pytest.raises(ConfigError, match="TASKWEAVE_CLAUDE_BIN"):
         load_config(env)
 
 
@@ -66,13 +66,13 @@ def test_claude_bin_missing(env):
 def test_cmd_shim_rejected_on_windows(env, tmp_path):
     shim = tmp_path / "claude.cmd"
     shim.write_text("@echo off\r\n")
-    env["CLAUDE_BIN"] = str(shim)
+    env["TASKWEAVE_CLAUDE_BIN"] = str(shim)
     with pytest.raises(ConfigError, match="cmd.exe"):
         load_config(env)
 
 
 def test_claude_not_on_path(env, monkeypatch):
-    del env["CLAUDE_BIN"]
+    del env["TASKWEAVE_CLAUDE_BIN"]
     monkeypatch.setattr("shutil.which", lambda *_a, **_k: None)
     with pytest.raises(ConfigError, match="not found on PATH"):
         load_config(env)
@@ -80,12 +80,12 @@ def test_claude_not_on_path(env, monkeypatch):
 
 def test_all_problems_reported_together(tmp_path):
     with pytest.raises(ConfigError) as e:
-        load_config({"CLAUDE_BIN": "nope-xyz", "CLAUDE_BRIDGE_MAX_CONCURRENT": "zero"})
+        load_config({"TASKWEAVE_CLAUDE_BIN": "nope-xyz", "TASKWEAVE_MAX_CONCURRENT": "zero"})
     assert len(e.value.problems) == 3
 
 
 @pytest.mark.parametrize("name", [
-    "CLAUDE_BRIDGE_MAX_CONCURRENT", "CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS",
+    "TASKWEAVE_MAX_CONCURRENT", "TASKWEAVE_JOB_TIMEOUT_SECONDS",
 ])
 @pytest.mark.parametrize("bad", ["abc", "0", "-3", "1.5"])
 def test_bad_ints(env, name, bad):
@@ -95,15 +95,15 @@ def test_bad_ints(env, name, bad):
 
 
 def test_int_overrides(env):
-    env.update({"CLAUDE_BRIDGE_MAX_CONCURRENT": "3", "CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS": "60"})
+    env.update({"TASKWEAVE_MAX_CONCURRENT": "3", "TASKWEAVE_JOB_TIMEOUT_SECONDS": "60"})
     cfg = load_config(env)
     assert (cfg.max_concurrent, cfg.job_timeout_seconds) == (3, 60)
 
 
 def test_inline_response_budget_env(env):
-    env["CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES"] = "4096"
+    env["TASKWEAVE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES"] = "4096"
     assert load_config(env).max_inline_artifact_response_bytes == 4096
-    env["CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES"] = "0"
+    env["TASKWEAVE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES"] = "0"
     with pytest.raises(ConfigError, match="MAX_INLINE_ARTIFACT_RESPONSE_BYTES"):
         load_config(env)
 
@@ -190,7 +190,10 @@ def test_consistent_permission_constraints_are_accepted(env, settings, expected)
     env.update(settings)
     cfg = load_config(env)
     assert cfg.max_permission_mode == expected
-    deprecated = {"CLAUDE_BRIDGE_MAX_PERMISSION_MODE", "MODEL_CLI_ALLOW_EDITS", "CLAUDE_BRIDGE_ALLOW_EDITS"}
+    deprecated = {
+        "MODEL_CLI_MAX_PERMISSION_MODE", "CLAUDE_BRIDGE_MAX_PERMISSION_MODE",
+        "MODEL_CLI_ALLOW_EDITS", "CLAUDE_BRIDGE_ALLOW_EDITS",
+    }
     for name in settings.keys() & deprecated:
         assert any(name in warning and "deprecated" in warning.lower() for warning in cfg.warnings)
 
@@ -198,6 +201,7 @@ def test_consistent_permission_constraints_are_accepted(env, settings, expected)
 @pytest.mark.parametrize(
     "name,value",
     [
+        ("MODEL_CLI_MAX_PERMISSION_MODE", "read_only"),
         ("CLAUDE_BRIDGE_MAX_PERMISSION_MODE", "read_only"),
         ("CLAUDE_BRIDGE_ALLOW_EDITS", "false"),
         ("MODEL_CLI_ALLOW_EDITS", "false"),
@@ -293,58 +297,58 @@ def test_allow_edits_garbage_rejected(env):
 
 
 def test_web_and_pass_env_options(env):
-    env.update({"CLAUDE_BRIDGE_ALLOW_WEB": "true", "CLAUDE_BRIDGE_PASS_ENV": "AWS_PROFILE, AWS_REGION ,"})
+    env.update({"TASKWEAVE_ALLOW_WEB": "true", "TASKWEAVE_PASS_ENV": "AWS_PROFILE, AWS_REGION ,"})
     cfg = load_config(env)
     assert cfg.allow_web is True and cfg.pass_env == ("AWS_PROFILE", "AWS_REGION")
 
 
 def test_token_never_in_repr_or_errors(env):
-    env["CLAUDE_BRIDGE_AUTH_TOKEN"] = "s3cret-token-value"
+    env["TASKWEAVE_AUTH_TOKEN"] = "s3cret-token-value"
     cfg = load_config(env)
     assert "s3cret" not in repr(cfg)
     assert "s3cret" not in str(cfg)
-    env["CLAUDE_BRIDGE_MAX_CONCURRENT"] = "bad"
+    env["TASKWEAVE_MAX_CONCURRENT"] = "bad"
     with pytest.raises(ConfigError) as e:
         load_config(env)
     assert "s3cret" not in str(e.value)
 
 
 def test_jobs_dir_inside_workspace_rejected(env):
-    env["CLAUDE_BRIDGE_JOBS_DIR"] = str(__import__("pathlib").Path(env["CLAUDE_BRIDGE_WORKSPACE"]) / "jobs")
+    env["TASKWEAVE_JOBS_DIR"] = str(__import__("pathlib").Path(env["TASKWEAVE_WORKSPACE"]) / "jobs")
     with pytest.raises(ConfigError, match="must not be inside"):
         load_config(env)
 
 
 def test_jobs_dir_nested_inside_workspace_rejected(env):
-    env["CLAUDE_BRIDGE_JOBS_DIR"] = str(
-        __import__("pathlib").Path(env["CLAUDE_BRIDGE_WORKSPACE"]) / "a" / "b" / "jobs"
+    env["TASKWEAVE_JOBS_DIR"] = str(
+        __import__("pathlib").Path(env["TASKWEAVE_WORKSPACE"]) / "a" / "b" / "jobs"
     )
     with pytest.raises(ConfigError, match="must not be inside"):
         load_config(env)
 
 
 def test_jobs_dir_equal_to_workspace_rejected(env):
-    env["CLAUDE_BRIDGE_JOBS_DIR"] = env["CLAUDE_BRIDGE_WORKSPACE"]
+    env["TASKWEAVE_JOBS_DIR"] = env["TASKWEAVE_WORKSPACE"]
     with pytest.raises(ConfigError, match="must not be inside"):
         load_config(env)
 
 
 def test_jobs_dir_outside_workspace_accepted(env, tmp_path):
-    env["CLAUDE_BRIDGE_JOBS_DIR"] = str(tmp_path / "separate" / "jobs")
+    env["TASKWEAVE_JOBS_DIR"] = str(tmp_path / "separate" / "jobs")
     cfg = load_config(env)
     assert cfg.jobs_dir == (tmp_path / "separate" / "jobs").resolve()
 
 
 def test_jobs_dir_dotdot_resolving_outside_is_accepted(env, tmp_path):
-    ws = __import__("pathlib").Path(env["CLAUDE_BRIDGE_WORKSPACE"])
-    env["CLAUDE_BRIDGE_JOBS_DIR"] = str(ws / ".." / "jobs")
+    ws = __import__("pathlib").Path(env["TASKWEAVE_WORKSPACE"])
+    env["TASKWEAVE_JOBS_DIR"] = str(ws / ".." / "jobs")
     assert load_config(env).jobs_dir == (tmp_path / "jobs").resolve()
 
 
 def test_jobs_dir_symlink_inside_workspace_is_rejected(env, tmp_path):
     import os
 
-    ws = __import__("pathlib").Path(env["CLAUDE_BRIDGE_WORKSPACE"])
+    ws = __import__("pathlib").Path(env["TASKWEAVE_WORKSPACE"])
     target = ws / "nested"
     target.mkdir()
     link = tmp_path / "job-link"
@@ -352,23 +356,23 @@ def test_jobs_dir_symlink_inside_workspace_is_rejected(env, tmp_path):
         os.symlink(target, link, target_is_directory=True)
     except OSError as exc:
         pytest.skip(f"symlink creation is not available: {exc}")
-    env["CLAUDE_BRIDGE_JOBS_DIR"] = str(link)
+    env["TASKWEAVE_JOBS_DIR"] = str(link)
     with pytest.raises(ConfigError, match="must not be inside"):
         load_config(env)
 
 
 def test_provider_defaults_to_claude(env):
     assert load_config(env).provider == "claude"
-    env["CLAUDE_BRIDGE_PROVIDER"] = "claude"
+    env["TASKWEAVE_PROVIDER"] = "claude"
     assert load_config(env).provider == "claude"
 
 
 def test_unknown_provider_rejected_in_this_release(env):
-    env["CLAUDE_BRIDGE_PROVIDER"] = "codex"
+    env["TASKWEAVE_PROVIDER"] = "codex"
     with pytest.raises(ConfigError, match="must be 'claude'"):
         load_config(env)
 
 
 def test_default_jobs_dir_used(env):
-    del env["CLAUDE_BRIDGE_JOBS_DIR"]
+    del env["TASKWEAVE_JOBS_DIR"]
     assert "claude-research-bridge" in str(load_config(env).jobs_dir)

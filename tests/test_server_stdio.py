@@ -11,9 +11,9 @@ from mcp.client.stdio import stdio_client
 def server_params(tmp_path, workspace, fake_bin, **extra):
     env = dict(os.environ)
     env.update({
-        "CLAUDE_BRIDGE_WORKSPACE": str(workspace),
-        "CLAUDE_BIN": fake_bin,
-        "CLAUDE_BRIDGE_JOBS_DIR": str(tmp_path / "jobs"),
+        "TASKWEAVE_WORKSPACE": str(workspace),
+        "TASKWEAVE_CLAUDE_BIN": fake_bin,
+        "TASKWEAVE_JOBS_DIR": str(tmp_path / "jobs"),
     })
     env.update(extra)
     return StdioServerParameters(command=sys.executable, args=["-m", "claude_research_bridge"], env=env)
@@ -155,7 +155,7 @@ async def test_canonical_permission_mode_ceiling_over_mcp(tmp_path, workspace, f
         fake_bin,
         FAKE_CLAUDE_MODE="sleep",
         FAKE_CLAUDE_SLEEP="120",
-        MODEL_CLI_MAX_PERMISSION_MODE="read_write",
+        TASKWEAVE_MAX_PERMISSION_MODE="read_write",
     )
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
@@ -209,7 +209,8 @@ def test_missing_workspace_fails_fast(tmp_path, fake_bin):
 
     env = dict(os.environ, CLAUDE_BIN=fake_bin)
     env.pop("CLAUDE_BRIDGE_WORKSPACE", None)
+    env.pop("TASKWEAVE_WORKSPACE", None)
     proc = subprocess.run([sys.executable, "-m", "claude_research_bridge"], env=env,
                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     assert proc.returncode == 2
-    assert "CLAUDE_BRIDGE_WORKSPACE is required" in proc.stderr
+    assert "TASKWEAVE_WORKSPACE is required" in proc.stderr

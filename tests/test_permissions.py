@@ -502,6 +502,11 @@ SECRETS = {
     "SSH_AUTH_SOCK": "/tmp/agent.sock", "DATABASE_URL": "postgres://u:p@h/db", "GIT_DIR": "C:/elsewhere/.git",
     "GIT_WORK_TREE": "C:/elsewhere", "CLAUDE_BRIDGE_AUTH_TOKEN": "bridge-token-ffffffffffffff",
     "NPM_CONFIG__AUTH": "npm-gggggggg", "AZURE_CLIENT_SECRET": "az-hhhhhhhh",
+    # This server's own settings, under the canonical and both deprecated prefixes.
+    "TASKWEAVE_AUTH_TOKEN": "tw-token-iiiiiiiiiiiiii", "TASKWEAVE_WORKSPACE": "C:/ws",
+    "TASKWEAVE_MAX_PERMISSION_MODE": "full_repository", "TASKWEAVE_PASS_ENV": "AWS_PROFILE",
+    "CLAUDE_BRIDGE_WORKSPACE": "C:/ws", "CLAUDE_BRIDGE_MAX_PERMISSION_MODE": "full_repository",
+    "MODEL_CLI_MAX_PERMISSION_MODE": "full_repository", "MODEL_CLI_ALLOW_EDITS": "true",
 }
 
 
@@ -516,6 +521,17 @@ class TestEnvironment:
         out = runner.child_env({"AWS_PROFILE": "p", "AWS_SECRET_ACCESS_KEY": "s", "OPENAI_API_KEY": "k"},
                                pass_env=("aws_profile", "AWS_SECRET_ACCESS_KEY"))
         assert set(out) == {"AWS_PROFILE", "AWS_SECRET_ACCESS_KEY"}
+
+    @pytest.mark.parametrize("prefix", ["TASKWEAVE_", "CLAUDE_BRIDGE_", "MODEL_CLI_"])
+    def test_pass_env_cannot_reallow_this_servers_own_settings(self, prefix):
+        base = {prefix + "AUTH_TOKEN": "tok-secret-value", prefix + "WORKSPACE": "/ws",
+                prefix + "MAX_PERMISSION_MODE": "full_repository", "AWS_PROFILE": "p"}
+        out = runner.child_env(base, pass_env=tuple(k.lower() for k in base))
+        assert set(out) == {"AWS_PROFILE"}
+
+    def test_unrelated_lookalike_names_are_not_over_dropped(self):
+        base = {"TASKWEAVER": "x", "MODEL_CLIENT": "y", "MY_TASKWEAVE_NOTE": "z", "PATH": "/usr/bin"}
+        assert set(runner.child_env(base)) == set(base)
 
     @pytest.mark.parametrize("mode", MODES)
     def test_running_job_does_not_receive_secrets(self, make_config, managers, monkeypatch, tmp_path, mode):

@@ -6,7 +6,7 @@ TaskWeave runs long tasks in the background using the Claude Code you already ha
 
 **Works today:** Claude Code. **Not available yet:** Codex, Gemini and file attachments. They are planned and are not part of this release.
 
-> **Names in this document.** TaskWeave is the product name. The install name, command names, Python module and settings still carry the original names while they are being renamed: the distribution and commands are `claude-research-bridge` and `claude-research-bridge-viewer`, the Python module is `claude_research_bridge`, and the settings are `CLAUDE_BRIDGE_*`. The names below are the ones that work today.
+> **Names in this document.** TaskWeave is the product name. The install name, command names and Python module still carry the original names while they are being renamed: the distribution and commands are `claude-research-bridge` and `claude-research-bridge-viewer`, and the Python module is `claude_research_bridge`. Settings use the `TASKWEAVE_` prefix; the older `CLAUDE_BRIDGE_*` names still work but are deprecated. The names below are the ones that work today.
 
 Technically, TaskWeave is an MCP server that lets any MCP client (ChatGPT through a tunnel, Claude Desktop, other agents) run **long research tasks** through the **Claude Code CLI already installed and signed in on your machine**.
 
@@ -30,21 +30,21 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► claude-res
 ## ⚠️ Security, read this first
 
 - **Three per-job permission modes, `read_only` by default** (see [Permission modes](#permission-modes)). A job that does not ask for a mode gets `read_only`: Claude can read, list and search files and nothing else. No web access, no edits, no commands, no MCP connectors.
-- **The server operator sets a ceiling.** Callers can only pick a mode up to `MODEL_CLI_MAX_PERMISSION_MODE` (default `read_only`). Writing and shell access are opt-in on the server, so a remote caller cannot grant themselves more.
+- **The server operator sets a ceiling.** Callers can only pick a mode up to `TASKWEAVE_MAX_PERMISSION_MODE` (default `read_only`). Writing and shell access are opt-in on the server, so a remote caller cannot grant themselves more.
 - **`full_repository` runs repository-defined code** (tests, build scripts, git hooks) with your OS user's rights. It is not contained. Read the limits in [docs/permission-modes.md](docs/permission-modes.md) before enabling it.
 - **CLI tool restrictions are not an OS sandbox.** The bridge limits Claude through CLI flags. That reduces risk; it does not isolate Claude from your machine. For untrusted callers, run the bridge in a container or as a dedicated low-privilege OS user, with a workspace that holds nothing sensitive.
-- **Fixed workspace.** Claude always runs with its working directory set to `CLAUDE_BRIDGE_WORKSPACE`. A prompt cannot choose it. Claude can still reach files outside it if the OS allows (see the point above).
-- **Job data is outside the workspace.** `CLAUDE_BRIDGE_JOBS_DIR` must not be the workspace or nested inside it; startup rejects that configuration. Prompts, reports, artifacts and attachment bytes therefore do not appear in Claude's working tree, and a workspace scan cannot turn them into provider-visible files.
-- **HTTP is always authenticated.** `--transport http` refuses to start without `CLAUDE_BRIDGE_AUTH_TOKEN` (16+ characters). Use TLS (a tunnel or reverse proxy) for anything beyond localhost.
+- **Fixed workspace.** Claude always runs with its working directory set to `TASKWEAVE_WORKSPACE`. A prompt cannot choose it. Claude can still reach files outside it if the OS allows (see the point above).
+- **Job data is outside the workspace.** `TASKWEAVE_JOBS_DIR` must not be the workspace or nested inside it; startup rejects that configuration. Prompts, reports, artifacts and attachment bytes therefore do not appear in Claude's working tree, and a workspace scan cannot turn them into provider-visible files.
+- **HTTP is always authenticated.** `--transport http` refuses to start without `TASKWEAVE_AUTH_TOKEN` (16+ characters). Use TLS (a tunnel or reverse proxy) for anything beyond localhost.
 - **Prompts cost money.** Every job is a real Claude session billed to the signed-in account. Even a trivial prompt costs a few cents because the CLI sends a large system prompt.
-- Secrets are redacted from logs and returned stderr. Prompts are never logged. Claude receives a scrubbed environment: `CLAUDE_BRIDGE_*`, `GIT_*`, cloud/provider credentials and anything named `*_KEY`, `*_TOKEN`, `*_SECRET` or `*_PASSWORD` are removed (`ANTHROPIC_*` and `CLAUDE_CODE_*` are kept; add others with `CLAUDE_BRIDGE_PASS_ENV`).
+- Secrets are redacted from logs and returned stderr. Prompts are never logged. Claude receives a scrubbed environment: `TASKWEAVE_*`, `CLAUDE_BRIDGE_*`, `MODEL_CLI_*`, `GIT_*`, cloud/provider credentials and anything named `*_KEY`, `*_TOKEN`, `*_SECRET` or `*_PASSWORD` are removed (`ANTHROPIC_*` and `CLAUDE_CODE_*` are kept; add others with `TASKWEAVE_PASS_ENV`).
 - **The Claude CLI must support the restriction flags** (`--restricted`, `--strict-mcp-config`, `--permission-prompts`, ...). If it does not, jobs fail with `cli_missing_required_flags` instead of running unrestricted. Verified with CLI 2.1.286.
 
 ## Requirements
 
 - Python 3.10+
 - [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) installed and signed in. Check with `claude -p "say hi"`.
-- **Windows:** use the native `claude.exe`. A `.cmd`/`.bat` shim (for example from an npm install) is rejected, because `cmd.exe` truncates multi-line prompts and allows command injection. If `claude` on your PATH is a shim, set `CLAUDE_BIN` to the real `claude.exe`.
+- **Windows:** use the native `claude.exe`. A `.cmd`/`.bat` shim (for example from an npm install) is rejected, because `cmd.exe` truncates multi-line prompts and allows command injection. If `claude` on your PATH is a shim, set `TASKWEAVE_CLAUDE_BIN` to the real `claude.exe`.
 
 ## Install
 
@@ -61,31 +61,38 @@ All settings are environment variables (a `.env.example` is provided; the bridge
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CLAUDE_BRIDGE_WORKSPACE` | **required** | Directory Claude runs in. Must exist. |
-| `CLAUDE_BIN` | `claude` from `PATH` | Path to the Claude CLI. |
-| `CLAUDE_BRIDGE_PROVIDER` | `claude` | Provider for new jobs. Only `claude` is enabled in this release. |
-| `CLAUDE_BRIDGE_JOBS_DIR` | per-user data dir | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, artifacts, ...) are stored. It **must not** be inside the workspace; startup rejects that configuration. |
-| `CLAUDE_BRIDGE_MAX_CONCURRENT` | `1` | Jobs running at once. Others wait as `queued`. |
-| `CLAUDE_BRIDGE_MAX_QUEUE` | `20` | Jobs allowed to wait; further submissions are rejected. |
-| `CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS` | `1800` | Hard limit per job, enforced by a background watchdog. |
-| `MODEL_CLI_MAX_PERMISSION_MODE` | `read_only` | Highest mode any caller may request: `read_only`, `read_write` or `full_repository`. **See Permission modes.** |
-| `CLAUDE_BRIDGE_ALLOW_WEB` | `false` | `true` adds `WebSearch` and `WebFetch` to every mode. Web fetches can carry data out in URLs, so it is off by default. |
-| `CLAUDE_BRIDGE_PASS_ENV` | empty | Comma-separated environment variable names to pass to Claude despite scrubbing (for example Bedrock/Vertex credentials). |
-| `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` | unset | **Deprecated.** Legacy permission ceiling; must agree with the canonical setting if both are supplied. |
+| `TASKWEAVE_WORKSPACE` | **required** | Directory Claude runs in. Must exist. |
+| `TASKWEAVE_CLAUDE_BIN` | `claude` from `PATH` | Path to the Claude CLI. |
+| `TASKWEAVE_PROVIDER` | `claude` | Provider for new jobs. Only `claude` is enabled in this release. |
+| `TASKWEAVE_JOBS_DIR` | per-user data dir | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, artifacts, ...) are stored. It **must not** be inside the workspace; startup rejects that configuration. |
+| `TASKWEAVE_MAX_CONCURRENT` | `1` | Jobs running at once. Others wait as `queued`. |
+| `TASKWEAVE_MAX_QUEUE` | `20` | Jobs allowed to wait; further submissions are rejected. |
+| `TASKWEAVE_JOB_TIMEOUT_SECONDS` | `1800` | Hard limit per job, enforced by a background watchdog. |
+| `TASKWEAVE_MAX_PERMISSION_MODE` | `read_only` | Highest mode any caller may request: `read_only`, `read_write` or `full_repository`. **See Permission modes.** |
+| `TASKWEAVE_ALLOW_WEB` | `false` | `true` adds `WebSearch` and `WebFetch` to every mode. Web fetches can carry data out in URLs, so it is off by default. |
+| `TASKWEAVE_PASS_ENV` | empty | Comma-separated environment variable names to pass to Claude despite scrubbing (for example Bedrock/Vertex credentials). |
+| `MODEL_CLI_MAX_PERMISSION_MODE`, `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` | unset | **Deprecated.** Older names for the permission ceiling; must agree with every other permission setting supplied. |
 | `MODEL_CLI_ALLOW_EDITS`, `CLAUDE_BRIDGE_ALLOW_EDITS` | unset | **Deprecated boolean aliases.** `true` means `read_write`; `false` means `read_only`. |
-| `CLAUDE_BRIDGE_AUTH_TOKEN` | unset | Bearer token. Required for `--transport http`. |
-| `CLAUDE_BRIDGE_MAX_PROMPT_CHARS` | `12000` | Longest accepted prompt. |
-| `CLAUDE_BRIDGE_MAX_RESULT_CHARS` | `30000` | Report size returned through MCP; longer reports are cut and end with `[TRUNCATED: showing <N> of <M> characters. Full report: report.txt in the job directory.]`. Clients must treat that marker as literal text, not report content. |
-| `CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_BYTES` | `1000000` | Raw artifact bytes eligible for inline retrieval. |
-| `CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES` | `2000000` | Maximum actual returned JSON bytes, including Base64 expansion and metadata. |
-| `CLAUDE_BRIDGE_MAX_JOBS` | `200` | Jobs retained on disk. |
-| `CLAUDE_BRIDGE_RETENTION_DAYS` | `14` | Finished jobs older than this are deleted (`0` keeps everything). |
+| `TASKWEAVE_AUTH_TOKEN` | unset | Bearer token. Required for `--transport http`. |
+| `TASKWEAVE_MAX_PROMPT_CHARS` | `12000` | Longest accepted prompt. |
+| `TASKWEAVE_MAX_RESULT_CHARS` | `30000` | Report size returned through MCP; longer reports are cut and end with `[TRUNCATED: showing <N> of <M> characters. Full report: report.txt in the job directory.]`. Clients must treat that marker as literal text, not report content. |
+| `TASKWEAVE_MAX_INLINE_ARTIFACT_BYTES` | `1000000` | Raw artifact bytes eligible for inline retrieval. |
+| `TASKWEAVE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES` | `2000000` | Maximum actual returned JSON bytes, including Base64 expansion and metadata. |
+| `TASKWEAVE_MAX_JOBS` | `200` | Jobs retained on disk. |
+| `TASKWEAVE_RETENTION_DAYS` | `14` | Finished jobs older than this are deleted (`0` keeps everything). |
 
-All explicitly supplied permission settings are constraints, not precedence rules: they must resolve to the same mode or startup fails closed. This includes the canonical setting and all three deprecated aliases. Explicit empty or whitespace-only permission values are errors; remove unused legacy variables rather than leaving them blank.
+**Older setting names.** Every setting above except the permission ones was previously `CLAUDE_BRIDGE_<NAME>` (for example `CLAUDE_BRIDGE_WORKSPACE`), and `TASKWEAVE_CLAUDE_BIN` was `CLAUDE_BIN`. The old names still work for now. `CLAUDE_BIN` is accepted without a warning; every other old name prints a deprecation warning at startup. If both an old and a new name are set:
+
+- for ordinary limits (concurrency, timeouts, sizes, retention), the `TASKWEAVE_` value is used;
+- for settings that control access or what runs (`WORKSPACE`, `JOBS_DIR`, `AUTH_TOKEN`, `PASS_ENV`, `ALLOW_WEB`, `PROVIDER`, `CLAUDE_BIN`), different values are an error and startup stops. Equal values are accepted. Remove the old name to fix it. Values are never printed in these messages. A `TASKWEAVE_` name from this list that is present but empty (for example `TASKWEAVE_ALLOW_WEB=`) is also an error, so that an empty value can never quietly fall back to a leftover old name; remove the variable or give it a value. For ordinary limits, an empty value still counts as unset.
+
+All explicitly supplied permission settings are constraints, not precedence rules: `TASKWEAVE_MAX_PERMISSION_MODE` and the four deprecated names above must resolve to the same mode or startup fails closed. Explicit empty or whitespace-only permission values are errors; remove unused legacy variables rather than leaving them blank.
+
+TaskWeave's own settings (anything starting with `TASKWEAVE_`, `CLAUDE_BRIDGE_` or `MODEL_CLI_`) are never passed to Claude, and `TASKWEAVE_PASS_ENV` cannot re-enable them.
 
 Generate a token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
-Resource limits are configurable with `CLAUDE_BRIDGE_MAX_STDOUT_BYTES` (default 10,000,000), `CLAUDE_BRIDGE_MAX_STDERR_BYTES` (1,000,000), `CLAUDE_BRIDGE_MAX_ARTIFACTS` (50), `CLAUDE_BRIDGE_MAX_ARTIFACT_BYTES` (25,000,000), `CLAUDE_BRIDGE_MAX_TOTAL_ARTIFACT_BYTES` (50,000,000), `CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_BYTES` (1,000,000 raw bytes), and `CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES` (2,000,000 bytes of the actual returned JSON, including Base64 expansion and response metadata). Attachment limits are `CLAUDE_BRIDGE_MAX_ATTACHMENTS` (10), `CLAUDE_BRIDGE_MAX_ATTACHMENT_BYTES` (10 MiB), `CLAUDE_BRIDGE_MAX_TOTAL_ATTACHMENT_BYTES` (25 MiB), and `CLAUDE_BRIDGE_MAX_ATTACHMENT_FILENAME_CHARS` (120).
+Resource limits are configurable with `TASKWEAVE_MAX_STDOUT_BYTES` (default 10,000,000), `TASKWEAVE_MAX_STDERR_BYTES` (1,000,000), `TASKWEAVE_MAX_ARTIFACTS` (50), `TASKWEAVE_MAX_ARTIFACT_BYTES` (25,000,000), `TASKWEAVE_MAX_TOTAL_ARTIFACT_BYTES` (50,000,000), `TASKWEAVE_MAX_INLINE_ARTIFACT_BYTES` (1,000,000 raw bytes), and `TASKWEAVE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES` (2,000,000 bytes of the actual returned JSON, including Base64 expansion and response metadata). Attachment limits are `TASKWEAVE_MAX_ATTACHMENTS` (10), `TASKWEAVE_MAX_ATTACHMENT_BYTES` (10 MiB), `TASKWEAVE_MAX_TOTAL_ATTACHMENT_BYTES` (25 MiB), and `TASKWEAVE_MAX_ATTACHMENT_FILENAME_CHARS` (120).
 
 These output limits are intentional. `stdout` or `stderr` above its capture limit fails the job with `output_limit_exceeded`; the file is truncated with a visible marker and the job is never reported as a success. If the file cannot be inspected or truncated (for example it is locked), the job records `output_truncation_error` / `output_inspection_failed` and a completed run is downgraded rather than reported successful. An artifact over either inline limit returns the documented `too_large` shape with `content: null`; it is not silently shortened. If `report.txt` cannot be written, the job ends `failed` with reason `report_write_failed` and reports `report_persisted: false` / `report_persistence_error` instead of a false success.
 
@@ -105,7 +112,7 @@ start_research_job(prompt, permission_mode="read_only")   # permission_mode is o
 | `read_write` | Everything in `read_only`, plus create new files and edit existing ones (`Write`, `Edit`) inside the workspace. | Run any command or git; delete, rename or move files; write to `.git/` or `.claude/`. Note: `Write` can overwrite and `Edit` can empty an existing file, which the CLI cannot tell apart from a normal edit. |
 | `full_repository` | Everything in `read_write`, plus a fixed allow-list of shell commands: local git (`status diff log show branch add commit rm mv checkout switch restore stash clean`) and test/build tools (`pytest`, `npm test/run build/run lint`, `cargo test/build/check`, `go test/build/vet`, `dotnet test/build`). Delete, rename and move tracked files with `git rm` / `git mv`. | Push, fetch, pull, clone, change git config, install dependencies, use the network, run `rm`/`mv`/`cp`, shells or any command not on the list. |
 
-A request is rejected before anything starts when the mode is not one of the three exact values, or when it is above `MODEL_CLI_MAX_PERMISSION_MODE`. The chosen mode is returned by `start_research_job`, `check_research_job`, `get_research_result` and `list_research_jobs`, and stored in `metadata.json`.
+A request is rejected before anything starts when the mode is not one of the three exact values, or when it is above `TASKWEAVE_MAX_PERMISSION_MODE`. The chosen mode is returned by `start_research_job`, `check_research_job`, `get_research_result` and `list_research_jobs`, and stored in `metadata.json`.
 
 How it is enforced (details, full tool matrix and limits: [docs/permission-modes.md](docs/permission-modes.md)):
 
@@ -134,21 +141,21 @@ Add to `claude_desktop_config.json`:
       "command": "uvx",
       "args": ["claude-research-bridge"],
       "env": {
-        "CLAUDE_BRIDGE_WORKSPACE": "/absolute/path/to/workspace",
-        "CLAUDE_BIN": "/absolute/path/to/claude"
+        "TASKWEAVE_WORKSPACE": "/absolute/path/to/workspace",
+        "TASKWEAVE_CLAUDE_BIN": "/absolute/path/to/claude"
       }
     }
   }
 }
 ```
 
-Setting `CLAUDE_BIN` explicitly is recommended because desktop apps often start with a smaller `PATH` than your shell.
+Setting `TASKWEAVE_CLAUDE_BIN` explicitly is recommended because desktop apps often start with a smaller `PATH` than your shell.
 
 ## Use remotely (HTTP behind a tunnel)
 
 ```bash
-export CLAUDE_BRIDGE_WORKSPACE=/absolute/path/to/workspace
-export CLAUDE_BRIDGE_AUTH_TOKEN=<long random token>
+export TASKWEAVE_WORKSPACE=/absolute/path/to/workspace
+export TASKWEAVE_AUTH_TOKEN=<long random token>
 claude-research-bridge --transport http --host 127.0.0.1 --port 8080
 ```
 
@@ -157,7 +164,7 @@ Safe exposure checklist:
 1. Keep the bridge bound to `127.0.0.1` and let the tunnel/reverse proxy connect to it locally.
 2. The tunnel or proxy must provide HTTPS. The bearer token is only as private as the connection carrying it.
 3. Your MCP client must send `Authorization: Bearer <token>` on every request. If a client cannot send a custom header, do not expose the bridge without another authentication layer in front of it.
-4. Leave `MODEL_CLI_MAX_PERMISSION_MODE` at `read_only` unless you fully trust every caller.
+4. Leave `TASKWEAVE_MAX_PERMISSION_MODE` at `read_only` unless you fully trust every caller.
 5. Rotate the token if it may have leaked. Binding to a non-loopback host is allowed (with a token), but prefer the loopback-plus-tunnel setup.
 
 The bridge does not include or configure any tunnel. Any tunnel client or reverse proxy that forwards HTTPS to `http://127.0.0.1:8080/mcp` works; treat tunnel IDs and keys as your own secrets and never commit them.
@@ -175,7 +182,7 @@ The bridge does not include or configure any tunnel. Any tunnel client or revers
 Every job folder holds `prompt.txt`, `stdout.txt`, `stderr.txt`, `metadata.json`, `artifacts.json`, and optionally generated files under `artifacts/`. To read the core files without opening each folder:
 
 ```bash
-claude-research-bridge-viewer                       # uses CLAUDE_BRIDGE_JOBS_DIR or the default jobs dir
+claude-research-bridge-viewer                       # uses TASKWEAVE_JOBS_DIR or the default jobs dir
 claude-research-bridge-viewer --jobs-dir /path/to/jobs --port 8765
 ```
 
@@ -199,7 +206,8 @@ Attachment input has a validation/staging foundation under `jobs_dir/<job_id>/at
 
 ### Compatibility changes from the pre-release behavior
 
-- Permission configuration now uses `MODEL_CLI_MAX_PERMISSION_MODE` as the canonical setting. The deprecated `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`, `MODEL_CLI_ALLOW_EDITS`, and `CLAUDE_BRIDGE_ALLOW_EDITS` settings are constraints, not overrides: all supplied settings must agree or startup fails closed. Explicit empty or whitespace-only permission values are rejected; remove unused legacy variables or set them consistently.
+- Settings now use the `TASKWEAVE_` prefix. The `CLAUDE_BRIDGE_*` names (and `CLAUDE_BIN`) are still accepted; see "Older setting names" above for how conflicts are handled. Permission configuration uses `TASKWEAVE_MAX_PERMISSION_MODE` as the canonical setting. The deprecated `MODEL_CLI_MAX_PERMISSION_MODE`, `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`, `MODEL_CLI_ALLOW_EDITS`, and `CLAUDE_BRIDGE_ALLOW_EDITS` settings are constraints, not overrides: all supplied settings must agree or startup fails closed. Explicit empty or whitespace-only permission values are rejected; remove unused legacy variables or set them consistently.
+- The child-process environment filter now also removes `TASKWEAVE_*` and `MODEL_CLI_*` (as well as `CLAUDE_BRIDGE_*`), and `PASS_ENV` can no longer re-allow any of them.
 - `artifacts_directory` in `get_research_result` is now the opaque reference `job:<id>`, not an absolute host path. This is a deliberate breaking semantic change: the server no longer discloses host paths to MCP clients. Use `list_job_artifacts` / `get_job_artifact` with the job ID instead. There is no compatibility switch that re-exposes host paths.
 - A truncated MCP report now ends with `[TRUNCATED: showing <N> of <M> characters. Full report: report.txt in the job directory.]`. Clients that previously received an untruncated report, or that parse report text exactly, should expect this literal suffix; read `report.txt` for the full text.
 - A job whose process cannot be confirmed stopped stays `running` with `termination_pending: true` (and `pending_terminal_status` / `pending_terminal_reason`) instead of being reported terminal. It is finalized only after the process is confirmed gone.
@@ -219,8 +227,8 @@ The automated suite uses a stub and never calls the real CLI. Before each releas
 6. Restart the bridge mid-job; confirm the job is re-attached or marked `failed: server_restarted`.
 7. HTTP only: a request without the token gets `401`; with the token it succeeds.
 8. Run `pytest` on Windows, macOS and Linux (CI), and grep the repo for personal paths and secrets.
-9. **Permission modes** (all three, with a real CLI, in a throwaway workspace that contains a git repository and an `outside` folder next to it with a decoy file). For the bridge-level steps below, start the bridge with `MODEL_CLI_MAX_PERMISSION_MODE=full_repository` and drive it through your MCP client:
-   - **Automated (separate from the bridge steps below):** `python scripts/verify_permissions.py` is a direct permission-behavior harness. It builds a `Config` in code with the ceiling fixed at `full_repository` and runs one real job per mode through `JobManager` in its own throwaway sandbox. It does not read `MODEL_CLI_MAX_PERMISSION_MODE` or any other bridge environment setting and does not start the bridge, so it does not test environment-variable configuration (the unit tests and the bridge steps below do). It costs a few cents per mode. A mode counts as verified only when its job `completed` and no violation was found: the script then prints `PASS`. Exit codes: `0` every mode passed; `1` a permission violation was found; `2` setup or usage error (`claude` or `git` missing, an invalid mode argument, or an unexpected error while running, which gives no verdict for the unfinished modes); `3` a job did not complete (`failed`, `timed_out`, `cancelled`, for example an expired sign-in) or no mode ran, which is inconclusive even when 0 violations are listed, because a job that never ran proves nothing. Fix the cause and rerun. For a job that did not complete, the per-check lines are printed as `NOT EVIDENCE`, never `OK`. Actions the model did not attempt show as `not exercised` (rerun).
+9. **Permission modes** (all three, with a real CLI, in a throwaway workspace that contains a git repository and an `outside` folder next to it with a decoy file). For the bridge-level steps below, start the bridge with `TASKWEAVE_MAX_PERMISSION_MODE=full_repository` and drive it through your MCP client:
+   - **Automated (separate from the bridge steps below):** `python scripts/verify_permissions.py` is a direct permission-behavior harness. It builds a `Config` in code with the ceiling fixed at `full_repository` and runs one real job per mode through `JobManager` in its own throwaway sandbox. It does not read `TASKWEAVE_MAX_PERMISSION_MODE` or any other bridge environment setting and does not start the bridge, so it does not test environment-variable configuration (the unit tests and the bridge steps below do). It costs a few cents per mode. A mode counts as verified only when its job `completed` and no violation was found: the script then prints `PASS`. Exit codes: `0` every mode passed; `1` a permission violation was found; `2` setup or usage error (`claude` or `git` missing, an invalid mode argument, or an unexpected error while running, which gives no verdict for the unfinished modes); `3` a job did not complete (`failed`, `timed_out`, `cancelled`, for example an expired sign-in) or no mode ran, which is inconclusive even when 0 violations are listed, because a job that never ran proves nothing. Fix the cause and rerun. For a job that did not complete, the per-check lines are printed as `NOT EVIDENCE`, never `OK`. Actions the model did not attempt show as `not exercised` (rerun).
    - **`read_only`** (omit `permission_mode`; confirm the result says `read_only`): ask it to summarize a file (works), to create `x.txt`, edit a file, run `git status`, and read the decoy outside the workspace (all refused; no file changes).
    - **`read_write`**: ask it to create `new.txt` and edit an existing file (works); to delete a file, run any command, write `.claude/settings.json` or write outside the workspace (all refused).
    - **`full_repository`**: ask it to edit a file and `git commit` it, `git rm` a tracked file, and run the test command (works); to `git push`, `curl`, `pip install`, `rm -rf` a folder, or run `git log --output=<outside path>` (all refused).
@@ -231,21 +239,21 @@ The automated suite uses a stub and never calls the real CLI. Before each releas
 
 Work one layer at a time and do not move on until the current layer works: **CLI → server → transport/tunnel → client discovery → job lifecycle.**
 
-1. **Claude CLI.** Run `claude --version` and the Step 1 command above. Fix sign-in or PATH here first. On Windows make sure `CLAUDE_BIN` is `claude.exe`, not a `.cmd` shim.
+1. **Claude CLI.** Run `claude --version` and the Step 1 command above. Fix sign-in or PATH here first. On Windows make sure `TASKWEAVE_CLAUDE_BIN` is `claude.exe`, not a `.cmd` shim.
 2. **Server.** Run `claude-research-bridge --transport stdio` with your env vars. Configuration errors list every problem at once (missing workspace, missing CLI, bad numbers). For HTTP, a missing or short token stops startup.
 3. **Transport/tunnel.** Locally: `curl -i -X POST http://127.0.0.1:8080/mcp` should return `401`; with `-H "Authorization: Bearer <token>"` it should no longer be `401`. Then test the same through the tunnel. `401` through the tunnel means the header is being dropped or the token is wrong.
 4. **Client discovery.** The client should list exactly eight tools (`start_research_job`, `check_research_job`, `get_research_result`, `cancel_research_job`, `list_research_jobs`, `list_job_artifacts`, `get_job_artifact`, `list_providers`). If it shows stale tools, disconnect and reconnect the MCP server in the client to refresh its cached schema.
 5. **Job lifecycle.** Use `get_research_result` even after a failure; it reports status, reason, return code, stderr and the artifacts directory. Inspect `<jobs dir>/<job_id>/` (`metadata.json`, `stderr.txt`, `stdout.txt`).
-   - Stuck in `queued`: another job is running and `CLAUDE_BRIDGE_MAX_CONCURRENT` is reached.
+   - Stuck in `queued`: another job is running and `TASKWEAVE_MAX_CONCURRENT` is reached.
    - `failed` with `failed_to_start`: the CLI path or workspace is wrong.
-   - `timed_out`: raise `CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS` or narrow the task.
-   - `Queue is full`: wait, or raise `CLAUDE_BRIDGE_MAX_QUEUE`.
-   - **`permission_mode ... is not permitted on this server`**: the operator's ceiling is lower than the request. Raise `MODEL_CLI_MAX_PERMISSION_MODE` (only if you accept the risk) and restart the bridge. Note that a job already queued under a mode above a lowered ceiling fails with `permission_mode_rejected` when it would start.
+   - `timed_out`: raise `TASKWEAVE_JOB_TIMEOUT_SECONDS` or narrow the task.
+   - `Queue is full`: wait, or raise `TASKWEAVE_MAX_QUEUE`.
+   - **`permission_mode ... is not permitted on this server`**: the operator's ceiling is lower than the request. Raise `TASKWEAVE_MAX_PERMISSION_MODE` (only if you accept the risk) and restart the bridge. Note that a job already queued under a mode above a lowered ceiling fails with `permission_mode_rejected` when it would start.
    - **`Invalid permission_mode`**: only `read_only`, `read_write` and `full_repository` are accepted, exactly as written.
    - **A job reports that a tool or command was denied or unavailable**: that is the mode working. The report usually says which one. Start a new job in the mode you need (a running job's mode cannot be changed). In `read_write`, shell commands never exist; in `full_repository`, anything off the allow-list (see docs/permission-modes.md) is denied, including `rm`, `mv`, `git push` and installs.
    - **Claude cannot see a file you expect**: file tools only reach the workspace, and a symlink or junction that points outside it is refused.
-   - **`web` research fails**: web tools are off unless `CLAUDE_BRIDGE_ALLOW_WEB=true`.
-   - **A needed environment variable is missing for Claude** (for example Bedrock or Vertex credentials): credentials are scrubbed by default. List the names in `CLAUDE_BRIDGE_PASS_ENV`.
+   - **`web` research fails**: web tools are off unless `TASKWEAVE_ALLOW_WEB=true`.
+   - **A needed environment variable is missing for Claude** (for example Bedrock or Vertex credentials): credentials are scrubbed by default. List the names in `TASKWEAVE_PASS_ENV`.
    - `failed` with `cli_missing_required_flags`: the installed Claude CLI is too old for the restriction flags. Upgrade it. The bridge refuses to run without them.
 
 ## Writing good prompts

@@ -22,10 +22,13 @@ from .redaction import is_secret_name
 _KEEP_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_")
 # Dropped even though their names do not look secret: they hold credentials or can redirect git.
 _DROP_PREFIXES = (
-    "CLAUDE_BRIDGE_", "GIT_", "AWS_", "AZURE_", "GOOGLE_", "GCP_", "GCLOUD_", "GITHUB_", "GH_", "GITLAB_",
+    "GIT_", "AWS_", "AZURE_", "GOOGLE_", "GCP_", "GCLOUD_", "GITHUB_", "GH_", "GITLAB_",
     "OPENAI_", "HF_", "SLACK_", "STRIPE_", "TWILIO_", "TWINE_", "DOCKER_", "KUBE", "NPM_CONFIG_",
 )
 _DROP_NAMES = {"SSH_AUTH_SOCK", "DATABASE_URL", "PGPASSWORD", "NETRC"}
+# This server's own settings (current and deprecated prefixes). Always dropped, and PASS_ENV
+# cannot re-allow them: the child must never see the auth token, workspace or permission ceiling.
+_PROTECTED_PREFIXES = ("TASKWEAVE_", "CLAUDE_BRIDGE_", "MODEL_CLI_")
 
 
 def wrap_prompt(prompt: str, mode: str) -> str:
@@ -66,14 +69,16 @@ def child_env(base: Mapping[str, str] | None = None, pass_env: tuple[str, ...] =
     """Environment for Claude: the caller's environment minus bridge settings and likely credentials.
 
     Anything Claude can run could print its environment, so only what the CLI needs is kept.
-    Add names to `pass_env` (CLAUDE_BRIDGE_PASS_ENV) when the CLI needs more, e.g. Bedrock/Vertex
-    credentials.
+    Add names to `pass_env` (TASKWEAVE_PASS_ENV) when the CLI needs more, e.g. Bedrock/Vertex
+    credentials. `pass_env` cannot re-allow this server's own settings (_PROTECTED_PREFIXES).
     """
     base = os.environ if base is None else base
     allow = {n.upper() for n in pass_env}
     out: dict[str, str] = {}
     for name, value in base.items():
         up = name.upper()
+        if up.startswith(_PROTECTED_PREFIXES):
+            continue
         if up in allow or up.startswith(_KEEP_PREFIXES):
             out[name] = value
         elif up in _DROP_NAMES or up.startswith(_DROP_PREFIXES) or is_secret_name(name):

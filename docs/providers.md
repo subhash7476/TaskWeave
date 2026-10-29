@@ -81,7 +81,7 @@ rejects any non-empty `provider_options`; an empty object is accepted.
   during the walk. The scanner never hashes or retrieves a path that resolves
   outside the job-local artifact directory.
 - Artifact retrieval never exposes absolute host paths. The response budget
-  (`CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES`) bounds the actual
+  (`TASKWEAVE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES`) bounds the actual
   returned JSON, including Base64 expansion and metadata. Artifacts over the raw
   or response limit return the `too_large` shape with `content: null`; they are
   not silently truncated. There is no HTTP download endpoint in this batch.
