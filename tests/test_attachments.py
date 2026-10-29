@@ -6,13 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from claude_research_bridge.attachments import (
+from taskweave_mcp.attachments import (
     AttachmentError,
     AttachmentStore,
     coerce_requests,
 )
-from claude_research_bridge.jobs import JobError, JobManager
-from claude_research_bridge.providers.base import AttachmentRequest
+from taskweave_mcp.jobs import JobError, JobManager
+from taskweave_mcp.providers.base import AttachmentRequest
 from conftest import wait_for
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"fake"
@@ -285,7 +285,7 @@ def test_failed_staging_cleanup_never_unlinks_outside_job(make_config, tmp_path,
             raise OSError("simulated manifest replace failure")
         return real_replace(src, dst)
 
-    monkeypatch.setattr("claude_research_bridge.attachments.os.replace", flaky_replace)
+    monkeypatch.setattr("taskweave_mcp.attachments.os.replace", flaky_replace)
     with pytest.raises(OSError, match="simulated"):
         store.stage(job, validated)
     assert outside.read_text(encoding="utf-8") == "precious"
@@ -295,7 +295,7 @@ def test_failed_staging_cleanup_never_unlinks_outside_job(make_config, tmp_path,
 
 
 def test_staging_filesystem_error_is_sanitized_at_mcp_boundary(make_config, tmp_path, monkeypatch):
-    from claude_research_bridge.server import _respond
+    from taskweave_mcp.server import _respond
 
     store = AttachmentStore(make_config())
     validated = store.validate_inputs([attach("notes.txt", "text/plain", b"hello")])
@@ -306,7 +306,7 @@ def test_staging_filesystem_error_is_sanitized_at_mcp_boundary(make_config, tmp_
     def boom(*_args, **_kwargs):
         raise PermissionError(13, "Permission denied", secret_path)
 
-    monkeypatch.setattr("claude_research_bridge.attachments.os.replace", boom)
+    monkeypatch.setattr("taskweave_mcp.attachments.os.replace", boom)
     payload = json.loads(_respond(lambda: store.stage(job, validated)))
     assert payload["error"] == "filesystem_error:PermissionError"
     assert secret_path not in json.dumps(payload)

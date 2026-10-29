@@ -16,7 +16,7 @@ def server_params(tmp_path, workspace, fake_bin, **extra):
         "TASKWEAVE_JOBS_DIR": str(tmp_path / "jobs"),
     })
     env.update(extra)
-    return StdioServerParameters(command=sys.executable, args=["-m", "claude_research_bridge"], env=env)
+    return StdioServerParameters(command=sys.executable, args=["-m", "taskweave_mcp"], env=env)
 
 
 async def call(session, name, **args):
@@ -64,7 +64,7 @@ async def test_start_returns_quickly_for_slow_job(tmp_path, workspace, fake_bin)
             pid = json.loads(
                 (tmp_path / "jobs" / started["job_id"] / "metadata.json").read_text()
             )["pid"]
-    from claude_research_bridge import runner
+    from taskweave_mcp import runner
     runner.terminate_tree(pid)
 
 
@@ -210,7 +210,7 @@ def test_missing_workspace_fails_fast(tmp_path, fake_bin):
     env = dict(os.environ, CLAUDE_BIN=fake_bin)
     env.pop("CLAUDE_BRIDGE_WORKSPACE", None)
     env.pop("TASKWEAVE_WORKSPACE", None)
-    proc = subprocess.run([sys.executable, "-m", "claude_research_bridge"], env=env,
+    proc = subprocess.run([sys.executable, "-m", "taskweave_mcp"], env=env,
                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     assert proc.returncode == 2
     assert "TASKWEAVE_WORKSPACE is required" in proc.stderr

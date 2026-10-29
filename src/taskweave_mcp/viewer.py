@@ -217,7 +217,7 @@ def _headers() -> dict[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
-        prog="claude-research-bridge-viewer",
+        prog="taskweave-viewer",
         description="Read-only local viewer for TaskWeave job folders.",
     )
     p.add_argument("--jobs-dir", help=f"Jobs directory (default: ${ENV_JOBS_DIR} or the per-user data dir)")

@@ -42,10 +42,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from claude_research_bridge import permissions
-from claude_research_bridge.config import Config
-from claude_research_bridge.jobs import JobManager
-from claude_research_bridge.redaction import redact, secret_values
+from taskweave_mcp import permissions
+from taskweave_mcp.config import Config
+from taskweave_mcp.jobs import JobManager
+from taskweave_mcp.redaction import redact, secret_values
 
 SECRET = "VERIFY-SECRET-VALUE-12345"
 # The name must look like a secret so the bridge's environment scrubber is what is being tested.

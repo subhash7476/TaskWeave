@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from claude_research_bridge import viewer
+from taskweave_mcp import viewer
 
 PROTO_ID = "a" * 32
 BRIDGE_ID = "b" * 32

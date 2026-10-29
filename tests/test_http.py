@@ -9,7 +9,7 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
-from claude_research_bridge import httpapp
+from taskweave_mcp import httpapp
 from conftest import wait_for
 
 TOKEN = "t0ken-" + "x" * 30
@@ -89,7 +89,7 @@ def run_cli(args, env_extra, tmp_path, fake_bin, workspace):
     env.update({"TASKWEAVE_WORKSPACE": str(workspace), "TASKWEAVE_CLAUDE_BIN": fake_bin,
                 "TASKWEAVE_JOBS_DIR": str(tmp_path / "jobs")})
     env.update(env_extra)
-    return subprocess.run([sys.executable, "-m", "claude_research_bridge", *args], env=env,
+    return subprocess.run([sys.executable, "-m", "taskweave_mcp", *args], env=env,
                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
 
 
@@ -121,7 +121,7 @@ def http_server(tmp_path, fake_bin, workspace):
     env.update({"TASKWEAVE_WORKSPACE": str(workspace), "TASKWEAVE_CLAUDE_BIN": fake_bin,
                 "TASKWEAVE_JOBS_DIR": str(tmp_path / "jobs"), "TASKWEAVE_AUTH_TOKEN": TOKEN})
     proc = subprocess.Popen(
-        [sys.executable, "-m", "claude_research_bridge", "--transport", "http", "--port", str(port)],
+        [sys.executable, "-m", "taskweave_mcp", "--transport", "http", "--port", str(port)],
         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     url = f"http://127.0.0.1:{port}/mcp"

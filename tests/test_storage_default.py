@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from claude_research_bridge import config as config_module
-from claude_research_bridge import viewer
-from claude_research_bridge.config import (
+from taskweave_mcp import config as config_module
+from taskweave_mcp import viewer
+from taskweave_mcp.config import (
     APP_NAME, LEGACY_APP_NAME, ConfigError, load_config, resolve_default_jobs_dir,
 )
 

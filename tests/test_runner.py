@@ -5,7 +5,7 @@ from pathlib import Path
 import psutil
 import pytest
 
-from claude_research_bridge import runner
+from taskweave_mcp import runner
 
 
 def wait_for(predicate, timeout=15.0):

@@ -87,8 +87,8 @@ def test_summary_pass_message_only_when_all_completed(vp, capsys):
 # --- M1: the environment probe -------------------------------------------------------------------
 
 def test_probe_name_is_secret_named_so_the_scrubber_is_what_is_tested(vp):
-    from claude_research_bridge.redaction import is_secret_name
-    from claude_research_bridge.runner import child_env
+    from taskweave_mcp.redaction import is_secret_name
+    from taskweave_mcp.runner import child_env
 
     assert is_secret_name(vp.PROBE_NAME)
     assert vp.PROBE_NAME not in child_env({vp.PROBE_NAME: vp.PROBE_VALUE, "KEEP_ME": "x"})
@@ -96,7 +96,7 @@ def test_probe_name_is_secret_named_so_the_scrubber_is_what_is_tested(vp):
 
 def test_bridge_redaction_would_hide_the_probe_while_it_is_in_the_environment(vp, monkeypatch):
     """Why run_mode removes the probe before get_result: redaction would otherwise mask it."""
-    from claude_research_bridge.redaction import redact, secret_values
+    from taskweave_mcp.redaction import redact, secret_values
 
     text = f"output: {vp.PROBE_VALUE}"
     monkeypatch.setenv(vp.PROBE_NAME, vp.PROBE_VALUE)
@@ -238,7 +238,7 @@ def test_probe_is_absent_from_the_child_environment_of_a_stub_job(vp, make_confi
     """Local evidence only: real JobManager + runner.spawn + the stub CLI, which records its environment."""
     import json
 
-    from claude_research_bridge.jobs import JobManager
+    from taskweave_mcp.jobs import JobManager
     from conftest import wait_for
 
     args = tmp_path / "args.json"

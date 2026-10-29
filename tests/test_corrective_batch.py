@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from claude_research_bridge.jobs import JobError, JobManager
+from taskweave_mcp.jobs import JobError, JobManager
 from conftest import wait_for
 
 
@@ -177,7 +177,7 @@ def test_session_metadata_is_provider_neutral(make_config):
 
 
 def test_cli_probes_run_outside_manager_lock_and_are_cached(make_config, monkeypatch):
-    from claude_research_bridge.providers.claude import ClaudeProvider
+    from taskweave_mcp.providers.claude import ClaudeProvider
 
     seen = {"preflight": 0, "version": 0}
     holder = {}
@@ -207,7 +207,7 @@ def test_cli_probes_run_outside_manager_lock_and_are_cached(make_config, monkeyp
 
 
 def test_termination_failure_does_not_fake_a_terminal_state(make_config, monkeypatch):
-    from claude_research_bridge import runner
+    from taskweave_mcp import runner
 
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "sleep")
     monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "60")
@@ -235,7 +235,7 @@ def test_termination_failure_does_not_fake_a_terminal_state(make_config, monkeyp
 
 
 def test_truncation_error_prevents_success_and_is_reported(make_config, monkeypatch):
-    from claude_research_bridge import runner
+    from taskweave_mcp import runner
 
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "large")
     monkeypatch.setenv("FAKE_CLAUDE_LARGE_BYTES", "5000")
@@ -259,7 +259,7 @@ def test_truncation_error_prevents_success_and_is_reported(make_config, monkeypa
 
 
 def test_output_limit_truncation_error_keeps_failure_reason(make_config, monkeypatch):
-    from claude_research_bridge import runner
+    from taskweave_mcp import runner
 
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "large")
     monkeypatch.setenv("FAKE_CLAUDE_LARGE_BYTES", "5000")
@@ -337,7 +337,7 @@ def test_report_write_failure_is_terminal_and_not_success(make_config, monkeypat
 
 
 def test_output_inspection_failure_is_not_success(make_config, monkeypatch):
-    from claude_research_bridge import runner
+    from taskweave_mcp import runner
 
     def broken_exceeded(*_a, **_k):
         raise runner.TruncationError("simulated stat failure")
@@ -397,7 +397,7 @@ def test_recovered_queued_launch_preparation_failure_is_safe(make_config, monkey
 
 
 def test_mcp_filesystem_error_is_sanitized():
-    from claude_research_bridge.server import _respond
+    from taskweave_mcp.server import _respond
 
     secret_path = r"C:\very-secret-host\jobs\abc\prompt.txt"
 

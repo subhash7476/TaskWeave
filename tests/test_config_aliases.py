@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from claude_research_bridge import config as config_module
-from claude_research_bridge.config import ConfigError, jobs_dir_override, load_config
+from taskweave_mcp import config as config_module
+from taskweave_mcp.config import ConfigError, jobs_dir_override, load_config
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -395,7 +395,7 @@ def test_jobs_dir_override(tmp_path):
 
 
 def test_viewer_refuses_conflicting_jobs_dir_settings(monkeypatch, tmp_path, capsys):
-    from claude_research_bridge import viewer
+    from taskweave_mcp import viewer
 
     monkeypatch.setenv("TASKWEAVE_JOBS_DIR", str(tmp_path))
     monkeypatch.setenv("CLAUDE_BRIDGE_JOBS_DIR", str(tmp_path / "other"))
@@ -404,7 +404,7 @@ def test_viewer_refuses_conflicting_jobs_dir_settings(monkeypatch, tmp_path, cap
 
 
 def test_viewer_flag_takes_precedence_over_environment(monkeypatch, tmp_path, capsys):
-    from claude_research_bridge import viewer
+    from taskweave_mcp import viewer
 
     monkeypatch.setenv("TASKWEAVE_JOBS_DIR", str(tmp_path))
     monkeypatch.setenv("CLAUDE_BRIDGE_JOBS_DIR", str(tmp_path / "other"))
@@ -509,7 +509,7 @@ def test_empty_canonical_sensitive_setting_stops_the_real_command(env, tmp_path)
     child_env.update(env)
     child_env["TASKWEAVE_ALLOW_WEB"] = ""
     child_env["CLAUDE_BRIDGE_ALLOW_WEB"] = "true"
-    proc = subprocess.run([sys.executable, "-m", "claude_research_bridge"], env=child_env,
+    proc = subprocess.run([sys.executable, "-m", "taskweave_mcp"], env=child_env,
                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     assert proc.returncode == 2
     assert "TASKWEAVE_ALLOW_WEB is set but empty" in proc.stderr

@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from claude_research_bridge.artifacts import ArtifactError, ArtifactStore
-from claude_research_bridge.jobs import JobError, JobManager
+from taskweave_mcp.artifacts import ArtifactError, ArtifactStore
+from taskweave_mcp.jobs import JobError, JobManager
 from conftest import wait_for
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"fake-png-data"
@@ -284,7 +284,7 @@ def test_junctioned_artifacts_directory_is_rejected(make_config, tmp_path, monke
         pytest.skip("junction creation is not available in this environment")
 
     hashed = []
-    from claude_research_bridge import artifacts as artifacts_module
+    from taskweave_mcp import artifacts as artifacts_module
 
     real_hash = artifacts_module._hash_file
     monkeypatch.setattr(

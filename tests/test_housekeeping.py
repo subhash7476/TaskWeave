@@ -4,8 +4,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from claude_research_bridge import redaction
-from claude_research_bridge.jobs import JobManager
+from taskweave_mcp import redaction
+from taskweave_mcp.jobs import JobManager
 from conftest import wait_for
 
 
@@ -124,7 +124,7 @@ def test_old_jobs_removed_from_disk_after_restart(make_config):
 
 
 def test_max_jobs_cap_when_all_active(make_config, monkeypatch):
-    from claude_research_bridge.jobs import JobError
+    from taskweave_mcp.jobs import JobError
 
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "sleep")
     m = JobManager(make_config(max_jobs=1, max_queue=5), poll_interval=0.05)

@@ -15,8 +15,8 @@ import time
 import psutil
 import pytest
 
-from claude_research_bridge import permissions, runner
-from claude_research_bridge.jobs import JobError, JobManager
+from taskweave_mcp import permissions, runner
+from taskweave_mcp.jobs import JobError, JobManager
 from conftest import wait_for
 
 MODES = ("read_only", "read_write", "full_repository")

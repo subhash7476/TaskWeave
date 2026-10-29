@@ -2,7 +2,7 @@ import sys
 
 import pytest
 
-from claude_research_bridge.config import ConfigError, load_config
+from taskweave_mcp.config import ConfigError, load_config
 
 
 @pytest.fixture
@@ -376,7 +376,7 @@ def test_unknown_provider_rejected_in_this_release(env):
 def test_default_jobs_dir_used(env, tmp_path, monkeypatch):
     # Hermetic: do not depend on which data folders exist on the machine running the tests.
     monkeypatch.setattr(
-        "claude_research_bridge.config.user_data_dir",
+        "taskweave_mcp.config.user_data_dir",
         lambda name, appauthor=False: str(tmp_path / "data" / name),
     )
     del env["TASKWEAVE_JOBS_DIR"]

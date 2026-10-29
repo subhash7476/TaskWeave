@@ -30,7 +30,7 @@ from .providers.base import JobRequest, ProviderError, ProviderOutput
 from .providers.registry import ProviderRegistry
 from .redaction import redact, secret_values
 
-log = logging.getLogger("claude_research_bridge.jobs")
+log = logging.getLogger("taskweave_mcp.jobs")
 
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 STDERR_TAIL_CHARS = 8000

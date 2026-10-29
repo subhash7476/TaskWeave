@@ -10,7 +10,7 @@ from mcp.server.fastmcp import FastMCP
 
 from .jobs import JobError, JobManager
 
-log = logging.getLogger("claude_research_bridge.server")
+log = logging.getLogger("taskweave_mcp.server")
 
 
 def _respond(fn: Callable[[], Any]) -> str:

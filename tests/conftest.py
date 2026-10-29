@@ -21,7 +21,7 @@ def workspace(tmp_path) -> Path:
 
 @pytest.fixture
 def make_config(tmp_path, fake_bin, workspace):
-    from claude_research_bridge.config import Config
+    from taskweave_mcp.config import Config
 
     def factory(**overrides) -> Config:
         values = dict(workspace=workspace, claude_bin=fake_bin, jobs_dir=tmp_path / "jobs")

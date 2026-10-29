@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from claude_research_bridge.jobs import JobManager
+from taskweave_mcp.jobs import JobManager
 from conftest import wait_for
 
 
