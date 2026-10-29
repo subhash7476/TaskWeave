@@ -126,7 +126,7 @@ def test_legacy_allow_edits_maps_to_ceiling(env, raw, expected):
     env["CLAUDE_BRIDGE_ALLOW_EDITS"] = raw
     cfg = load_config(env)
     assert cfg.max_permission_mode == expected
-    assert any("deprecated" in w for w in cfg.warnings) is (expected == "read_write")
+    assert any("CLAUDE_BRIDGE_ALLOW_EDITS" in w and "deprecated" in w.lower() for w in cfg.warnings)
 
 
 def test_legacy_allow_edits_never_grants_full_repository(env):
@@ -134,9 +134,147 @@ def test_legacy_allow_edits_never_grants_full_repository(env):
     assert load_config(env).max_permission_mode != "full_repository"
 
 
-def test_explicit_ceiling_wins_over_legacy_flag(env):
-    env.update({"CLAUDE_BRIDGE_ALLOW_EDITS": "true", "CLAUDE_BRIDGE_MAX_PERMISSION_MODE": "read_only"})
-    assert load_config(env).max_permission_mode == "read_only"
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"MODEL_CLI_MAX_PERMISSION_MODE": "read_only", "CLAUDE_BRIDGE_MAX_PERMISSION_MODE": "read_write"},
+        {"MODEL_CLI_MAX_PERMISSION_MODE": "read_only", "CLAUDE_BRIDGE_ALLOW_EDITS": "true"},
+        {"CLAUDE_BRIDGE_MAX_PERMISSION_MODE": "read_only", "MODEL_CLI_ALLOW_EDITS": "true"},
+        {"CLAUDE_BRIDGE_MAX_PERMISSION_MODE": "read_only", "CLAUDE_BRIDGE_ALLOW_EDITS": "true"},
+        {"MODEL_CLI_ALLOW_EDITS": "false", "CLAUDE_BRIDGE_ALLOW_EDITS": "true"},
+        {"MODEL_CLI_ALLOW_EDITS": "true", "CLAUDE_BRIDGE_ALLOW_EDITS": "false"},
+        {"MODEL_CLI_MAX_PERMISSION_MODE": "read_write", "MODEL_CLI_ALLOW_EDITS": "false"},
+    ],
+)
+def test_conflicting_permission_constraints_are_rejected(env, settings):
+    env.update(settings)
+    with pytest.raises(ConfigError) as exc:
+        load_config(env)
+
+    message = str(exc.value)
+    assert "read_only" in message
+    assert "read_write" in message
+    for name in settings:
+        assert name in message
+
+
+@pytest.mark.parametrize(
+    "settings,expected",
+    [
+        ({"MODEL_CLI_MAX_PERMISSION_MODE": "read_only"}, "read_only"),
+        ({"MODEL_CLI_MAX_PERMISSION_MODE": "read_write"}, "read_write"),
+        ({"MODEL_CLI_ALLOW_EDITS": "true"}, "read_write"),
+        ({"MODEL_CLI_ALLOW_EDITS": "false"}, "read_only"),
+        (
+            {
+                "MODEL_CLI_MAX_PERMISSION_MODE": "read_only",
+                "CLAUDE_BRIDGE_MAX_PERMISSION_MODE": "read_only",
+            },
+            "read_only",
+        ),
+        (
+            {
+                "MODEL_CLI_MAX_PERMISSION_MODE": "read_write",
+                "CLAUDE_BRIDGE_ALLOW_EDITS": "true",
+            },
+            "read_write",
+        ),
+    ],
+)
+def test_consistent_permission_constraints_are_accepted(env, settings, expected):
+    env.update(settings)
+    assert load_config(env).max_permission_mode == expected
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("CLAUDE_BRIDGE_MAX_PERMISSION_MODE", "read_only"),
+        ("CLAUDE_BRIDGE_ALLOW_EDITS", "false"),
+        ("MODEL_CLI_ALLOW_EDITS", "false"),
+    ],
+)
+def test_explicit_deprecated_permission_settings_warn(env, name, value):
+    env[name] = value
+    cfg = load_config(env)
+    assert any(name in warning and "deprecated" in warning.lower() for warning in cfg.warnings)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "MODEL_CLI_MAX_PERMISSION_MODE",
+        "CLAUDE_BRIDGE_MAX_PERMISSION_MODE",
+        "MODEL_CLI_ALLOW_EDITS",
+        "CLAUDE_BRIDGE_ALLOW_EDITS",
+    ],
+)
+@pytest.mark.parametrize("value", ["", "   "])
+def test_explicit_empty_permission_settings_are_rejected(env, name, value):
+    env[name] = value
+    with pytest.raises(ConfigError):
+        load_config(env)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "MODEL_CLI_MAX_PERMISSION_MODE",
+        "CLAUDE_BRIDGE_MAX_PERMISSION_MODE",
+        "MODEL_CLI_ALLOW_EDITS",
+        "CLAUDE_BRIDGE_ALLOW_EDITS",
+    ],
+)
+def test_invalid_permission_value_is_not_echoed_in_error(env, name):
+    secret_value = "permission-secret-must-not-leak"
+    env[name] = secret_value
+
+    with pytest.raises(ConfigError) as exc:
+        load_config(env)
+
+    assert name in str(exc.value)
+    assert secret_value not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "MODEL_CLI_MAX_PERMISSION_MODE",
+        "CLAUDE_BRIDGE_MAX_PERMISSION_MODE",
+        "MODEL_CLI_ALLOW_EDITS",
+        "CLAUDE_BRIDGE_ALLOW_EDITS",
+    ],
+)
+@pytest.mark.parametrize("raw_value", [None, 7, True, b"non-string-secret"])
+def test_non_string_permission_values_are_rejected_safely(env, name, raw_value):
+    env[name] = raw_value
+
+    with pytest.raises(ConfigError) as exc:
+        load_config(env)
+
+    message = str(exc.value)
+    assert f"{name} must be a string." in message
+    assert "non-string-secret" not in message
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("CLAUDE_BRIDGE_MAX_PERMISSION_MODE", "invalid-mode"),
+        ("MODEL_CLI_ALLOW_EDITS", "invalid-boolean"),
+        ("CLAUDE_BRIDGE_ALLOW_EDITS", "invalid-boolean"),
+    ],
+)
+def test_deprecation_warnings_are_preserved_on_config_error(env, name, value):
+    env[name] = value
+
+    with pytest.raises(ConfigError) as exc:
+        load_config(env)
+
+    assert any(name in warning and "deprecated" in warning.lower()
+               for warning in exc.value.warnings)
+    assert "deprecated" in str(exc.value).lower()
+    assert value not in str(exc.value)
 
 
 def test_allow_edits_garbage_rejected(env):

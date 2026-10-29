@@ -25,7 +25,9 @@ ENV_JOBS_DIR = "CLAUDE_BRIDGE_JOBS_DIR"
 ENV_MAX_CONCURRENT = "CLAUDE_BRIDGE_MAX_CONCURRENT"
 ENV_TIMEOUT = "CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS"
 ENV_ALLOW_EDITS = "CLAUDE_BRIDGE_ALLOW_EDITS"  # deprecated alias, see load_config
-ENV_MAX_PERMISSION_MODE = "CLAUDE_BRIDGE_MAX_PERMISSION_MODE"
+ENV_MAX_PERMISSION_MODE = "CLAUDE_BRIDGE_MAX_PERMISSION_MODE"  # legacy name
+ENV_MODEL_CLI_ALLOW_EDITS = "MODEL_CLI_ALLOW_EDITS"  # deprecated boolean alias
+ENV_MODEL_CLI_MAX_PERMISSION_MODE = "MODEL_CLI_MAX_PERMISSION_MODE"
 ENV_ALLOW_WEB = "CLAUDE_BRIDGE_ALLOW_WEB"
 ENV_PASS_ENV = "CLAUDE_BRIDGE_PASS_ENV"
 ENV_AUTH_TOKEN = "CLAUDE_BRIDGE_AUTH_TOKEN"
@@ -51,14 +53,24 @@ _FALSE = {"0", "false", "no", "off", ""}
 
 
 class ConfigError(Exception):
-    """Raised when configuration is missing or invalid. Message lists every problem."""
+    """Raised when configuration is missing or invalid."""
 
-    def __init__(self, problems: list[str]):
+    def __init__(
+        self,
+        problems: list[str],
+        warnings: list[str] | None = None,
+    ):
         self.problems = list(problems)
-        super().__init__(
+        self.warnings = list(warnings or [])
+        message = (
             "Invalid claude-research-bridge configuration:\n"
             + "\n".join(f"  - {p}" for p in self.problems)
         )
+        if self.warnings:
+            message += "\nConfiguration warnings:\n" + "\n".join(
+                f"  - {warning}" for warning in self.warnings
+            )
+        super().__init__(message)
 
 
 @dataclass(frozen=True)
@@ -213,18 +225,70 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
 
     max_concurrent = _int(env, ENV_MAX_CONCURRENT, 1, 1, problems)
     timeout = _int(env, ENV_TIMEOUT, 1800, 1, problems)
-    legacy_edits = _bool(env, ENV_ALLOW_EDITS, False, problems)
-    max_mode = _get(env, ENV_MAX_PERMISSION_MODE)
-    if max_mode is None:
-        max_mode = READ_WRITE if legacy_edits else READ_ONLY
-        if legacy_edits:
+    # Permission settings are constraints: every explicitly supplied setting
+    # must be valid, and all valid constraints must agree.
+    permission_constraints: list[tuple[str, str]] = []
+    permission_modes = (
+        (ENV_MODEL_CLI_MAX_PERMISSION_MODE, False),
+        (ENV_MAX_PERMISSION_MODE, False),
+        (ENV_MODEL_CLI_ALLOW_EDITS, True),
+        (ENV_ALLOW_EDITS, True),
+    )
+
+    for name, is_boolean_alias in permission_modes:
+        if name not in env:
+            continue
+
+        # Presence is checked separately from _get(): an explicitly empty
+        # permission setting is invalid, not equivalent to an absent setting.
+        raw_value = env[name]
+        if not isinstance(raw_value, str):
+            problems.append(f"{name} must be a string.")
+            if name != ENV_MODEL_CLI_MAX_PERMISSION_MODE:
+                warnings.append(
+                    f"{name} is deprecated; use {ENV_MODEL_CLI_MAX_PERMISSION_MODE} instead."
+                )
+            continue
+        value = raw_value.strip()
+
+        if name != ENV_MODEL_CLI_MAX_PERMISSION_MODE:
             warnings.append(
-                f"{ENV_ALLOW_EDITS} is deprecated; it now means {ENV_MAX_PERMISSION_MODE}=read_write "
-                "(file edits only, no shell). Set the new variable explicitly."
+                f"{name} is deprecated; use {ENV_MODEL_CLI_MAX_PERMISSION_MODE} instead."
             )
-    elif max_mode not in MODES:
-        problems.append(f"{ENV_MAX_PERMISSION_MODE} must be one of {', '.join(MODES)}, got {max_mode!r}.")
-        max_mode = READ_ONLY
+
+        if not value:
+            problems.append(f"{name} must not be empty or whitespace-only.")
+            continue
+
+        if is_boolean_alias:
+            normalized = value.lower()
+            if normalized in _TRUE:
+                effective_mode = READ_WRITE
+            elif normalized in _FALSE:
+                effective_mode = READ_ONLY
+            else:
+                problems.append(f"{name} must be a recognized boolean value.")
+                continue
+        else:
+            if value not in MODES:
+                problems.append(f"{name} must be one of {', '.join(MODES)}.")
+                continue
+            effective_mode = value
+
+        permission_constraints.append((name, effective_mode))
+
+    distinct_modes = {mode for _, mode in permission_constraints}
+    if len(distinct_modes) > 1:
+        details = ", ".join(
+            f"{name}={mode}" for name, mode in permission_constraints
+        )
+        problems.append(f"Permission settings conflict: {details}.")
+
+    max_mode = (
+        permission_constraints[0][1]
+        if permission_constraints
+        else READ_ONLY
+    )
     allow_web = _bool(env, ENV_ALLOW_WEB, False, problems)
     pass_env = tuple(n.strip() for n in (_get(env, ENV_PASS_ENV) or "").split(",") if n.strip())
     max_queue = _int(env, ENV_MAX_QUEUE, 20, 0, problems)
@@ -264,7 +328,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     auth_token = _get(env, ENV_AUTH_TOKEN)
 
     if problems:
-        raise ConfigError(problems)
+        raise ConfigError(problems, warnings)
 
     return Config(
         workspace=workspace,
