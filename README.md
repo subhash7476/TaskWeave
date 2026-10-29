@@ -6,7 +6,7 @@ TaskWeave runs long tasks in the background using the Claude Code you already ha
 
 **Works today:** Claude Code. **Not available yet:** Codex, Gemini and file attachments. They are planned and are not part of this release.
 
-> **Names in this document.** TaskWeave is the product name. The install name, command names and Python module still carry the original names while they are being renamed: the distribution and commands are `claude-research-bridge` and `claude-research-bridge-viewer`, and the Python module is `claude_research_bridge`. Settings use the `TASKWEAVE_` prefix; the older `CLAUDE_BRIDGE_*` names still work but are deprecated. The names below are the ones that work today.
+> **Renamed.** This project was previously called `claude-research-bridge`. The old command names, Python module and `CLAUDE_BRIDGE_*` settings still work for now but are deprecated. See [Upgrading](#upgrading-from-claude-research-bridge).
 
 Technically, TaskWeave is an MCP server that lets any MCP client (ChatGPT through a tunnel, Claude Desktop, other agents) run **long research tasks** through the **Claude Code CLI already installed and signed in on your machine**.
 
@@ -24,7 +24,7 @@ Long tasks are handled as background jobs, so every tool call returns in seconds
 | `list_providers()` | Configured providers and only the capabilities implemented in this release. |
 
 ```
-MCP client ──► (optional tunnel / reverse proxy, TLS) ──► claude-research-bridge ──► claude -p ... (fixed workspace)
+MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave ──► claude -p ... (fixed workspace)
 ```
 
 ## ⚠️ Security, read this first
@@ -49,11 +49,29 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► claude-res
 ## Install
 
 ```bash
-uvx claude-research-bridge --help      # run without installing
-pip install claude-research-bridge     # or install
+uvx taskweave-mcp --help      # run without installing
+pip install taskweave-mcp     # or install
 ```
 
-> Until the first release is published, run from a checkout: `uvx --from . claude-research-bridge --help`.
+This installs the commands `taskweave` (also available as `taskweave-mcp`) and `taskweave-viewer`.
+
+> Until the first release is published, run from a checkout: `uvx --from . taskweave --help`.
+
+## Upgrading from claude-research-bridge
+
+TaskWeave was previously known as `claude-research-bridge`, and some local setups still use that name. Nothing breaks immediately: the old names keep working for at least one release, and the old commands print a one-line notice on stderr (never on stdout, so MCP clients are unaffected) before running as usual.
+
+| Before | Now |
+|---|---|
+| the earlier install name, `uvx claude-research-bridge` or `pip install claude-research-bridge` | `uvx taskweave-mcp` / `pip install taskweave-mcp` |
+| command `claude-research-bridge` | `taskweave` (or `taskweave-mcp`) |
+| command `claude-research-bridge-viewer` | `taskweave-viewer` |
+| `python -m claude_research_bridge`, `import claude_research_bridge` | `python -m taskweave_mcp`, `import taskweave_mcp` (the old names still work; importing the old module name raises a `DeprecationWarning`) |
+| settings `CLAUDE_BRIDGE_*`, `CLAUDE_BIN`, `MODEL_CLI_*` | `TASKWEAVE_*` (see [Configuration](#configuration)) |
+| job folder `claude-research-bridge` | new installs use `taskweave`; an existing folder is kept (see "Where jobs are stored") |
+| MCP client config entry | use any name you like for the entry; update its command to `uvx taskweave-mcp` (the server reports its name as "TaskWeave") |
+
+Update your MCP client configuration and scripts when convenient. The deprecated names will be removed in a later release, which will be announced in the release notes first.
 
 ## Configuration
 
@@ -109,7 +127,7 @@ Resource limits are configurable with `TASKWEAVE_MAX_STDOUT_BYTES` (default 10,0
 
 These output limits are intentional. `stdout` or `stderr` above its capture limit fails the job with `output_limit_exceeded`; the file is truncated with a visible marker and the job is never reported as a success. If the file cannot be inspected or truncated (for example it is locked), the job records `output_truncation_error` / `output_inspection_failed` and a completed run is downgraded rather than reported successful. An artifact over either inline limit returns the documented `too_large` shape with `content: null`; it is not silently shortened. If `report.txt` cannot be written, the job ends `failed` with reason `report_write_failed` and reports `report_persisted: false` / `report_persistence_error` instead of a false success.
 
-Command line: `claude-research-bridge --transport stdio|http [--host 127.0.0.1] [--port 8080]` (stdio is the default; the HTTP endpoint is `/mcp`).
+Command line: `taskweave --transport stdio|http [--host 127.0.0.1] [--port 8080]` (stdio is the default; the HTTP endpoint is `/mcp`).
 
 ## Permission modes
 
@@ -150,9 +168,9 @@ Add to `claude_desktop_config.json`:
 ```json
 {
   "mcpServers": {
-    "claude-research-bridge": {
+    "taskweave": {
       "command": "uvx",
-      "args": ["claude-research-bridge"],
+      "args": ["taskweave-mcp"],
       "env": {
         "TASKWEAVE_WORKSPACE": "/absolute/path/to/workspace",
         "TASKWEAVE_CLAUDE_BIN": "/absolute/path/to/claude"
@@ -169,7 +187,7 @@ Setting `TASKWEAVE_CLAUDE_BIN` explicitly is recommended because desktop apps of
 ```bash
 export TASKWEAVE_WORKSPACE=/absolute/path/to/workspace
 export TASKWEAVE_AUTH_TOKEN=<long random token>
-claude-research-bridge --transport http --host 127.0.0.1 --port 8080
+taskweave --transport http --host 127.0.0.1 --port 8080
 ```
 
 Safe exposure checklist:
@@ -195,8 +213,8 @@ The bridge does not include or configure any tunnel. Any tunnel client or revers
 Every job folder holds `prompt.txt`, `stdout.txt`, `stderr.txt`, `metadata.json`, `artifacts.json`, and optionally generated files under `artifacts/`. To read the core files without opening each folder:
 
 ```bash
-claude-research-bridge-viewer                       # uses TASKWEAVE_JOBS_DIR or the default jobs dir
-claude-research-bridge-viewer --jobs-dir /path/to/jobs --port 8765
+taskweave-viewer                       # uses TASKWEAVE_JOBS_DIR or the default jobs dir
+taskweave-viewer --jobs-dir /path/to/jobs --port 8765
 ```
 
 It opens `http://127.0.0.1:8765/` with a job list on the left (newest first, status, cost, prompt preview) and, for the selected job, a **Conversation** tab (prompt and Claude's report, formatted or raw) plus a tab for each of the four files. Search covers prompt, report and stderr text. It also reads the original prototype layout (`job.json`).
@@ -219,6 +237,7 @@ Attachment input has a validation/staging foundation under `jobs_dir/<job_id>/at
 
 ### Compatibility changes from the pre-release behavior
 
+- The project, Python package, commands and default job folder were renamed from `claude-research-bridge` to TaskWeave (`taskweave-mcp` / `taskweave_mcp`); see [Upgrading](#upgrading-from-claude-research-bridge). The old names keep working.
 - Settings now use the `TASKWEAVE_` prefix. The `CLAUDE_BRIDGE_*` names (and `CLAUDE_BIN`) are still accepted; see "Older setting names" above for how conflicts are handled. Permission configuration uses `TASKWEAVE_MAX_PERMISSION_MODE` as the canonical setting. The deprecated `MODEL_CLI_MAX_PERMISSION_MODE`, `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`, `MODEL_CLI_ALLOW_EDITS`, and `CLAUDE_BRIDGE_ALLOW_EDITS` settings are constraints, not overrides: all supplied settings must agree or startup fails closed. Explicit empty or whitespace-only permission values are rejected; remove unused legacy variables or set them consistently.
 - The child-process environment filter now also removes `TASKWEAVE_*` and `MODEL_CLI_*` (as well as `CLAUDE_BRIDGE_*`), and `PASS_ENV` can no longer re-allow any of them.
 - `artifacts_directory` in `get_research_result` is now the opaque reference `job:<id>`, not an absolute host path. This is a deliberate breaking semantic change: the server no longer discloses host paths to MCP clients. Use `list_job_artifacts` / `get_job_artifact` with the job ID instead. There is no compatibility switch that re-exposes host paths.
@@ -233,7 +252,7 @@ These changes are not claimed to be fully backward compatible. See [docs/provide
 The automated suite uses a stub and never calls the real CLI. Before each release, with a real signed-in CLI:
 
 1. `claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."` prints `BRIDGE_JOB_OK` (CLI and sign-in work).
-2. Start the bridge with a throwaway workspace: `claude-research-bridge --transport stdio` (or connect your MCP client).
+2. Start TaskWeave with a throwaway workspace: `taskweave --transport stdio` (or connect your MCP client).
 3. Call `start_research_job` with `Reply with exactly BRIDGE_JOB_OK. Do not use tools.` It returns a `job_id` in under a few seconds.
 4. Poll `check_research_job` until `completed`.
 5. `get_research_result` shows report `BRIDGE_JOB_OK`, return code `0`, empty stderr, and `cli_version` in metadata.
@@ -253,7 +272,7 @@ The automated suite uses a stub and never calls the real CLI. Before each releas
 Work one layer at a time and do not move on until the current layer works: **CLI → server → transport/tunnel → client discovery → job lifecycle.**
 
 1. **Claude CLI.** Run `claude --version` and the Step 1 command above. Fix sign-in or PATH here first. On Windows make sure `TASKWEAVE_CLAUDE_BIN` is `claude.exe`, not a `.cmd` shim.
-2. **Server.** Run `claude-research-bridge --transport stdio` with your env vars. Configuration errors list every problem at once (missing workspace, missing CLI, bad numbers). For HTTP, a missing or short token stops startup.
+2. **Server.** Run `taskweave --transport stdio` with your env vars. Configuration errors list every problem at once (missing workspace, missing CLI, bad numbers). For HTTP, a missing or short token stops startup.
 3. **Transport/tunnel.** Locally: `curl -i -X POST http://127.0.0.1:8080/mcp` should return `401`; with `-H "Authorization: Bearer <token>"` it should no longer be `401`. Then test the same through the tunnel. `401` through the tunnel means the header is being dropped or the token is wrong.
 4. **Client discovery.** The client should list exactly eight tools (`start_research_job`, `check_research_job`, `get_research_result`, `cancel_research_job`, `list_research_jobs`, `list_job_artifacts`, `get_job_artifact`, `list_providers`). If it shows stale tools, disconnect and reconnect the MCP server in the client to refresh its cached schema.
 5. **Job lifecycle.** Use `get_research_result` even after a failure; it reports status, reason, return code, stderr and the artifacts directory. Inspect `<jobs dir>/<job_id>/` (`metadata.json`, `stderr.txt`, `stdout.txt`).
@@ -280,7 +299,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Layout: `config.py` (env loading), `runner.py` (generic spawn, process-tree kill, output caps), `jobs.py` (queue, persistence, watchdog, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract and Claude adapter), `attachments.py`, `artifacts.py`, `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `viewer.py` + `viewer_page.html` (job viewer). Tests use `tests/fake_claude.py`, a configurable stub. `reference/` holds the original single-file prototype for reference only.
+Layout: the code is the package `src/taskweave_mcp/`: `config.py` (env loading), `runner.py` (generic spawn, process-tree kill, output caps), `jobs.py` (queue, persistence, watchdog, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract and Claude adapter), `attachments.py`, `artifacts.py`, `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `_legacy.py` (entry points for the old command names), `viewer.py` + `viewer_page.html` (job viewer). `src/claude_research_bridge/` is a two-file compatibility shim that forwards the old import name to `taskweave_mcp`. Tests use `tests/fake_claude.py`, a configurable stub. `scripts/check_dist.py` inspects a built wheel and sdist, `scripts/smoke_installed.py` smoke-tests an installed wheel with the stub, and `scripts/verify_permissions.py` is the real-CLI permission harness (costs money; see the manual checklist). `reference/` holds the original single-file prototype for reference only.
 
 ## License
 
@@ -288,18 +307,26 @@ TaskWeave is proprietary. No license is granted. See `LICENSE`.
 
 ## Releasing (maintainer)
 
-CI (`.github/workflows/ci.yml`) runs the tests on Ubuntu, Windows and macOS (Python 3.10 and 3.13), checks the repo for personal paths, and builds the wheel and sdist. Nothing is published automatically.
+CI (`.github/workflows/ci.yml`) runs the tests on Ubuntu, Windows and macOS (Python 3.10, 3.12 and 3.13), checks the repo for personal paths, and builds the wheel and sdist. Nothing is published automatically.
 
-1. Update `version` in `pyproject.toml` and `__version__` in `src/claude_research_bridge/__init__.py`.
+1. Update `version` in `pyproject.toml` and `__version__` in `src/taskweave_mcp/__init__.py` (they must match; `scripts/check_dist.py` checks this).
 2. Run the **manual end-to-end checklist** above against a real, signed-in CLI.
-3. Confirm CI is green on the release commit and download the `dist` artifact (or build locally).
-4. Build and check locally:
+3. Confirm CI is green on the release commit.
+4. Build and check the archives from a clean copy of the release commit (not your working folder):
    ```bash
    python -m pip install build twine
    python -m build
    python -m twine check dist/*
+   python scripts/check_dist.py dist
    ```
-5. Optionally test on TestPyPI first: `python -m twine upload --repository testpypi dist/*`, then `pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ claude-research-bridge`.
-6. Publish to PyPI with an API token (or Trusted Publishing): `python -m twine upload dist/*`.
-7. Tag the release: `git tag vX.Y.Z && git push --tags`.
-8. In a fresh environment, verify `uvx claude-research-bridge --version`.
+5. Install the wheel into a **new virtual environment outside the checkout** and smoke-test it with the stub (no real CLI, no cost). Run this with that environment's Python, from a folder that is not the checkout:
+   ```bash
+   python /path/to/checkout/scripts/smoke_installed.py --fake-claude /path/to/checkout/tests/fake_claude.py
+   ```
+6. Optionally test on TestPyPI first: `python -m twine upload --repository testpypi dist/*`, then `pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ taskweave-mcp`.
+7. Check that the name is still free (or still yours) at `https://pypi.org/project/taskweave-mcp/` right before publishing; names can be claimed by others at any time. Neither this check nor anything else here is a trademark search.
+8. Publish to PyPI with an API token (or Trusted Publishing): `python -m twine upload dist/*`.
+9. Tag the release: `git tag vX.Y.Z && git push --tags`.
+10. In a fresh environment, verify `uvx taskweave-mcp --version`.
+
+**If a release turns out to be bad.** PyPI does not let you replace or re-upload a version number, even after deleting it. Use the *yank* option on that release's page: installers then skip it unless someone pins that exact version, and the files stay available. Then fix the problem and publish a new version, and say what happened in the release notes. If a secret or personal path was published by mistake, treat it as exposed: rotate the secret first, then yank, and ask PyPI to delete the release if the content must not stay online.

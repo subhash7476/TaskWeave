@@ -3,6 +3,7 @@
 Old names are allowed only in deprecation messages and in the compatibility files themselves.
 """
 
+import json
 import os
 import re
 import subprocess
@@ -123,6 +124,82 @@ def test_startup_errors_use_the_new_names(tmp_path, workspace, fake_bin):
         assert proc.stdout == "", label
         assert_no_stale_names(proc.stderr, label)
         assert "TASKWEAVE_" in proc.stderr, label
+
+
+# ------------------------------------------------------------------ README
+
+README = (ROOT / "README.md").read_text(encoding="utf-8")
+UPGRADING = "Upgrading from claude-research-bridge"
+
+
+def readme_code_blocks():
+    """(section heading, fenced block text) for every fenced block in the README."""
+    heading, fence, lines, blocks = "", False, [], []
+    for line in README.splitlines():
+        if line.startswith("```"):
+            if fence:
+                blocks.append((heading, "\n".join(lines)))
+                lines = []
+            fence = not fence
+        elif fence:
+            lines.append(line)
+        elif line.startswith("#"):
+            heading = line.lstrip("#").strip()
+    assert not fence, "unterminated code fence in README.md"
+    return blocks
+
+
+def test_readme_has_code_blocks_to_check():
+    assert len(readme_code_blocks()) >= 6
+
+
+def test_readme_code_blocks_use_only_the_new_names():
+    """Prose may explain the old names; commands a user would copy must not use them."""
+    bad = [(h, b) for h, b in readme_code_blocks() if STALE.search(b)]
+    assert not bad, f"pre-rename names in README code blocks: {bad}"
+
+
+def test_readme_install_and_run_commands():
+    assert "uvx taskweave-mcp --help" in README and "pip install taskweave-mcp" in README
+    assert "uvx --from . taskweave --help" in README
+    for command in ("taskweave --transport http", "taskweave-viewer --jobs-dir", "taskweave --transport stdio"):
+        assert command in README, command
+    assert "uvx taskweave-mcp --version" in README
+
+
+def test_readme_claude_desktop_snippet_is_valid_and_current():
+    block = next(b for h, b in readme_code_blocks() if '"mcpServers"' in b)
+    config = json.loads(block)
+    (name, server), = config["mcpServers"].items()
+    assert name == "taskweave" and server["command"] == "uvx" and server["args"] == ["taskweave-mcp"]
+    assert all(key.startswith("TASKWEAVE_") for key in server["env"])
+
+
+def test_readme_has_an_upgrading_section_covering_every_old_name():
+    section = README.split(f"## {UPGRADING}", 1)[1].split("\n## ", 1)[0]
+    for old in ("claude-research-bridge-viewer", "claude_research_bridge", "CLAUDE_BRIDGE_*", "CLAUDE_BIN",
+                "MODEL_CLI_*", "job folder"):
+        assert old in section, old
+    for new in ("taskweave-mcp", "taskweave-viewer", "taskweave_mcp", "TASKWEAVE_*"):
+        assert new in section, new
+    assert "](#upgrading-from-claude-research-bridge)" in README  # the link at the top resolves
+
+
+def test_readme_names_the_version_file_the_release_steps_depend_on():
+    assert "src/taskweave_mcp/__init__.py" in README
+    assert "src/claude_research_bridge/__init__.py" not in README
+
+
+def test_every_file_path_the_readme_mentions_exists():
+    # Paths in `code spans` and in (markdown link targets).
+    mentioned = set(re.findall(r"[`(]((?:src|tests|scripts|docs)/[\w./-]+\.(?:py|md|html))[`)]", README))
+    assert {"scripts/check_dist.py", "scripts/smoke_installed.py", "docs/permission-modes.md"} <= mentioned
+    missing = sorted(p for p in mentioned if not (ROOT / p).exists())
+    assert not missing, f"README mentions files that do not exist: {missing}"
+
+
+def test_readme_documents_the_pypi_yank_procedure():
+    assert "yank" in README.lower() and "re-upload" in README
 
 
 def test_viewer_page_uses_the_new_name():
