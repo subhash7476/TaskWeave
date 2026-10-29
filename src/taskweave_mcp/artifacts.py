@@ -75,6 +75,13 @@ def _detect_media_type(path: Path) -> str:
         return "application/xhtml+xml"
     if suffix == ".svg":
         return "image/svg+xml"
+    # Python 3.10 on Windows and macOS does not know these; Linux gets them from /etc/mime.types.
+    if suffix in {".md", ".markdown"}:
+        return "text/markdown"
+    if suffix == ".txt":
+        return "text/plain"
+    if suffix == ".json":
+        return "application/json"
     guessed, _ = mimetypes.guess_type(path.name)
     if guessed:
         return guessed

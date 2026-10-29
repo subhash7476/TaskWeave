@@ -712,3 +712,23 @@ def test_malformed_manifest_counters_are_safe(make_config, tmp_path):
         job, provider="claude", job_status="completed", reason=None
     )
     assert listing["omitted"] == cfg.max_artifacts
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("notes.md", "text/markdown"),
+        ("notes.markdown", "text/markdown"),
+        ("notes.txt", "text/plain"),
+        ("data.json", "application/json"),
+    ],
+)
+def test_common_text_types_do_not_depend_on_the_os_mime_registry(monkeypatch, tmp_path, name, expected):
+    # Python 3.10 on Windows and macOS has no entry for .md; simulate an empty registry everywhere.
+    from taskweave_mcp import artifacts
+
+    monkeypatch.setattr(artifacts.mimetypes, "guess_type", lambda *_a, **_k: (None, None))
+    path = tmp_path / name
+    path.write_text("# hello\n", encoding="utf-8")
+    assert artifacts._detect_media_type(path) == expected
+    assert artifacts._is_text_media(expected)
