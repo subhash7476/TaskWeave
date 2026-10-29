@@ -148,6 +148,23 @@ async def test_permission_mode_over_mcp(tmp_path, workspace, fake_bin):
                 await call(session, "cancel_research_job", job_id=j)
 
 
+async def test_canonical_permission_mode_ceiling_over_mcp(tmp_path, workspace, fake_bin):
+    params = server_params(
+        tmp_path,
+        workspace,
+        fake_bin,
+        FAKE_CLAUDE_MODE="sleep",
+        FAKE_CLAUDE_SLEEP="120",
+        MODEL_CLI_MAX_PERMISSION_MODE="read_write",
+    )
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            job = await call(session, "start_research_job", prompt="x", permission_mode="read_write")
+            assert job["permission_mode"] == "read_write"
+            await call(session, "cancel_research_job", job_id=job["job_id"])
+
+
 async def test_full_repository_accepted_only_with_operator_opt_in(tmp_path, workspace, fake_bin):
     params = server_params(tmp_path, workspace, fake_bin, CLAUDE_BRIDGE_MAX_PERMISSION_MODE="full_repository")
     async with stdio_client(params) as (read, write):

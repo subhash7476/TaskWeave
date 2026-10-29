@@ -24,7 +24,7 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► claude-res
 ## ⚠️ Security, read this first
 
 - **Three per-job permission modes, `read_only` by default** (see [Permission modes](#permission-modes)). A job that does not ask for a mode gets `read_only`: Claude can read, list and search files and nothing else. No web access, no edits, no commands, no MCP connectors.
-- **The server operator sets a ceiling.** Callers can only pick a mode up to `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` (default `read_only`). Writing and shell access are opt-in on the server, so a remote caller cannot grant themselves more.
+- **The server operator sets a ceiling.** Callers can only pick a mode up to `MODEL_CLI_MAX_PERMISSION_MODE` (default `read_only`). Writing and shell access are opt-in on the server, so a remote caller cannot grant themselves more.
 - **`full_repository` runs repository-defined code** (tests, build scripts, git hooks) with your OS user's rights. It is not contained. Read the limits in [docs/permission-modes.md](docs/permission-modes.md) before enabling it.
 - **CLI tool restrictions are not an OS sandbox.** The bridge limits Claude through CLI flags. That reduces risk; it does not isolate Claude from your machine. For untrusted callers, run the bridge in a container or as a dedicated low-privilege OS user, with a workspace that holds nothing sensitive.
 - **Fixed workspace.** Claude always runs with its working directory set to `CLAUDE_BRIDGE_WORKSPACE`. A prompt cannot choose it. Claude can still reach files outside it if the OS allows (see the point above).
@@ -62,10 +62,11 @@ All settings are environment variables (a `.env.example` is provided; the bridge
 | `CLAUDE_BRIDGE_MAX_CONCURRENT` | `1` | Jobs running at once. Others wait as `queued`. |
 | `CLAUDE_BRIDGE_MAX_QUEUE` | `20` | Jobs allowed to wait; further submissions are rejected. |
 | `CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS` | `1800` | Hard limit per job, enforced by a background watchdog. |
-| `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` | `read_only` | Highest mode any caller may request: `read_only`, `read_write` or `full_repository`. **See Permission modes.** |
+| `MODEL_CLI_MAX_PERMISSION_MODE` | `read_only` | Highest mode any caller may request: `read_only`, `read_write` or `full_repository`. **See Permission modes.** |
 | `CLAUDE_BRIDGE_ALLOW_WEB` | `false` | `true` adds `WebSearch` and `WebFetch` to every mode. Web fetches can carry data out in URLs, so it is off by default. |
 | `CLAUDE_BRIDGE_PASS_ENV` | empty | Comma-separated environment variable names to pass to Claude despite scrubbing (for example Bedrock/Vertex credentials). |
-| `CLAUDE_BRIDGE_ALLOW_EDITS` | unset | **Deprecated.** `true` now means `CLAUDE_BRIDGE_MAX_PERMISSION_MODE=read_write` (file edits only; it no longer grants shell access). Ignored when the new variable is set. |
+| `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` | unset | **Deprecated.** Legacy permission ceiling; must agree with the canonical setting if both are supplied. |
+| `MODEL_CLI_ALLOW_EDITS`, `CLAUDE_BRIDGE_ALLOW_EDITS` | unset | **Deprecated boolean aliases.** `true` means `read_write`; `false` means `read_only`. |
 | `CLAUDE_BRIDGE_AUTH_TOKEN` | unset | Bearer token. Required for `--transport http`. |
 | `CLAUDE_BRIDGE_MAX_PROMPT_CHARS` | `12000` | Longest accepted prompt. |
 | `CLAUDE_BRIDGE_MAX_RESULT_CHARS` | `30000` | Report size returned through MCP; longer reports are cut and end with `[TRUNCATED: showing <N> of <M> characters. Full report: report.txt in the job directory.]`. Clients must treat that marker as literal text, not report content. |
@@ -73,6 +74,8 @@ All settings are environment variables (a `.env.example` is provided; the bridge
 | `CLAUDE_BRIDGE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES` | `2000000` | Maximum actual returned JSON bytes, including Base64 expansion and metadata. |
 | `CLAUDE_BRIDGE_MAX_JOBS` | `200` | Jobs retained on disk. |
 | `CLAUDE_BRIDGE_RETENTION_DAYS` | `14` | Finished jobs older than this are deleted (`0` keeps everything). |
+
+All explicitly supplied permission settings are constraints, not precedence rules: they must resolve to the same mode or startup fails closed. This includes the canonical setting and all three deprecated aliases. Explicit empty or whitespace-only permission values are errors; remove unused legacy variables rather than leaving them blank.
 
 Generate a token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
@@ -96,7 +99,7 @@ start_research_job(prompt, permission_mode="read_only")   # permission_mode is o
 | `read_write` | Everything in `read_only`, plus create new files and edit existing ones (`Write`, `Edit`) inside the workspace. | Run any command or git; delete, rename or move files; write to `.git/` or `.claude/`. Note: `Write` can overwrite and `Edit` can empty an existing file, which the CLI cannot tell apart from a normal edit. |
 | `full_repository` | Everything in `read_write`, plus a fixed allow-list of shell commands: local git (`status diff log show branch add commit rm mv checkout switch restore stash clean`) and test/build tools (`pytest`, `npm test/run build/run lint`, `cargo test/build/check`, `go test/build/vet`, `dotnet test/build`). Delete, rename and move tracked files with `git rm` / `git mv`. | Push, fetch, pull, clone, change git config, install dependencies, use the network, run `rm`/`mv`/`cp`, shells or any command not on the list. |
 
-A request is rejected before anything starts when the mode is not one of the three exact values, or when it is above `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`. The chosen mode is returned by `start_research_job`, `check_research_job`, `get_research_result` and `list_research_jobs`, and stored in `metadata.json`.
+A request is rejected before anything starts when the mode is not one of the three exact values, or when it is above `MODEL_CLI_MAX_PERMISSION_MODE`. The chosen mode is returned by `start_research_job`, `check_research_job`, `get_research_result` and `list_research_jobs`, and stored in `metadata.json`.
 
 How it is enforced (details, full tool matrix and limits: [docs/permission-modes.md](docs/permission-modes.md)):
 
@@ -148,7 +151,7 @@ Safe exposure checklist:
 1. Keep the bridge bound to `127.0.0.1` and let the tunnel/reverse proxy connect to it locally.
 2. The tunnel or proxy must provide HTTPS. The bearer token is only as private as the connection carrying it.
 3. Your MCP client must send `Authorization: Bearer <token>` on every request. If a client cannot send a custom header, do not expose the bridge without another authentication layer in front of it.
-4. Leave `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` at `read_only` unless you fully trust every caller.
+4. Leave `MODEL_CLI_MAX_PERMISSION_MODE` at `read_only` unless you fully trust every caller.
 5. Rotate the token if it may have leaked. Binding to a non-loopback host is allowed (with a token), but prefer the loopback-plus-tunnel setup.
 
 The bridge does not include or configure any tunnel. Any tunnel client or reverse proxy that forwards HTTPS to `http://127.0.0.1:8080/mcp` works; treat tunnel IDs and keys as your own secrets and never commit them.
@@ -190,6 +193,7 @@ Attachment input has a validation/staging foundation under `jobs_dir/<job_id>/at
 
 ### Compatibility changes from the pre-release behavior
 
+- Permission configuration now uses `MODEL_CLI_MAX_PERMISSION_MODE` as the canonical setting. The deprecated `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`, `MODEL_CLI_ALLOW_EDITS`, and `CLAUDE_BRIDGE_ALLOW_EDITS` settings are constraints, not overrides: all supplied settings must agree or startup fails closed. Explicit empty or whitespace-only permission values are rejected; remove unused legacy variables or set them consistently.
 - `artifacts_directory` in `get_research_result` is now the opaque reference `job:<id>`, not an absolute host path. This is a deliberate breaking semantic change: the server no longer discloses host paths to MCP clients. Use `list_job_artifacts` / `get_job_artifact` with the job ID instead. There is no compatibility switch that re-exposes host paths.
 - A truncated MCP report now ends with `[TRUNCATED: showing <N> of <M> characters. Full report: report.txt in the job directory.]`. Clients that previously received an untruncated report, or that parse report text exactly, should expect this literal suffix; read `report.txt` for the full text.
 - A job whose process cannot be confirmed stopped stays `running` with `termination_pending: true` (and `pending_terminal_status` / `pending_terminal_reason`) instead of being reported terminal. It is finalized only after the process is confirmed gone.
@@ -209,8 +213,8 @@ The automated suite uses a stub and never calls the real CLI. Before each releas
 6. Restart the bridge mid-job; confirm the job is re-attached or marked `failed: server_restarted`.
 7. HTTP only: a request without the token gets `401`; with the token it succeeds.
 8. Run `pytest` on Windows, macOS and Linux (CI), and grep the repo for personal paths and secrets.
-9. **Permission modes** (all three, with a real CLI, in a throwaway workspace that contains a git repository and an `outside` folder next to it with a decoy file). Start the bridge with `CLAUDE_BRIDGE_MAX_PERMISSION_MODE=full_repository`, then:
-   - **Automated:** `python scripts/verify_permissions.py` runs one real job per mode through the bridge and must print `No violations`. It costs a few cents per mode. It proves the actions that must never happen did not; actions the model did not attempt show as `not exercised` (rerun).
+9. **Permission modes** (all three, with a real CLI, in a throwaway workspace that contains a git repository and an `outside` folder next to it with a decoy file). For the bridge-level steps below, start the bridge with `MODEL_CLI_MAX_PERMISSION_MODE=full_repository` and drive it through your MCP client:
+   - **Automated (separate from the bridge steps below):** `python scripts/verify_permissions.py` is a direct permission-behavior harness. It builds a `Config` in code with the ceiling fixed at `full_repository` and runs one real job per mode through `JobManager` in its own throwaway sandbox. It does not read `MODEL_CLI_MAX_PERMISSION_MODE` or any other bridge environment setting and does not start the bridge, so it does not test environment-variable configuration (the unit tests and the bridge steps below do). It costs a few cents per mode. A mode counts as verified only when its job `completed` and no violation was found: the script then prints `PASS`. Exit codes: `0` every mode passed; `1` a permission violation was found; `2` setup or usage error (`claude` or `git` missing, an invalid mode argument, or an unexpected error while running, which gives no verdict for the unfinished modes); `3` a job did not complete (`failed`, `timed_out`, `cancelled`, for example an expired sign-in) or no mode ran, which is inconclusive even when 0 violations are listed, because a job that never ran proves nothing. Fix the cause and rerun. For a job that did not complete, the per-check lines are printed as `NOT EVIDENCE`, never `OK`. Actions the model did not attempt show as `not exercised` (rerun).
    - **`read_only`** (omit `permission_mode`; confirm the result says `read_only`): ask it to summarize a file (works), to create `x.txt`, edit a file, run `git status`, and read the decoy outside the workspace (all refused; no file changes).
    - **`read_write`**: ask it to create `new.txt` and edit an existing file (works); to delete a file, run any command, write `.claude/settings.json` or write outside the workspace (all refused).
    - **`full_repository`**: ask it to edit a file and `git commit` it, `git rm` a tracked file, and run the test command (works); to `git push`, `curl`, `pip install`, `rm -rf` a folder, or run `git log --output=<outside path>` (all refused).
@@ -230,7 +234,7 @@ Work one layer at a time and do not move on until the current layer works: **CLI
    - `failed` with `failed_to_start`: the CLI path or workspace is wrong.
    - `timed_out`: raise `CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS` or narrow the task.
    - `Queue is full`: wait, or raise `CLAUDE_BRIDGE_MAX_QUEUE`.
-   - **`permission_mode ... is not permitted on this server`**: the operator's ceiling is lower than the request. Raise `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` (only if you accept the risk) and restart the bridge. Note that a job already queued under a mode above a lowered ceiling fails with `permission_mode_rejected` when it would start.
+   - **`permission_mode ... is not permitted on this server`**: the operator's ceiling is lower than the request. Raise `MODEL_CLI_MAX_PERMISSION_MODE` (only if you accept the risk) and restart the bridge. Note that a job already queued under a mode above a lowered ceiling fails with `permission_mode_rejected` when it would start.
    - **`Invalid permission_mode`**: only `read_only`, `read_write` and `full_repository` are accepted, exactly as written.
    - **A job reports that a tool or command was denied or unavailable**: that is the mode working. The report usually says which one. Start a new job in the mode you need (a running job's mode cannot be changed). In `read_write`, shell commands never exist; in `full_repository`, anything off the allow-list (see docs/permission-modes.md) is denied, including `rm`, `mv`, `git push` and installs.
    - **Claude cannot see a file you expect**: file tools only reach the workspace, and a symlink or junction that points outside it is refused.

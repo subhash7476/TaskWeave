@@ -8,7 +8,7 @@ Status: implemented and tested with the stub CLI (automated suite). Enforcement 
 
 - The server turns the validated mode into CLI flags itself (`permissions.policy_for`). The prompt is passed as a
   single argument and cannot add or change flags; the prompt text describing a mode is advisory only.
-- Default is `read_only`. The operator sets a ceiling (`CLAUDE_BRIDGE_MAX_PERMISSION_MODE`, default `read_only`).
+- Default is `read_only`. The operator sets a ceiling with `MODEL_CLI_MAX_PERMISSION_MODE` (default `read_only`). The deprecated settings `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`, `MODEL_CLI_ALLOW_EDITS`, and `CLAUDE_BRIDGE_ALLOW_EDITS` remain accepted for migration. Every explicitly supplied setting is a constraint: all must agree or startup fails closed. Explicit empty or whitespace-only values are rejected.
 - Anything not pre-approved is denied (`--permission-mode dontAsk`, `--permission-prompts none`).
 - A working directory is **not** a security boundary. File-tool confinement comes from `--restricted`, and
   shell commands are not confined at all (see Limits).

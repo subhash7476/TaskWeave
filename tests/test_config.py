@@ -21,6 +21,7 @@ def test_defaults(env):
     assert cfg.max_concurrent == 1
     assert cfg.job_timeout_seconds == 1800
     assert cfg.max_permission_mode == "read_only"
+    assert cfg.warnings == ()
     assert cfg.allow_web is False
     assert cfg.pass_env == ()
     assert cfg.auth_token is None
@@ -152,10 +153,14 @@ def test_conflicting_permission_constraints_are_rejected(env, settings):
         load_config(env)
 
     message = str(exc.value)
-    assert "read_only" in message
-    assert "read_write" in message
+    conflict_line = next(
+        line for line in message.splitlines()
+        if "Permission settings conflict:" in line
+    )
+    assert "read_only" in conflict_line
+    assert "read_write" in conflict_line
     for name in settings:
-        assert name in message
+        assert name in conflict_line
 
 
 @pytest.mark.parametrize(
@@ -183,7 +188,11 @@ def test_conflicting_permission_constraints_are_rejected(env, settings):
 )
 def test_consistent_permission_constraints_are_accepted(env, settings, expected):
     env.update(settings)
-    assert load_config(env).max_permission_mode == expected
+    cfg = load_config(env)
+    assert cfg.max_permission_mode == expected
+    deprecated = {"CLAUDE_BRIDGE_MAX_PERMISSION_MODE", "MODEL_CLI_ALLOW_EDITS", "CLAUDE_BRIDGE_ALLOW_EDITS"}
+    for name in settings.keys() & deprecated:
+        assert any(name in warning and "deprecated" in warning.lower() for warning in cfg.warnings)
 
 
 @pytest.mark.parametrize(
