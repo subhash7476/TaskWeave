@@ -36,13 +36,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Grep for machine paths and tunnel secrets outside reference/
         shell: bash
-        # Matches real identifiers, not setting names: a tunnel ID is tunnel_ plus 32 hex
-        # characters; OpenAI keys are sk-proj-/sk-svcacct-/sk-admin-... or legacy sk- plus 40+
+        # Matches real identifiers, not setting names: a tunnel ID is tunnel_ plus 32 lowercase
+        # letters or digits, optionally after a 4-character namespace; OpenAI keys are sk-proj-/sk-svcacct-/sk-admin-... or legacy sk- plus 40+
         # alphanumerics (the tests' fake sk-ant-... redaction fixtures do not match). Docs may
         # name tunnel_id and the runtime key variable, with placeholders such as tunnel_<your-tunnel-id>.
         run: |
           set -u
-          if git grep -nE 'D:\\|C:\\Users|tunnel_[0-9a-f]{32}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}' -- . ':!reference' ':!CLAUDE.md' ':!docs/prototype-notes.md' ':!.github'; then
+          if git grep -nE 'D:\\|C:\\Users|tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}' -- . ':!reference' ':!CLAUDE.md' ':!docs/prototype-notes.md' ':!.github'; then
             echo "Found personal paths or tunnel identifiers"; exit 1
           fi
 
