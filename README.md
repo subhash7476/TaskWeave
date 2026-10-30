@@ -232,7 +232,7 @@ The OpenAI tunnel client starts TaskWeave itself and talks to it over **stdio**,
 1. **The tunnel runtime on your PC** (`tunnel-client run`). A healthy tunnel does **not** create anything in ChatGPT by itself.
 2. **A custom MCP connector in ChatGPT** that uses that tunnel. You create it once, by hand, while the tunnel is running.
 
-These steps were tested on Windows 11 with tunnel-client 0.0.17. OpenAI's pages and ChatGPT's menu labels change over time, so when they differ from this guide, follow the official documentation: [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) and the [openai/tunnel-client](https://github.com/openai/tunnel-client) repository. `tunnel-client.exe help quickstart` and `tunnel-client.exe help troubleshooting` print the current links and commands for the version you have.
+These steps were tested on Windows 11 with tunnel-client 0.0.17 and 0.0.18. OpenAI's pages and ChatGPT's menu labels change over time, so when they differ from this guide, follow the official documentation: [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) and the [openai/tunnel-client](https://github.com/openai/tunnel-client) repository. `tunnel-client.exe help quickstart` and `tunnel-client.exe help troubleshooting` print the current links and commands for the version you have.
 
 ### Prerequisites
 
@@ -343,7 +343,7 @@ $tc = "C:\TaskWeave\tunnel-client\tunnel-client.exe"
 & $tc --version
 ```
 
-**Success:** a version line such as `0.0.17+...`. These executables are not code-signed, so Windows SmartScreen may warn the first time; only continue if you downloaded the zip from the official `openai/tunnel-client` releases page.
+**Success:** a version line such as `0.0.18+...`. These executables are not code-signed, so Windows SmartScreen may warn the first time; only continue if you downloaded the zip from the official `openai/tunnel-client` releases page. To check the download, compare `(Get-FileHash <zip>).Hash` with the SHA-256 GitHub shows next to the file on the release page.
 
 **3b. Provide the runtime API key without writing it into a file.** The profile refers to the key by environment variable name only. Set it in the **same PowerShell window** you will run the tunnel client from:
 
@@ -449,7 +449,7 @@ Type `curl.exe`, not `curl`: in Windows PowerShell 5.1, `curl` is a different co
 | `/readyz` result | Meaning and fix |
 |---|---|
 | `HTTP/1.1 200 OK` and `ready` | The tunnel client is running and its startup checks have passed. Go on to Step 4. |
-| `curl: (7) Failed to connect to 127.0.0.1 port 8080` | Nothing is listening: the tunnel client is not running, or the profile uses another port. Look at the `run` window. If it stopped by itself, read `C:\TaskWeave\taskweave-stderr.log` (see below). |
+| `curl: (7) Failed to connect to 127.0.0.1:8080 ... Could not connect to server` | Nothing is listening: the tunnel client is not running, or the profile uses another port. Look at the `run` window. If it stopped by itself, read `C:\TaskWeave\taskweave-stderr.log` (see below). |
 | Any other status, with a short reason in the body | It is running but not ready yet. The reason says which startup check is pending or failed; wait a few seconds and retry, then look at the `run` window. |
 
 More detail, from the same second window: `curl.exe -i http://127.0.0.1:8080/healthz` (`200` and `live` only means the process is up), `curl.exe -s "http://127.0.0.1:8080/health?details=true"` (MCP, polling and queue status), and `& $tc health --port 8080`. The local admin page `http://127.0.0.1:8080/ui` shows status, channel routing and logs. With a stdio command the tunnel can report ready before ChatGPT has made its first call; that is normal.
@@ -521,7 +521,7 @@ Work from the top down and do not move on until a layer works.
 
 The general [Troubleshooting](#troubleshooting) and [Job lifecycle and restarts](#job-lifecycle-and-restarts) sections apply as well.
 
-**What has and has not been verified.** On Windows 11 with tunnel-client 0.0.17: the forward-slash and quoting rules, the launcher, and the offline `dev proxy` round trip, including a job's completion, cancellation, permission-ceiling rejection and re-attachment after the tunnel client restarted; and, separately, a live ChatGPT session through a real tunnel (Steps 4 and 5, including the optional write test). Not verified by these tests: a clean-machine install by a new user, the tunnel client on macOS or Linux, timeouts and server-restart recovery through a real tunnel, and any ChatGPT plan or workspace configuration other than the one used.
+**What has and has not been verified.** On Windows 11 with tunnel-client 0.0.17: the forward-slash and quoting rules, the launcher, and the offline `dev proxy` round trip, including a job's completion, cancellation, permission-ceiling rejection and re-attachment after the tunnel client restarted; and, separately, live ChatGPT sessions through a real tunnel (Steps 4 and 5, including the optional write test), the last one with the released 0.1.0 wheel. With tunnel-client 0.0.18, offline only: `init`, `profiles list`, `doctor` (the messages quoted above), `/readyz`, the forward-slash and backslash behavior, and a job's completion, cancellation and ceiling rejection through `dev proxy`. Not verified by these tests: a clean-machine install by a new user, the tunnel client on macOS or Linux, timeouts and server-restart recovery through a real tunnel, and any ChatGPT plan or workspace configuration other than the one used.
 
 ## Job lifecycle and restarts
 
