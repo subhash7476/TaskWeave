@@ -40,10 +40,10 @@ class ClaudeProvider:
                 direct_image_input=False,
                 document_input=False,
                 video_input=False,
-                # Providers do not emit generated files into the job-local artifact
-                # directory in this release. Reports and files already staged there
-                # are still discoverable and retrievable.
-                artifact_output=False,
+                # Text files returned inline in the report (see report_artifacts) are
+                # saved to the job-local artifact directory after the run. Claude never
+                # writes there itself, so this works in every permission mode.
+                artifact_output=True,
                 artifact_retrieval=True,
                 supported_permission_modes=permissions.MODES,
             ),

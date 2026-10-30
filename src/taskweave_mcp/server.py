@@ -53,6 +53,10 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         grouping only: each job starts a fresh provider session that does not remember
         earlier turns, so include any context the follow-up needs in the prompt.
 
+        To get files back (CSV, Markdown, JSON, HTML, SVG, Mermaid or DOT diagrams), ask for
+        them in the prompt. Claude returns each one as a separate artifact, listed in the
+        result's "artifacts"; fetch the content with get_job_artifact(job_id, artifact_id).
+
         permission_mode is fixed for the job and enforced by the server, not by the prompt:
         "read_only" (default): read, list and search files only.
         "read_write": also create and edit files. No shell, no delete/rename/move.
@@ -89,7 +93,18 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
     @mcp.tool()
     def get_research_result(job_id: str) -> str:
         """Return the report, stderr, return code and metadata of a job. Works after failure or timeout."""
-        return _respond(lambda: manager.get_result(job_id))
+
+        def run() -> dict[str, Any]:
+            result = manager.get_result(job_id)
+            files = [a for a in result.get("artifacts") or [] if a.get("kind") != "report"]
+            if files:
+                result["next"] = (
+                    f"{len(files)} file(s) were returned as artifacts. Fetch each with "
+                    "get_job_artifact(job_id, artifact_id)."
+                )
+            return result
+
+        return _respond(run)
 
     @mcp.tool()
     def cancel_research_job(job_id: str) -> str:

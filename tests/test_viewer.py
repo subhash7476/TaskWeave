@@ -165,7 +165,7 @@ def test_thread_detail_orders_turns_and_lists_files(client):
     assert first["user_task"] == "First question about the API" and first["report"] == "First answer"
     assert second["summary"]["turn"] == 2 and second["report"] == "Second answer"
     assert second["attachments"] == [
-        {"filename": "limits.csv", "media_type": "text/csv", "size_bytes": 42, "kind": ""}]
+        {"artifact_id": None, "filename": "limits.csv", "media_type": "text/csv", "size_bytes": 42, "kind": ""}]
     # the report itself is not repeated as an artifact, and no storage paths are exposed
     assert [a["filename"] for a in second["artifacts"]] == ["rate.png"]
     assert "relative_path" not in json.dumps(d) and "stored_name" not in json.dumps(d)
@@ -199,6 +199,52 @@ def test_malformed_manifests_are_ignored(jobs_dir, client):
     (jobs_dir / TURN2_ID / "artifacts.json").write_text(json.dumps({"artifacts": "nope"}), encoding="utf-8")
     second = client.get(f"/api/threads/{THREAD_ID}").json()["turns"][1]
     assert second["attachments"] == [] and second["artifacts"] == []
+
+
+ART_MD, ART_PNG, ART_ESCAPE = "a" * 64, "b" * 64, "c" * 64
+
+
+@pytest.fixture
+def artifact_job(jobs_dir):
+    d = jobs_dir / TURN1_ID
+    (d / "artifacts").mkdir()
+    (d / "artifacts" / "notes.md").write_bytes(b"# Notes\n- one\n")
+    (d / "artifacts" / "chart.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (jobs_dir / "secret.txt").write_text("outside the job", encoding="utf-8")
+    (d / "report.txt").write_text("Done. [Artifact saved: notes.md (14 bytes). ...]", encoding="utf-8")
+    entries = [
+        {"artifact_id": ART_MD, "filename": "artifacts/notes.md", "relative_path": "artifacts/notes.md",
+         "media_type": "text/markdown", "kind": "other", "size_bytes": 14},
+        {"artifact_id": ART_PNG, "filename": "artifacts/chart.png", "relative_path": "artifacts/chart.png",
+         "media_type": "image/png", "kind": "image", "size_bytes": 8},
+        {"artifact_id": ART_ESCAPE, "filename": "artifacts/x.txt", "relative_path": "artifacts/../../secret.txt",
+         "media_type": "text/plain", "kind": "other", "size_bytes": 15},
+    ]
+    (d / "artifacts.json").write_text(json.dumps({"artifacts": entries}), encoding="utf-8")
+    return d
+
+
+def test_text_artifact_content_is_served(client, artifact_job):
+    r = client.get(f"/api/jobs/{TURN1_ID}/artifacts/{ART_MD}")
+    assert r.status_code == 200 and "default-src 'none'" in r.headers["content-security-policy"]
+    body = r.json()
+    assert body["text"] == "# Notes\n- one\n" and body["filename"] == "notes.md" and body["truncated"] is False
+    turn = client.get(f"/api/threads/{THREAD_ID}").json()["turns"][0]
+    assert [a["artifact_id"] for a in turn["artifacts"]] == [ART_MD, ART_PNG, ART_ESCAPE]
+
+
+def test_artifact_endpoint_refuses_binary_escapes_and_bad_ids(client, artifact_job):
+    assert client.get(f"/api/jobs/{TURN1_ID}/artifacts/{ART_PNG}").status_code == 415
+    escaped = client.get(f"/api/jobs/{TURN1_ID}/artifacts/{ART_ESCAPE}")
+    assert escaped.status_code == 404 and "outside the job" not in escaped.text
+    assert client.get(f"/api/jobs/{TURN1_ID}/artifacts/{'d' * 64}").status_code == 404
+    assert client.get(f"/api/jobs/{TURN1_ID}/artifacts/{'A' * 64}").status_code == 400
+    assert client.get(f"/api/jobs/{'e' * 32}/artifacts/{ART_MD}").status_code == 404
+
+
+def test_detail_prefers_the_finalized_report(client, artifact_job):
+    turn = client.get(f"/api/jobs/{TURN1_ID}").json()
+    assert turn["report"].startswith("Done. [Artifact saved: notes.md") and turn["envelope_ok"] is True
 
 
 def test_viewer_never_writes(jobs_dir, client):

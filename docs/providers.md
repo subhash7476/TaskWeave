@@ -43,7 +43,10 @@ Current Claude capabilities:
 - direct image input: no
 - document/PDF input: no
 - direct video input: no
-- artifact output: **no** (providers do not write into the job artifact directory in this release)
+- artifact output: yes, text files only. Claude returns each requested file inline in
+  its report between `<taskweave-artifact filename="...">` and `</taskweave-artifact>`
+  lines; after the run the server saves it under the job-local `artifacts/` directory
+  (see "Files Claude returns" in the README). Claude itself never writes there.
 - artifact retrieval: yes (report plus files already staged under the job-local `artifacts/` directory)
 - permission modes: `read_only`, `read_write`, `full_repository`
 

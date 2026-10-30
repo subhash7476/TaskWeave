@@ -24,8 +24,11 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from .config import ENV_JOBS_DIR, ConfigError, jobs_dir_override, resolve_default_jobs_dir
+from .pathing import is_link_like, is_safe_regular_file
 
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+_TEXT_MEDIA = ("text/", "application/json", "image/svg+xml", "application/xhtml+xml")
 MAX_FILE_BYTES = 2_000_000
 META_NAMES = ("metadata.json", "job.json")
 TEXT_FILES = ("prompt.txt", "stdout.txt", "stderr.txt", "report.txt")
@@ -132,13 +135,43 @@ def _manifest_entries(job_dir: Path, name: str, key: str) -> list[dict[str, Any]
     for item in items:
         if not isinstance(item, dict) or not isinstance(item.get("filename"), str):
             continue
+        artifact_id = item.get("artifact_id")
         out.append({
+            "artifact_id": artifact_id if isinstance(artifact_id, str) and ARTIFACT_ID_RE.fullmatch(artifact_id) else None,
             "filename": Path(item["filename"]).name or "file",
             "media_type": str(item.get("media_type") or ""),
             "size_bytes": item.get("size_bytes") if isinstance(item.get("size_bytes"), int) else None,
             "kind": str(item.get("kind") or ""),
         })
     return out
+
+
+def artifact_text(job_dir: Path, artifact_id: str) -> tuple[int, dict[str, Any]]:
+    """(HTTP status, body) for one text artifact listed in the job's manifest."""
+    text, truncated, _ = _read(job_dir / "artifacts.json")
+    try:
+        manifest = json.loads(text) if text and not truncated else {}
+    except json.JSONDecodeError:
+        manifest = {}
+    items = manifest.get("artifacts") if isinstance(manifest, dict) else None
+    entry = next(
+        (a for a in items or [] if isinstance(a, dict) and a.get("artifact_id") == artifact_id), None
+    )
+    if entry is None:
+        return 404, {"error": "not found"}
+    relative = entry.get("relative_path")
+    root = job_dir / "artifacts"
+    if not isinstance(relative, str) or not relative.startswith("artifacts/"):
+        return 404, {"error": "not found"}
+    path = job_dir / relative
+    if is_link_like(job_dir) or is_link_like(root) or not is_safe_regular_file(path, root):
+        return 404, {"error": "not found"}
+    media_type = str(entry.get("media_type") or "")
+    if not media_type.startswith(_TEXT_MEDIA):
+        return 415, {"error": "not a text artifact"}
+    content, cut, size = _read(path)
+    return 200, {"filename": path.name, "media_type": media_type,
+                 "text": content, "truncated": cut, "size": size}
 
 
 def summarize(job_dir: Path) -> dict[str, Any]:
@@ -196,7 +229,8 @@ def job_detail_data(job_dir: Path) -> dict[str, Any]:
         files[meta_name] = {"text": raw, "truncated": truncated, "size": size}
     stdout = files.get("stdout.txt", {}).get("text", "")
     report, envelope = extract_report(stdout)
-    if not report and "report.txt" in files:
+    if "report.txt" in files and (files["report.txt"]["text"] or not report):
+        # report.txt is the finalized report: returned files are replaced by short notes.
         report = files["report.txt"]["text"]
     summary = summarize(job_dir)
     prompt =files.get("prompt.txt", {}).get("text", "")
@@ -284,6 +318,18 @@ def create_viewer_app(jobs_dir: Path) -> Starlette:
             return JSONResponse({"error": "not found"}, status_code=404)
         return JSONResponse(job_detail_data(d), headers=_headers())
 
+    async def job_artifact(request: Request) -> Response:
+        if (bad := guard(request)) is not None:
+            return bad
+        job_id, artifact_id = request.path_params["job_id"], request.path_params["artifact_id"]
+        if not JOB_ID_RE.fullmatch(job_id) or not ARTIFACT_ID_RE.fullmatch(artifact_id):
+            return JSONResponse({"error": "invalid id"}, status_code=400)
+        d = jobs_dir / job_id
+        if not d.is_dir():
+            return JSONResponse({"error": "not found"}, status_code=404)
+        status, body = artifact_text(d, artifact_id)
+        return JSONResponse(body, status_code=status, headers=_headers())
+
     async def list_threads(request: Request) -> Response:
         if (bad := guard(request)) is not None:
             return bad
@@ -323,6 +369,7 @@ def create_viewer_app(jobs_dir: Path) -> Starlette:
         Route("/", index, methods=["GET"]),
         Route("/api/jobs", list_jobs, methods=["GET"]),
         Route("/api/jobs/{job_id}", job_detail, methods=["GET"]),
+        Route("/api/jobs/{job_id}/artifacts/{artifact_id}", job_artifact, methods=["GET"]),
         Route("/api/threads", list_threads, methods=["GET"]),
         Route("/api/threads/{thread_id}", thread_detail, methods=["GET"]),
     ])
