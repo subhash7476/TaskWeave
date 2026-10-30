@@ -1,10 +1,11 @@
-"""TaskWeave control center: one local page for jobs and settings.
+"""TaskWeave control center: one local page for jobs, settings and health.
 
 ``taskweave-control`` serves the jobs viewer plus a Settings section that edits the profile
-settings file (see settings.py). It listens on loopback only. Unlike the viewer it can write,
-so every write must carry the per-run token embedded in the page, come from the page's own
-origin, and be JSON; the viewer's Host check applies to everything. It never shows or stores
-the HTTP auth token.
+settings file (see settings.py) and a Health section that checks a setup (see health.py). It
+listens on loopback only. Unlike the viewer it can write and run the Claude CLI, so every write
+and every health check must carry the per-run token embedded in the page and come from the
+page's own origin, and writes must be JSON; the viewer's Host check applies to everything. It
+never shows or stores the HTTP auth token.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import os
 import secrets
 import sys
 import threading
@@ -19,11 +21,12 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import settings
+from . import health, settings
 from .config import EFFORTS, ConfigError, jobs_dir_override, resolve_default_jobs_dir
 from .permissions import MODES
 from .viewer import _headers, create_viewer_app, is_local_host
@@ -66,7 +69,7 @@ def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, to
             return _json({"error": "forbidden host"}, 403)
         return None
 
-    def write_guard(request: Request) -> Response | None:
+    def token_guard(request: Request) -> Response | None:
         if (bad := read_guard(request)) is not None:
             return bad
         sent = request.headers.get(TOKEN_HEADER, "")
@@ -75,6 +78,11 @@ def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, to
         origin = request.headers.get("origin")
         if origin is not None and origin != f"http://{request.headers.get('host', '')}":
             return _json({"error": "forbidden origin"}, 403)
+        return None
+
+    def write_guard(request: Request) -> Response | None:
+        if (bad := token_guard(request)) is not None:
+            return bad
         if request.method != "DELETE" and not request.headers.get("content-type", "").startswith("application/json"):
             return _json({"error": "expected application/json"}, 415)
         return None
@@ -157,7 +165,26 @@ def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, to
             return _json({"error": f"Could not write {settings_file} ({exc.strerror or type(exc).__name__})."}, 500)
         return _json({"deleted": name, **overview(profiles, None)})
 
+    async def get_health(request: Request) -> Response:
+        if (bad := token_guard(request)) is not None:
+            return bad
+        name = request.query_params.get("profile")
+        if not name:
+            report = await run_in_threadpool(
+                health.run_checks, os.environ, kind="environment", jobs_dir=default_jobs_dir)
+            return _json({"target": {"kind": "environment", "name": None}, **report})
+        profiles, error = profiles_or_error()
+        if error:
+            return _json({"error": error}, 409)
+        if name not in profiles:
+            return _json({"error": "not found"}, 404)
+        report = await run_in_threadpool(
+            health.run_checks, settings.profile_env(profiles[name]), kind="profile",
+            jobs_dir=jobs_dir_for(request))
+        return _json({"target": {"kind": "profile", "name": name}, **report})
+
     routes = [
+        Route("/api/health", get_health, methods=["GET"]),
         Route("/api/settings", get_settings, methods=["GET"]),
         Route("/api/settings/profiles/{name}", save_profile, methods=["PUT"]),
         Route("/api/settings/profiles/{name}", delete_profile, methods=["DELETE"]),
@@ -171,7 +198,7 @@ def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, to
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="taskweave-control",
-        description="TaskWeave control center: browse jobs and edit settings profiles in your browser.",
+        description="TaskWeave control center: browse jobs, edit settings profiles and check health in your browser.",
     )
     p.add_argument("--config", help="settings file (default: $TASKWEAVE_CONFIG or the per-user taskweave.toml)")
     p.add_argument("--jobs-dir", help="jobs folder shown first (default: $TASKWEAVE_JOBS_DIR or the per-user default)")

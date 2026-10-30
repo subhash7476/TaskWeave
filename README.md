@@ -4,7 +4,7 @@ TaskWeave runs long tasks in the background using the Claude Code you already ha
 
 **You need:** Python 3.10 or newer, Claude Code installed and signed in, and a folder you want it to look at.
 
-**Works today:** Claude Code, with a choice of model and effort per job, follow-up turns grouped into threads, text files sent back as artifacts (CSV, Markdown, JSON, diagrams), and a local control center for jobs and settings. **Not available yet:** Codex, Gemini, sending files *to* Claude (attachments), and binary files such as images back from it. They are planned and are not part of this release.
+**Works today:** Claude Code, with a choice of model and effort per job, follow-up turns grouped into threads, text files sent back as artifacts (CSV, Markdown, JSON, diagrams), and a local control center for jobs, settings and health checks. **Not available yet:** Codex, Gemini, sending files *to* Claude (attachments), and binary files such as images back from it. They are planned and are not part of this release.
 
 > **Renamed.** This project was previously called `claude-research-bridge`. The old command names, Python module and `CLAUDE_BRIDGE_*` settings still work for now but are deprecated. See [Upgrading](#upgrading-from-claude-research-bridge).
 
@@ -35,7 +35,7 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 - **CLI tool restrictions are not an OS sandbox.** The bridge limits Claude through CLI flags. That reduces risk; it does not isolate Claude from your machine. For untrusted callers, run the bridge in a container or as a dedicated low-privilege OS user, with a workspace that holds nothing sensitive.
 - **Fixed workspace.** Claude always runs with its working directory set to `TASKWEAVE_WORKSPACE`. A prompt cannot choose it. Claude can still reach files outside it if the OS allows (see the point above).
 - **Job data is outside the workspace.** `TASKWEAVE_JOBS_DIR` must not be the workspace or nested inside it; startup rejects that configuration. Prompts, reports, artifacts and attachment bytes therefore do not appear in Claude's working tree, and a workspace scan cannot turn them into provider-visible files.
-- **The control center can change settings.** `taskweave-control` edits the settings file, so it listens on `127.0.0.1` only and needs a per-run token for every change. Never expose it (or `taskweave-viewer`) through a tunnel.
+- **The control center can change settings.** `taskweave-control` edits the settings file and runs the Claude CLI for health checks, so it listens on `127.0.0.1` only and needs a per-run token for every change and every check. Never expose it (or `taskweave-viewer`) through a tunnel.
 - **HTTP is always authenticated.** `--transport http` refuses to start without `TASKWEAVE_AUTH_TOKEN` (16+ characters). Use TLS (a tunnel or reverse proxy) for anything beyond localhost.
 - **Prompts cost money.** Every job is a real Claude session billed to the signed-in account. Even a trivial prompt costs a few cents because the CLI sends a large system prompt.
 - Secrets are redacted from logs and returned stderr. Prompts are never logged. Claude receives a scrubbed environment: `TASKWEAVE_*`, `CLAUDE_BRIDGE_*`, `MODEL_CLI_*`, `GIT_*`, cloud/provider credentials and anything named `*_KEY`, `*_TOKEN`, `*_SECRET` or `*_PASSWORD` are removed (`ANTHROPIC_*` and `CLAUDE_CODE_*` are kept; add others with `TASKWEAVE_PASS_ENV`).
@@ -159,10 +159,11 @@ Command line: `taskweave --transport stdio|http [--host 127.0.0.1] [--port 8080]
 
 ## Control center and settings profiles
 
-`taskweave-control` opens a local page (`http://127.0.0.1:8765/`) with two sections:
+`taskweave-control` opens a local page (`http://127.0.0.1:8765/`) with three sections:
 
 - **Jobs**: the session viewer (see below). A picker in the header switches between the default jobs folder and each profile's jobs folder.
 - **Settings**: create, edit and delete **profiles**. A profile holds a root folder, the workspace, the jobs folder, the Claude CLI path, the permission cap, web access, concurrency, timeout, retention, and the model policy (allowed models, default model, allowed effort levels, default effort, cost cap per job, fallback model).
+- **Health**: checks whether a profile (or the `TASKWEAVE_*` variables of the window that started the control center) is ready to run jobs. See [Health checks](#health-checks).
 
 ```bash
 taskweave-control                       # settings file: $TASKWEAVE_CONFIG or the per-user taskweave.toml
@@ -189,7 +190,21 @@ Start the server with a profile, for example in a tunnel launcher: `taskweave --
 - **When changes apply.** Folders and server limits apply when the server next starts, so restart the tunnel client (it starts the server). Model, effort and cost-cap changes apply to the **next job** without a restart: the server re-reads them from its profile before each job. If the file has become unreadable, the values from start-up stay in force.
 - **Environment wins.** Any `TASKWEAVE_*` variable set in the server's environment overrides the profile's value.
 - **Per-job choices.** `start_research_job` accepts `model` and `effort`; values outside the profile's lists are rejected before a job is created. `list_providers` reports the allowed values and defaults under `job_choices`, and each job records its model, effort and cost cap in `metadata.json`.
-- **Safety.** The control center listens on `127.0.0.1` only and must never be exposed through a tunnel. Unlike the viewer it can write the settings file, so every change needs a per-run token embedded in the page, must come from the page itself (`Origin` check) and be JSON; requests with a foreign `Host` header are refused. The HTTP auth token is never shown or stored in the settings file; keep it in the environment.
+- **Safety.** The control center listens on `127.0.0.1` only and must never be exposed through a tunnel. Unlike the viewer it can write the settings file and run the Claude CLI, so every change and every health check needs a per-run token embedded in the page and must come from the page itself (`Origin` check), and changes must be JSON; requests with a foreign `Host` header are refused. The HTTP auth token is never shown or stored in the settings file; keep it in the environment.
+
+### Health checks
+
+The **Health** section checks one setup at a time and marks each part *OK*, *Needs a look* or *Problem*, with what to do when something is wrong:
+
+| Check | What it looks at |
+|---|---|
+| Profile settings | Whether the server would start with these settings (the same checks as start-up), and a summary of the permission cap, limits, models and effort. |
+| Claude Code CLI | The CLI is found, answers `--version`, has the flags TaskWeave needs to enforce permission modes, and is signed in (`claude auth status`; only the signed-in state and method are shown, never the account). |
+| Workspace | The folder exists and is not empty (Claude can only read files that are in it). |
+| Jobs folder | The folder exists (or can be created), is outside the workspace, is writable (a temporary file is created and removed) and has at least 1 GB free. |
+| Jobs | Running and queued jobs, jobs marked running whose process has gone (the server that ran them stopped; they are marked failed when it next starts), and failures in the last 24 hours. Each running or queued job has an *Open* button that shows it in Jobs. |
+
+Checks run when you open the section, pick a setup or press *Check again*; they take a few seconds because they run the CLI. A profile is checked with its own values: variables set in a launcher can override them, and whether the tunnel client is running is not checked here (use its own health endpoint for that).
 
 ## Permission modes
 
@@ -675,11 +690,13 @@ The automated suite uses a stub and never calls the real CLI. Before each releas
    - Ask for `permission_mode="admin"` (rejected, no job created) and, with the ceiling at `read_only`, for `read_write` (rejected, no job created).
    - Confirm `metadata.json` of each job records its mode, and that cancelling a running `full_repository` job leaves no child process behind.
 10. **ChatGPT through the OpenAI tunnel client (Windows, manual).** CI cannot run this: it needs a real tunnel, a runtime key, a ChatGPT workspace and a signed-in CLI. Prerequisites and commands are in [Connect TaskWeave to ChatGPT](#connect-taskweave-to-chatgpt-using-the-openai-tunnel-client-windows). With a disposable workspace and the ceiling at `read_only`: Steps 1 and 2 print exactly two JSON lines with `TaskWeave` and the release version; Step 3 `doctor` passes and `/readyz` returns 200; ChatGPT lists the eight tools; Step 5 items 2 to 5 give `completed` (return code `0`, `report_persisted: true`) and `cancelled` (`cancelled_by_user`, `termination_pending: false`); a `read_write` request is rejected with no job created; items 8 and 9 give a second turn in the same thread and a CSV that ChatGPT fetches with `get_job_artifact`. Optionally repeat the write test (item 6) on a separate instance with the ceiling raised, then lower it again.
-11. **Control center and profiles.** With a throwaway settings file: `taskweave-control --config <file>`, create a profile (a missing workspace is reported next to its field and nothing is saved), start `taskweave --profile <name> --config <file>`, and confirm a job uses the profile's default model and effort. Change the default effort in the page and confirm the next job uses it without a restart. On Windows, repeat the start from the Microsoft Store version of PowerShell if you use it.
+11. **Control center and profiles.** With a throwaway settings file: `taskweave-control --config <file>`, create a profile (a missing workspace is reported next to its field and nothing is saved), start `taskweave --profile <name> --config <file>`, and confirm a job uses the profile's default model and effort. Change the default effort in the page and confirm the next job uses it without a restart. In Health, the profile shows all checks OK; with the CLI signed out (or the workspace renamed) the matching check shows *Problem*. On Windows, repeat the start from the Microsoft Store version of PowerShell if you use it.
 
 ## Troubleshooting
 
 Work one layer at a time and do not move on until the current layer works: **CLI → server → transport/tunnel → client discovery → job lifecycle.**
+
+Start with the control center's **Health** section (`taskweave-control`): it checks the settings, CLI and sign-in, workspace, jobs folder and stuck jobs in one go. Then:
 
 1. **Claude CLI.** Run `claude --version` and the Step 1 command above. Fix sign-in or PATH here first. On Windows make sure `TASKWEAVE_CLAUDE_BIN` is `claude.exe`, not a `.cmd` shim.
 2. **Server.** Run `taskweave --transport stdio` with your env vars (or with `--profile <name> --config <file>`). Configuration errors list every problem at once (missing workspace, missing CLI, bad numbers) and exit with code 2; so does a jobs directory that cannot be created or read. For HTTP, a missing or short token stops startup. stdout carries only MCP messages; all diagnostics go to stderr.
@@ -727,7 +744,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Layout: the code is the package `src/taskweave_mcp/`: `config.py` (settings from the environment and their validation, including the model policy), `settings.py` (settings file and profiles), `runner.py` (generic spawn, process-tree kill, output caps, the prompt wrapper), `jobs.py` (queue, persistence, watchdog, threads, model/effort policy, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract and Claude adapter), `attachments.py`, `artifacts.py`, `report_artifacts.py` (files returned inline in a report), `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `_legacy.py` (entry points for the old command names), `viewer.py` + `viewer_page.html` (session viewer and the control center page), `control.py` (control center server and settings API). `src/claude_research_bridge/` is a two-file compatibility shim that forwards the old import name to `taskweave_mcp`. Tests use `tests/fake_claude.py`, a configurable stub. `scripts/check_dist.py` inspects a built wheel and sdist, `scripts/smoke_installed.py` smoke-tests an installed wheel with the stub, and `scripts/verify_permissions.py` is the real-CLI permission harness (costs money; see the manual checklist). `reference/` holds the original single-file prototype for reference only.
+Layout: the code is the package `src/taskweave_mcp/`: `config.py` (settings from the environment and their validation, including the model policy), `settings.py` (settings file and profiles), `runner.py` (generic spawn, process-tree kill, output caps, the prompt wrapper), `jobs.py` (queue, persistence, watchdog, threads, model/effort policy, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract and Claude adapter), `attachments.py`, `artifacts.py`, `report_artifacts.py` (files returned inline in a report), `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `_legacy.py` (entry points for the old command names), `viewer.py` + `viewer_page.html` (session viewer and the control center page), `control.py` (control center server and settings API), `health.py` (the control center's health checks). `src/claude_research_bridge/` is a two-file compatibility shim that forwards the old import name to `taskweave_mcp`. Tests use `tests/fake_claude.py`, a configurable stub. `scripts/check_dist.py` inspects a built wheel and sdist, `scripts/smoke_installed.py` smoke-tests an installed wheel with the stub, and `scripts/verify_permissions.py` is the real-CLI permission harness (costs money; see the manual checklist). `reference/` holds the original single-file prototype for reference only.
 
 ## License
 

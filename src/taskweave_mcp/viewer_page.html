@@ -116,6 +116,15 @@
   .banner { border:1px solid var(--border); border-radius:8px; padding:10px 14px; margin:12px 0; font-size:13px; background:var(--panel); }
   .banner.ok { border-color:var(--ok); } .banner.warn { border-color:var(--warn); } .banner.bad { border-color:var(--bad); color:var(--bad); }
   code.cmd { display:block; background:var(--code); padding:8px 10px; border-radius:6px; font:12.5px ui-monospace,Consolas,monospace; word-break:break-all; margin-top:6px; }
+  .hcheck .hb { padding:10px 14px; }
+  .hcheck .hs { font-weight:600; }
+  .hcheck ul { margin:6px 0 0; padding-left:18px; color:var(--muted); font-size:12.5px; word-break:break-word; }
+  .hcheck .hint { margin-top:6px; font-size:12.5px; }
+  .st-ok { color:var(--ok); } .st-warn { color:var(--warn); } .st-fail { color:var(--bad); }
+  .group.hc-warn { border-left:4px solid var(--warn); } .group.hc-fail { border-left:4px solid var(--bad); }
+  .ajob { display:flex; gap:10px; align-items:center; padding:8px 14px; border-bottom:1px solid var(--border); }
+  .ajob:last-child { border-bottom:none; }
+  .ajob .pv { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   @media (max-width:800px) { .row { grid-template-columns:1fr; } header { flex-wrap:wrap; } }
   @media (max-width:800px) {
     .layout{flex-direction:column;} aside{width:100%;max-height:38vh;border-right:none;border-bottom:1px solid var(--border);}
@@ -126,7 +135,7 @@
 <body>
 <header>
   <h1 id="title">TaskWeave Sessions</h1>
-  <nav id="nav" hidden><button class="navb on" data-view="jobs">Jobs</button><button class="navb" data-view="settings">Settings</button></nav>
+  <nav id="nav" hidden><button class="navb on" data-view="jobs">Jobs</button><button class="navb" data-view="settings">Settings</button><button class="navb" data-view="health">Health</button></nav>
   <span id="jobsbar" class="bar">
     <select id="folder" hidden title="Which jobs folder to show"></select>
     <input id="q" type="search" placeholder="Search prompts, reports, stderr, ids…  (press / to focus)">
@@ -515,11 +524,80 @@ async function deleteProfile(name) {
   notice = {kind: "ok", lines: [`Profile ${name} deleted.`]}; renderSettings();
 }
 
+/* ---- health (control center only) ---- */
+let healthTarget = null, healthData = null, healthSeq = 0;
+const STATUS_TEXT = {ok: "OK", warn: "Needs a look", fail: "Problem"};
+const ENV_KEY = "-";  // never a profile name: those start with a letter or digit
+function renderHealthTargets() {
+  const box = $("#list"), names = Object.keys(settingsData.profiles).sort();
+  box.replaceChildren(el("div", {class:"count", text: "Choose a setup to check"}));
+  const item = (key, title, sub) => box.append(el("div", {class: "prof" + (healthTarget === key ? " sel" : ""), onclick: () => checkHealth(key)},
+    el("div", {}, el("b", {text: title})), el("div", {class:"pv", text: sub})));
+  for (const n of names) item(n, "Profile " + n, settingsData.profiles[n].workspace || "(no workspace)");
+  item(ENV_KEY, "Environment variables", "TASKWEAVE_* variables in the window that started the control center");
+}
+async function checkHealth(key) {
+  healthTarget = key; healthData = null;
+  history.replaceState(null, "", "#health/" + encodeURIComponent(key));
+  renderHealthTargets();
+  const seq = ++healthSeq;
+  $("#detail").replaceChildren(el("div", {class:"empty", text:"Checking… This runs the Claude CLI and can take a few seconds."}));
+  const query = key === ENV_KEY ? "" : "?profile=" + encodeURIComponent(key);
+  let data = {}, ok = false;
+  try { const r = await fetch("/api/health" + query, {headers: {"X-TaskWeave-Token": BOOT.token || ""}}); ok = r.ok; data = await r.json(); } catch {}
+  if (seq !== healthSeq || view !== "health") return;  // another setup was picked meanwhile
+  healthData = ok ? data : {error: data.error || "The check could not run."};
+  renderHealth();
+}
+function openJob(jobId) {
+  jobsProfile = healthTarget === ENV_KEY ? "" : healthTarget;
+  $("#folder").value = jobsProfile; selected = null; thread = null;
+  showView("jobs", jobId);
+}
+function renderHealth() {
+  const root = $("#detail"), d = healthData, form = el("div", {class:"form"});
+  form.append(el("div", {class:"actions", style:"margin:0 0 4px;justify-content:space-between"},
+    el("h2", {style:"margin:0", text: healthTarget === ENV_KEY ? "Environment variables" : "Profile " + healthTarget}),
+    el("button", {text:"Check again", onclick: () => checkHealth(healthTarget)})));
+  if (d.error) { form.append(el("div", {class:"banner bad", text: d.error})); root.replaceChildren(form); return; }
+  form.append(el("div", {class:"chips"}, chip("checked", fmtTime(d.checked_at)), chip("jobs folder", d.jobs_dir)));
+  const worst = d.checks.filter(c => c.status === d.overall).map(c => c.title).join(", ");
+  const verdict = d.overall === "ok" ? "Everything checked is ready."
+    : d.overall === "warn" ? "Usable; take a look at: " + worst + "." : "Not ready: " + worst + ".";
+  form.append(el("div", {class: "banner " + {ok: "ok", warn: "warn", fail: "bad"}[d.overall], text: verdict}));
+  for (const c of d.checks) {
+    const body = el("div", {class:"hb"}, el("div", {class:"hs", text: c.summary}));
+    if (c.details.length) body.append(el("ul", {}, ...c.details.map(t => el("li", {text: t}))));
+    if (c.hint) body.append(el("div", {class:"hint", text: "What to do: " + c.hint}));
+    form.append(el("div", {class: "group hcheck hc-" + c.status},
+      el("div", {class:"gh"}, el("span", {text: c.title}), el("span", {class: "badge st-" + c.status, text: STATUS_TEXT[c.status]})), body));
+  }
+  if (d.active_jobs.length) {
+    form.append(el("div", {class:"group"}, el("div", {class:"gh"}, el("span", {text: "Running and queued jobs"})),
+      ...d.active_jobs.map(j => el("div", {class:"ajob"},
+        el("span", {class: "badge " + j.status, text: j.status}),
+        el("span", {class:"pv", text: j.preview || "(no prompt)", title: j.preview || ""}),
+        j.process_alive === false ? el("span", {class:"st-warn", text:"process gone"}) : null,
+        el("span", {class:"id", text: fmtTime(j.started_at || j.created_at)}),
+        el("button", {text:"Open", onclick: () => openJob(j.job_id)})))));
+  }
+  form.append(el("div", {class:"help", style:"color:var(--muted);font-size:12px", text: healthTarget === ENV_KEY
+    ? "Uses the TASKWEAVE_* variables of the window that started the control center, which may differ from your tunnel launcher's."
+    : "Uses the profile's values. Variables set in a launcher override them. Whether the tunnel client is running is not checked here."}));
+  root.replaceChildren(form);
+}
+
 /* ---- views ---- */
 async function showView(v, sub) {
   view = v;
   for (const b of document.querySelectorAll(".navb")) b.classList.toggle("on", b.dataset.view === v);
   $("#jobsbar").hidden = v !== "jobs";
+  if (v === "health") {
+    await loadSettings();
+    const names = Object.keys(settingsData.profiles).sort();
+    checkHealth(sub === ENV_KEY || names.includes(sub) ? sub : (names[0] ?? ENV_KEY));
+    return;
+  }
   if (v === "settings") {
     await loadSettings();
     editProfile(sub && settingsData.profiles[sub] ? sub : (Object.keys(settingsData.profiles).sort()[0] ?? null));
@@ -543,6 +621,7 @@ setInterval(() => {
 const hashId = () => { const h = location.hash.slice(1); return /^[0-9a-f]{32}$/.test(h) ? h : null; };
 window.addEventListener("hashchange", () => {
   if (CONTROL && location.hash.startsWith("#settings")) { if (view !== "settings") showView("settings", location.hash.split("/")[1]); return; }
+  if (CONTROL && location.hash.startsWith("#health")) { if (view !== "health") showView("health", decodeURIComponent(location.hash.split("/")[1] || "")); return; }
   const h = hashId();
   if (h && (view !== "jobs" || h !== selected)) { if (view !== "jobs") showView("jobs", h); else select(h); }
 });
@@ -552,7 +631,8 @@ if (CONTROL) {
   $("#nav").hidden = false;
   for (const b of document.querySelectorAll(".navb")) b.addEventListener("click", () => showView(b.dataset.view));
   $("#folder").addEventListener("change", e => { jobsProfile = e.target.value; selected = null; thread = null; showView("jobs"); });
-  loadSettings().then(() => location.hash.startsWith("#settings") ? showView("settings", location.hash.split("/")[1]) : showView("jobs", hashId()));
+  const start = location.hash.match(/^#(settings|health)(?:\/(.*))?$/);
+  loadSettings().then(() => start ? showView(start[1], start[2] && decodeURIComponent(start[2])) : showView("jobs", hashId()));
 } else {
   loadList().then(() => { const h = hashId(); if (h) select(h); else if (listData.threads.length) select(listData.threads[0].thread_id); });
 }

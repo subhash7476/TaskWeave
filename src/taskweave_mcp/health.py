@@ -1,0 +1,295 @@
+"""Health checks for the control center: is a setup ready to run jobs?
+
+Each check looks at one part (settings, Claude CLI, workspace, jobs folder, jobs) and reports
+``ok``, ``warn`` or ``fail`` with a one-line summary, detail lines and, when something is wrong,
+a hint on what to do. Checks run against the settings a server would start with (a profile, or
+environment variables); nothing here starts a server, runs a job or changes a file, apart from
+a probe file created and removed again in the jobs folder.
+"""
+
+from __future__ import annotations
+
+import shutil
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+from . import config as cfg
+from . import runner, settings
+from .viewer import job_dirs, summarize, _meta
+
+OK, WARN, FAIL = "ok", "warn", "fail"
+_RANK = {OK: 0, WARN: 1, FAIL: 2}
+LOW_DISK_BYTES = 1_000_000_000
+RECENT = timedelta(hours=24)
+
+# Settings each check owns, so a configuration problem is reported once, on the right card.
+_AREAS = {
+    "cli": (cfg.ENV_CLAUDE_BIN, cfg.LEGACY_ENV_CLAUDE_BIN, "Claude Code CLI"),
+    "workspace": (cfg.ENV_WORKSPACE, *cfg.legacy_names(cfg.ENV_WORKSPACE)),
+    "jobs_dir": (cfg.ENV_JOBS_DIR, *cfg.legacy_names(cfg.ENV_JOBS_DIR)),
+}
+
+
+def _check(id: str, title: str, status: str, summary: str,
+           details: list[str] | None = None, hint: str | None = None) -> dict[str, Any]:
+    return {"id": id, "title": title, "status": status, "summary": summary,
+            "details": details or [], "hint": hint}
+
+
+def _raw(env: Mapping[str, str], canonical: str) -> str | None:
+    for name in (canonical, *cfg.legacy_names(canonical)):
+        value = env.get(name)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _area(problem: str) -> str:
+    hits = [(problem.find(n), area) for area, names in _AREAS.items() for n in names if n in problem]
+    return min(hits)[1] if hits else "settings"
+
+
+def _wording(problem: str, kind: str) -> str:
+    """Name profile settings by their Settings label instead of their environment variable."""
+    if kind != "profile":
+        return problem
+    for spec in settings.FIELDS:
+        if spec.env:
+            problem = problem.replace(spec.env, spec.label)
+    return problem
+
+
+def _find_cli(env: Mapping[str, str]) -> str | None:
+    raw = _raw(env, cfg.ENV_CLAUDE_BIN)
+    if raw is None:
+        return shutil.which("claude")
+    path = Path(raw).expanduser()
+    return str(path.resolve()) if path.is_file() else shutil.which(raw)
+
+
+def _writable(folder: Path) -> str | None:
+    """None when a file can be created in ``folder``, otherwise the reason it cannot."""
+    try:
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=".taskweave-health-"):
+            pass
+    except OSError as exc:
+        return exc.strerror or type(exc).__name__
+    return None
+
+
+def _policy_lines(config: cfg.Config) -> list[str]:
+    def listing(values: tuple[str, ...], empty: str) -> str:
+        return ", ".join(values) if values else empty
+
+    lines = [
+        f"Permission cap: {config.max_permission_mode}; web access: {'allowed' if config.allow_web else 'off'}.",
+        f"Jobs at a time: {config.max_concurrent}; timeout: {config.job_timeout_seconds} s; "
+        f"finished jobs kept {config.retention_days} days.",
+        f"Models: {listing(config.models, 'any')}; default: {config.default_model or 'the CLI default'}.",
+        f"Effort: {listing(config.efforts, 'any')}; default: {config.default_effort or 'the CLI default'}.",
+    ]
+    if config.max_cost_usd is not None:
+        lines.append(f"Cost cap per job: ${config.max_cost_usd:g}.")
+    return lines
+
+
+def _settings_check(kind: str, problems: list[str], warnings: list[str],
+                    config: cfg.Config | None) -> dict[str, Any]:
+    title = "Profile settings" if kind == "profile" else "Environment settings"
+    if problems:
+        return _check("settings", title, FAIL, "These settings would stop the server from starting.", problems,
+                      "Fix them in Settings." if kind == "profile"
+                      else "Fix the TASKWEAVE_* variables in the window that starts the server.")
+    if config is None:
+        return _check("settings", title, FAIL, "The server would not start; see the failed checks below.")
+    details = _policy_lines(config)
+    if warnings:
+        return _check("settings", title, WARN, "Usable, with warnings.", [*warnings, *details])
+    return _check("settings", title, OK, "The server would start with these settings.", details)
+
+
+def _cli_check(env: Mapping[str, str], problems: list[str]) -> dict[str, Any]:
+    title = "Claude Code CLI"
+    path = _find_cli(env)
+    if problems:
+        return _check("cli", title, FAIL, problems[0], problems[1:] + ([f"Found: {path}"] if path else []),
+                      "Install Claude Code and sign in, or set the Claude CLI path in Settings.")
+    if path is None:
+        return _check("cli", title, FAIL, "Claude Code CLI not found.", [],
+                      "Install Claude Code and sign in, or set the Claude CLI path in Settings.")
+    version = runner.get_cli_version(path, timeout=15.0)
+    if version is None:
+        return _check("cli", title, FAIL, "The CLI did not answer --version.", [f"Path: {path}"],
+                      "Run it once in a terminal to see what is wrong.")
+    version = version.split(" (")[0]  # "2.1.0 (Claude Code)" -> "2.1.0"
+    details = [f"Path: {path}"]
+    missing = runner.missing_cli_flags(path, timeout=20.0)
+    if missing:
+        return _check("cli", title, FAIL, f"Claude Code {version} is too old for TaskWeave.",
+                      [*details, "Missing flags: " + ", ".join(missing)],
+                      "Update Claude Code; TaskWeave needs these flags to enforce permission modes.")
+    auth = runner.get_auth_status(path, timeout=15.0)
+    if auth is None:
+        return _check("cli", title, WARN, f"Claude Code {version}; sign-in could not be checked.", details,
+                      "If jobs fail with an authentication error, run claude once and sign in.")
+    if not auth["logged_in"]:
+        return _check("cli", title, FAIL, f"Claude Code {version} is not signed in.", details,
+                      "Run claude in a terminal and sign in, then check again.")
+    method = f" ({auth['method']})" if auth["method"] else ""
+    return _check("cli", title, OK, f"Claude Code {version}, signed in{method}.", details)
+
+
+def _workspace_check(env: Mapping[str, str], problems: list[str], config: cfg.Config | None) -> dict[str, Any]:
+    title = "Workspace"
+    if problems:
+        return _check("workspace", title, FAIL, problems[0], problems[1:],
+                      "Create the folder or point the workspace setting at an existing one.")
+    path = config.workspace if config else Path(_raw(env, cfg.ENV_WORKSPACE) or ".")
+    try:
+        count = sum(1 for _ in path.iterdir())
+    except OSError as exc:
+        return _check("workspace", title, FAIL, f"Cannot list {path} ({exc.strerror or type(exc).__name__}).")
+    if count == 0:
+        return _check("workspace", title, WARN, "The workspace is empty.", [f"Path: {path}"],
+                      "Claude can only read files that are in the workspace. Copy the data it needs there.")
+    return _check("workspace", title, OK, f"{count} item{'s' if count != 1 else ''} at the top level.",
+                  [f"Path: {path}"])
+
+
+def _jobs_dir_check(problems: list[str], jobs_dir: Path | None) -> dict[str, Any]:
+    title = "Jobs folder"
+    if problems:
+        return _check("jobs_dir", title, FAIL, problems[0], problems[1:],
+                      "Choose a jobs folder outside the workspace that this user can write to.")
+    if jobs_dir is None:
+        return _check("jobs_dir", title, FAIL, "No jobs folder could be determined.")
+    details = [f"Path: {jobs_dir}"]
+    if jobs_dir.is_dir():
+        folder, status, summary = jobs_dir, OK, "Exists and is writable."
+    else:
+        folder = next((p for p in jobs_dir.parents if p.is_dir()), None)
+        status, summary = WARN, "Does not exist yet; the server creates it when it starts."
+    if folder is None:
+        return _check("jobs_dir", title, FAIL, "Neither the folder nor any parent of it exists.", details)
+    reason = _writable(folder)
+    if reason:
+        return _check("jobs_dir", title, FAIL, f"Cannot write to {folder} ({reason}).", details,
+                      "Choose a folder this user can write to.")
+    try:
+        free = shutil.disk_usage(folder).free
+    except OSError:
+        free = None
+    if free is not None:
+        details.append(f"Free space: {free / 1e9:.1f} GB.")
+        if free < LOW_DISK_BYTES:
+            return _check("jobs_dir", title, WARN, "Less than 1 GB of free space left.", details,
+                          "Free some space or lower how long finished jobs are kept.")
+    return _check("jobs_dir", title, status, summary, details)
+
+
+def _parse(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def _jobs_check(jobs_dir: Path | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    title = "Jobs"
+    dirs = job_dirs(jobs_dir) if jobs_dir is not None and jobs_dir.is_dir() else []
+    if not dirs:
+        return _check("jobs", title, OK, "No jobs yet."), []
+    now = datetime.now(timezone.utc)
+    active: list[dict[str, Any]] = []
+    recent_failures: dict[str, int] = {}
+    last_finished = None
+    for d in dirs:
+        row = summarize(d)
+        if row["status"] in ("running", "queued"):
+            meta, _ = _meta(d)
+            pid = meta.get("pid")
+            alive = None
+            if row["status"] == "running":
+                alive = bool(isinstance(pid, int) and pid > 0
+                             and runner.is_same_process(pid, meta.get("pid_create_time")))
+            active.append({
+                "job_id": row["job_id"], "thread_id": row["thread_id"], "status": row["status"],
+                "created_at": row["created_at"], "started_at": row["started_at"],
+                "preview": row["preview"], "process_alive": alive,
+            })
+            continue
+        finished = _parse(row["finished_at"])
+        if finished and (last_finished is None or finished > last_finished):
+            last_finished = finished
+        if row["status"] in ("failed", "timed_out", "failed_to_start") and finished and now - finished < RECENT:
+            reason = row["reason"] or row["status"]
+            recent_failures[reason] = recent_failures.get(reason, 0) + 1
+    active.sort(key=lambda r: r["created_at"] or "")
+    details = [f"{len(dirs)} job{'s' if len(dirs) != 1 else ''} in this folder."]
+    if last_finished:
+        details.append(f"Last job finished at {last_finished.astimezone():%Y-%m-%d %H:%M}.")
+    stale = [a for a in active if a["status"] == "running" and not a["process_alive"]]
+    running = sum(1 for a in active if a["status"] == "running") - len(stale)
+    queued = sum(1 for a in active if a["status"] == "queued")
+    if recent_failures:
+        details.append("Failed in the last 24 hours: "
+                       + ", ".join(f"{reason} ({n})" for reason, n in sorted(recent_failures.items())) + ".")
+    if stale:
+        return _check(
+            "jobs", title, WARN,
+            f"{len(stale)} job{'s are' if len(stale) != 1 else ' is'} marked running, but no process is running it.",
+            details,
+            "The server that ran it has stopped. It is marked failed (server_restarted) when the server starts again.",
+        ), active
+    parts = [f"{running} running" if running else "", f"{queued} queued" if queued else ""]
+    summary = ", ".join(p for p in parts if p) or "No jobs running."
+    if recent_failures:
+        return _check("jobs", title, WARN, summary, details,
+                      "Open a failed job in Jobs to see its error."), active
+    return _check("jobs", title, OK, summary, details), active
+
+
+def run_checks(env: Mapping[str, str], *, kind: str, jobs_dir: Path | None = None) -> dict[str, Any]:
+    """Check the setup a server would start with from ``env``.
+
+    ``kind`` is "profile" (env comes from a settings profile) or "environment".
+    ``jobs_dir`` overrides the folder the settings point at (used when they cannot be loaded).
+    """
+    try:
+        config = cfg.load_config(env)
+        problems, warnings = [], list(config.warnings)
+    except cfg.ConfigError as exc:
+        config, problems, warnings = None, list(exc.problems), list(exc.warnings)
+    by_area: dict[str, list[str]] = {}
+    for problem in problems:
+        by_area.setdefault(_area(problem), []).append(_wording(problem, kind))
+    warnings = [_wording(w, kind) for w in warnings]
+    if config is not None:
+        folder = config.jobs_dir
+    elif jobs_dir is not None:
+        folder = jobs_dir
+    else:
+        raw = _raw(env, cfg.ENV_JOBS_DIR)
+        folder = Path(raw).expanduser() if raw else None
+    checks = [
+        _settings_check(kind, by_area.get("settings", []), warnings, config),
+        _cli_check(env, by_area.get("cli", [])),
+        _workspace_check(env, by_area.get("workspace", []), config),
+        _jobs_dir_check(by_area.get("jobs_dir", []), folder),
+    ]
+    jobs, active = _jobs_check(folder)
+    checks.append(jobs)
+    overall = max((c["status"] for c in checks), key=_RANK.__getitem__)
+    return {
+        "overall": overall,
+        "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "jobs_dir": str(folder) if folder else None,
+        "checks": checks,
+        "active_jobs": active,
+    }
+

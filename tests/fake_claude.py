@@ -11,6 +11,7 @@ Behavior is selected with environment variables:
   FAKE_CLAUDE_HELP_OMIT   a flag name to leave out of --help (capability check tests)
   FAKE_CLAUDE_ARGS_FILE   if set, argv/cwd/env-leak info is written here as JSON
   FAKE_CLAUDE_RESULT      ok mode: the result text to return (default BRIDGE_JOB_OK)
+  FAKE_CLAUDE_AUTH        "auth status" output: in (default) | out | missing (no such command)
 """
 
 import json
@@ -30,6 +31,13 @@ def main() -> int:
         flags = ["--restricted", "--strict-mcp-config", "--permission-prompts", "--permission-mode",
                  "--tools", "--allowedTools", "--disallowedTools", "--output-format"]
         print("Usage: claude [options]\n" + "\n".join(f"  {x} <v>" for x in flags if x != omit))
+        return 0
+    if argv[:2] == ["auth", "status"]:
+        auth = os.environ.get("FAKE_CLAUDE_AUTH", "in")
+        if auth == "missing":
+            print("error: unknown command 'auth'", file=sys.stderr)
+            return 1
+        print(json.dumps({"loggedIn": auth == "in", "authMethod": "fake", "email": "someone@example.com"}))
         return 0
 
     args_file = os.environ.get("FAKE_CLAUDE_ARGS_FILE")
