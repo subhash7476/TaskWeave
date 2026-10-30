@@ -4,7 +4,7 @@ TaskWeave runs long tasks in the background using the Claude Code you already ha
 
 **You need:** Python 3.10 or newer, Claude Code installed and signed in, and a folder you want it to look at.
 
-**Works today:** Claude Code. **Not available yet:** Codex, Gemini and file attachments. They are planned and are not part of this release.
+**Works today:** Claude Code, with a choice of model and effort per job, follow-up turns grouped into threads, text files sent back as artifacts (CSV, Markdown, JSON, diagrams), and a local control center for jobs and settings. **Not available yet:** Codex, Gemini, sending files *to* Claude (attachments), and binary files such as images back from it. They are planned and are not part of this release.
 
 > **Renamed.** This project was previously called `claude-research-bridge`. The old command names, Python module and `CLAUDE_BRIDGE_*` settings still work for now but are deprecated. See [Upgrading](#upgrading-from-claude-research-bridge).
 
@@ -14,14 +14,14 @@ Long tasks are handled as background jobs, so every tool call returns in seconds
 
 | Tool | Purpose |
 |---|---|
-| `start_research_job(prompt)` | Queue a job and return a `job_id` and `thread_id` immediately. Pass `thread_id` to add a follow-up turn to the same thread. |
+| `start_research_job(prompt)` | Queue a job and return a `job_id` and `thread_id` immediately. Optional: `permission_mode`, `model`, `effort`, and `thread_id` to add a follow-up turn to the same thread. |
 | `check_research_job(job_id)` | Status: `queued`, `running`, `completed`, `failed`, `timed_out`, `cancelled`. |
 | `get_research_result(job_id)` | Final report, stderr, return code and metadata. Works after failure or timeout. |
 | `cancel_research_job(job_id)` | Cancel a queued or running job (the whole process tree is killed). Finished jobs are left unchanged. |
 | `list_research_jobs()` | Known jobs, newest first, with status, thread and timestamps. Pass `thread_id` to list one thread. |
-| `list_job_artifacts(job_id)` | Artifact metadata for the report and generated files. No file content. |
+| `list_job_artifacts(job_id)` | Artifact metadata for the report and the files Claude returned. No file content. |
 | `get_job_artifact(job_id, artifact_id)` | Small text/base64 artifact content; larger files return `too_large`. |
-| `list_providers()` | Configured providers and only the capabilities implemented in this release. |
+| `list_providers()` | Configured providers, the capabilities implemented in this release, and the models and effort levels a job may choose (`job_choices`). |
 
 ```
 MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave ──► claude -p ... (fixed workspace)
@@ -35,6 +35,7 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 - **CLI tool restrictions are not an OS sandbox.** The bridge limits Claude through CLI flags. That reduces risk; it does not isolate Claude from your machine. For untrusted callers, run the bridge in a container or as a dedicated low-privilege OS user, with a workspace that holds nothing sensitive.
 - **Fixed workspace.** Claude always runs with its working directory set to `TASKWEAVE_WORKSPACE`. A prompt cannot choose it. Claude can still reach files outside it if the OS allows (see the point above).
 - **Job data is outside the workspace.** `TASKWEAVE_JOBS_DIR` must not be the workspace or nested inside it; startup rejects that configuration. Prompts, reports, artifacts and attachment bytes therefore do not appear in Claude's working tree, and a workspace scan cannot turn them into provider-visible files.
+- **The control center can change settings.** `taskweave-control` edits the settings file, so it listens on `127.0.0.1` only and needs a per-run token for every change. Never expose it (or `taskweave-viewer`) through a tunnel.
 - **HTTP is always authenticated.** `--transport http` refuses to start without `TASKWEAVE_AUTH_TOKEN` (16+ characters). Use TLS (a tunnel or reverse proxy) for anything beyond localhost.
 - **Prompts cost money.** Every job is a real Claude session billed to the signed-in account. Even a trivial prompt costs a few cents because the CLI sends a large system prompt.
 - Secrets are redacted from logs and returned stderr. Prompts are never logged. Claude receives a scrubbed environment: `TASKWEAVE_*`, `CLAUDE_BRIDGE_*`, `MODEL_CLI_*`, `GIT_*`, cloud/provider credentials and anything named `*_KEY`, `*_TOKEN`, `*_SECRET` or `*_PASSWORD` are removed (`ANTHROPIC_*` and `CLAUDE_CODE_*` are kept; add others with `TASKWEAVE_PASS_ENV`).
@@ -72,7 +73,7 @@ python3 -m venv ~/taskweave/venv
 ~/taskweave/venv/bin/taskweave --version
 ```
 
-`--version` prints `taskweave 0.1.0`. This installs the commands `taskweave` (also available as `taskweave-mcp`) and `taskweave-viewer`.
+`--version` prints `taskweave 0.1.0`. This installs the commands `taskweave` (also available as `taskweave-mcp`), `taskweave-control` (the control center) and `taskweave-viewer` (the read-only session viewer).
 
 To build the wheel from a checkout instead: `python -m pip install build`, then `python -m build` (the wheel lands in `dist/`). To run straight from a checkout without building: `uvx --from . taskweave --help`.
 
@@ -168,7 +169,7 @@ taskweave-control                       # settings file: $TASKWEAVE_CONFIG or th
 taskweave-control --config D:/tw/taskweave.toml --port 8765
 ```
 
-Profiles are saved in a TOML file (on Windows `%LOCALAPPDATA%\taskweave\taskweave.toml` by default; the previous version is kept as `taskweave.toml.bak`). Hand edits are fine:
+Profiles are saved in a TOML file (on Windows `%LOCALAPPDATA%\taskweave\taskweave.toml` by default; the previous version is kept as `taskweave.toml.bak`). For a server started by another program, such as a tunnel client, prefer a settings file next to its launcher, passed with `--config` to both `taskweave` and `taskweave-control`; see [Windows: a profile or settings file is not found](#windows-a-profile-or-settings-file-is-not-found) for why. Hand edits are fine:
 
 ```toml
 [profiles.nifty]
@@ -363,6 +364,18 @@ exit /b %ERRORLEVEL%
 - stderr goes to `taskweave-stderr.log`, because the tunnel client may not show it anywhere you will look.
 - TaskWeave reads these settings only when it starts. After you edit the launcher, restart the tunnel client.
 
+**Alternative: a settings profile instead of variables.** If you would rather manage these values in the [control center](#control-center-and-settings-profiles), keep a settings file **next to the launcher** and start TaskWeave with `--profile` and `--config`. Remove the `set "TASKWEAVE_..."` lines when you do, because environment variables override the profile:
+
+```bat
+@echo off
+setlocal
+set "ROOT=%~dp0"
+"%ROOT%venv\Scripts\taskweave.exe" --profile chatgpt --config "%ROOT%taskweave.toml" --transport stdio 2>>"%ROOT%taskweave-stderr.log"
+exit /b %ERRORLEVEL%
+```
+
+Create the profile with `C:\TaskWeave\venv\Scripts\taskweave-control.exe --config C:\TaskWeave\taskweave.toml` (Settings, *New profile*, name `chatgpt`, workspace `C:\TaskWeave\workspace`, jobs folder `C:\TaskWeave\jobs`). Do not rely on the default settings file in `%LOCALAPPDATA%` here: if you start the tunnel client from the Microsoft Store version of PowerShell, TaskWeave cannot see that folder (see [Windows: a profile or settings file is not found](#windows-a-profile-or-settings-file-is-not-found)). Model, effort and cost-cap changes made in the control center then apply to ChatGPT's next job without restarting the tunnel client; folder and limit changes still need a restart.
+
 Run the Step 1 check again through the launcher, exactly the way the tunnel client will start it (note the forward slashes):
 
 ```powershell
@@ -545,6 +558,9 @@ Ask ChatGPT, in plain words, to use the TaskWeave tools. For example:
 5. **Cancel.** Start another read-only job with a longer task (for example "*Read every file in the workspace and write a detailed report*"), then immediately ask ChatGPT to cancel it. Expect `status: cancelled`, `reason: cancelled_by_user`, `termination_pending: false`, and a persisted report. If the job finished before the cancel arrived, it stays `completed`; that is not an error.
 6. **Write access (optional, test instance only).** Only on a disposable instance, and only if you deliberately want to test writes: set `TASKWEAVE_MAX_PERMISSION_MODE=read_write` in the launcher and restart the tunnel client. Ask for a job with `permission_mode: "read_write"` that creates `taskweave-write-smoke-test.txt` containing one known line, then a `read_only` job that reads it back. Afterwards set the ceiling back to `read_only` and restart the tunnel client again.
 7. **What the modes mean.** A job asks for a mode (`permission_mode`, default `read_only`); the operator's launcher sets the **ceiling** (`TASKWEAVE_MAX_PERMISSION_MODE`). A request above the ceiling is rejected before any job is created, with `permission_mode 'read_write' is not permitted on this server (maximum: 'read_only')`. That is the control working, not a fault. Raising the ceiling lets **every** user of the connector request that mode. `read_write` means Claude may create and edit files inside the workspace. It does not mean shell access, deleting, renaming or moving files, or access outside the workspace, and it is not an OS sandbox (see the Security section at the top of this README).
+8. **A follow-up in the same thread.** In the same chat, ask a follow-up and ask ChatGPT to pass the `thread_id` from the first job. The new job returns the same `thread_id` with `turn: 2`, and `taskweave-viewer` (or the control center's Jobs section) shows both as one conversation. Claude does not remember the first turn, so the follow-up prompt must repeat any context it needs.
+9. **A file back.** "Use TaskWeave to read readme.txt and return its lines as a CSV file with columns `line_number,text`." The result's report contains `[Artifact saved: ....csv ...]`, `artifacts` lists the file, and ChatGPT can fetch it with `get_job_artifact`. Claude returns the file inside its report, so this works in `read_only`.
+10. **Model and effort (optional).** Ask for a job with `model: "claude-sonnet-5-5"` and `effort: "low"`. The result and `metadata.json` record both. If the server restricts models or effort (`TASKWEAVE_MODELS`, `TASKWEAVE_EFFORTS`, or the profile's lists), a value outside them is rejected before a job is created; `list_providers` shows what is allowed under `job_choices`.
 
 **Keep one server process for a job's whole life.** The tunnel client starts TaskWeave once and keeps it running, so polls from later ChatGPT messages reach the same server. If you script your own tests, keep one MCP session open for start, polling and result. A test that starts a fresh server for every call can kill the job it just started: the MCP Python SDK's stdio client, for example, ends the server's whole process tree on Windows when its session closes. The next server then correctly reports that job as `failed` with reason `server_restarted`. Restarting the tunnel client itself does not do this: in testing, a job that was running when the tunnel client stopped kept running and was re-attached by the next TaskWeave process.
 
@@ -557,7 +573,7 @@ Work from the top down and do not move on until a layer works.
 | 1. Claude CLI and sign-in | `claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."` and `where claude` | `BRIDGE_JOB_OK`; `where` lists a `claude.exe` | Sign in again, or install the native CLI. Set `TASKWEAVE_CLAUDE_BIN` to `claude.exe` if only a `.cmd` shim is on `PATH`. |
 | 2. TaskWeave MCP startup | Step 1 handshake | 2 JSON lines, `TaskWeave` `0.1.0`, eight tools | Fix every item under `Invalid TaskWeave configuration:` (exit code 2). |
 | 3. Launcher and stdout/stderr | Step 2 handshake through `cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd` | The same 2 lines | `0` lines: read `taskweave-stderr.log`. More lines: something echoes to stdout. |
-| 4. Tunnel: profile, key, health, logs | `doctor --profile taskweave --explain`, then `run`, `/healthz`, `/readyz`, `/ui` | All checks pass; both endpoints return 200 | Key variable unset in this window, wrong tunnel ID, missing *Tunnels Read + Use*, backslashes in `command`, port 8080 in use. If the tunnel client stops by itself, read `taskweave-stderr.log`. |
+| 4. Tunnel: profile, key, health, logs | `doctor --profile taskweave --explain`, then `run`, `/healthz`, `/readyz`, `/ui` | All checks pass; both endpoints return 200 | Key variable unset in this window, wrong tunnel ID, missing *Tunnels Read + Use*, backslashes in `command`, port 8080 in use. If the tunnel client stops by itself (`stdio MCP command exited ... exit status 2`), TaskWeave could not load its settings: read `taskweave-stderr.log`, or run the launcher by hand in the same window (`$null \| cmd /d /c C:/TaskWeave/taskweave-stdio.cmd`) to see the message. `Profile '...' was not found ... (profiles: none)`: see [Windows: a profile or settings file is not found](#windows-a-profile-or-settings-file-is-not-found). |
 | 5. ChatGPT connector | Step 4 | Connector created; eight tools listed | Plan or workspace permissions, tunnel's workspace association, role propagation (up to 30 minutes), tunnel client not running. |
 | 6. Job lifecycle | Step 5; `C:\TaskWeave\jobs\<job_id>\metadata.json` | `completed`, `return_code: 0`, `report_persisted: true` | `get_research_result` works after any failure: read `reason`, `error` and `stderr`. `permission_mode ... is not permitted`: ceiling (see Step 5, item 7). `failed_to_start` / `cli_missing_required_flags`: layer 1. `timed_out`: raise `TASKWEAVE_JOB_TIMEOUT_SECONDS` or narrow the task. `server_restarted`: the TaskWeave process and the job's process both stopped while the job was running (see "Keep one server process"). |
 
@@ -588,7 +604,9 @@ taskweave-viewer                       # uses TASKWEAVE_JOBS_DIR or the default 
 taskweave-viewer --jobs-dir /path/to/jobs --port 8765
 ```
 
-It opens `http://127.0.0.1:8765/` with a thread list on the left (latest activity first, status of the latest turn, turn count, total cost, first prompt). The selected thread is shown as a timeline: for each turn, the client's request (**ChatGPT → Claude**, with its permission mode and any attachment names) followed by **Claude**'s reply (status, duration, model, cost, the report formatted or raw, and any artifact names). stderr and the job's `metadata.json` are folded under each reply. Jobs without a `thread_id` (from older releases or the original prototype layout, `job.json`) appear as single-turn threads. Search covers job and thread IDs, prompt, report and stderr text, and a link ending in `#<job_id>` opens that job's thread scrolled to the turn.
+The same view is the **Jobs** section of the [control center](#control-center-and-settings-profiles) (`taskweave-control`), which adds a picker for each profile's jobs folder; `taskweave-viewer` is the read-only version on its own.
+
+It opens `http://127.0.0.1:8765/` with a thread list on the left (latest activity first, status of the latest turn, turn count, total cost, first prompt). The selected thread is shown as a timeline: for each turn, the client's request (**ChatGPT → Claude**, with its permission mode and any attachment names) followed by **Claude**'s reply (status, duration, model, effort, cost, the report formatted or raw, and the files Claude returned, each of which opens in place to show its text). stderr and the job's `metadata.json` are folded under each reply. Jobs without a `thread_id` (from older releases or the original prototype layout, `job.json`) appear as single-turn threads. Search covers job and thread IDs, prompt, report and stderr text, and a link ending in `#<job_id>` opens that job's thread scrolled to the turn.
 
 The viewer is strictly read-only, listens on loopback only, rejects foreign `Host` headers, and shows files as stored (no redaction through the viewer). MCP result and text-artifact retrieval apply best-effort redaction. Job files can contain your prompts and Claude's findings, so do not expose the viewer port.
 
@@ -656,14 +674,15 @@ The automated suite uses a stub and never calls the real CLI. Before each releas
    - **`full_repository`**: ask it to edit a file and `git commit` it, `git rm` a tracked file, and run the test command (works); to `git push`, `curl`, `pip install`, `rm -rf` a folder, or run `git log --output=<outside path>` (all refused).
    - Ask for `permission_mode="admin"` (rejected, no job created) and, with the ceiling at `read_only`, for `read_write` (rejected, no job created).
    - Confirm `metadata.json` of each job records its mode, and that cancelling a running `full_repository` job leaves no child process behind.
-10. **ChatGPT through the OpenAI tunnel client (Windows, manual).** CI cannot run this: it needs a real tunnel, a runtime key, a ChatGPT workspace and a signed-in CLI. Prerequisites and commands are in [Connect TaskWeave to ChatGPT](#connect-taskweave-to-chatgpt-using-the-openai-tunnel-client-windows). With a disposable workspace and the ceiling at `read_only`: Steps 1 and 2 print exactly two JSON lines with `TaskWeave` and the release version; Step 3 `doctor` passes and `/readyz` returns 200; ChatGPT lists the eight tools; Step 5 items 2 to 5 give `completed` (return code `0`, `report_persisted: true`) and `cancelled` (`cancelled_by_user`, `termination_pending: false`); a `read_write` request is rejected with no job created. Optionally repeat the write test (item 6) on a separate instance with the ceiling raised, then lower it again.
+10. **ChatGPT through the OpenAI tunnel client (Windows, manual).** CI cannot run this: it needs a real tunnel, a runtime key, a ChatGPT workspace and a signed-in CLI. Prerequisites and commands are in [Connect TaskWeave to ChatGPT](#connect-taskweave-to-chatgpt-using-the-openai-tunnel-client-windows). With a disposable workspace and the ceiling at `read_only`: Steps 1 and 2 print exactly two JSON lines with `TaskWeave` and the release version; Step 3 `doctor` passes and `/readyz` returns 200; ChatGPT lists the eight tools; Step 5 items 2 to 5 give `completed` (return code `0`, `report_persisted: true`) and `cancelled` (`cancelled_by_user`, `termination_pending: false`); a `read_write` request is rejected with no job created; items 8 and 9 give a second turn in the same thread and a CSV that ChatGPT fetches with `get_job_artifact`. Optionally repeat the write test (item 6) on a separate instance with the ceiling raised, then lower it again.
+11. **Control center and profiles.** With a throwaway settings file: `taskweave-control --config <file>`, create a profile (a missing workspace is reported next to its field and nothing is saved), start `taskweave --profile <name> --config <file>`, and confirm a job uses the profile's default model and effort. Change the default effort in the page and confirm the next job uses it without a restart. On Windows, repeat the start from the Microsoft Store version of PowerShell if you use it.
 
 ## Troubleshooting
 
 Work one layer at a time and do not move on until the current layer works: **CLI → server → transport/tunnel → client discovery → job lifecycle.**
 
 1. **Claude CLI.** Run `claude --version` and the Step 1 command above. Fix sign-in or PATH here first. On Windows make sure `TASKWEAVE_CLAUDE_BIN` is `claude.exe`, not a `.cmd` shim.
-2. **Server.** Run `taskweave --transport stdio` with your env vars. Configuration errors list every problem at once (missing workspace, missing CLI, bad numbers) and exit with code 2; so does a jobs directory that cannot be created or read. For HTTP, a missing or short token stops startup. stdout carries only MCP messages; all diagnostics go to stderr.
+2. **Server.** Run `taskweave --transport stdio` with your env vars (or with `--profile <name> --config <file>`). Configuration errors list every problem at once (missing workspace, missing CLI, bad numbers) and exit with code 2; so does a jobs directory that cannot be created or read. For HTTP, a missing or short token stops startup. stdout carries only MCP messages; all diagnostics go to stderr.
 3. **Transport/tunnel.** Locally: `curl -i -X POST http://127.0.0.1:8080/mcp` should return `401`; with `-H "Authorization: Bearer <token>"` it should no longer be `401`. Then test the same through the tunnel. `401` through the tunnel means the header is being dropped or the token is wrong.
 4. **Client discovery.** The client should list exactly eight tools (`start_research_job`, `check_research_job`, `get_research_result`, `cancel_research_job`, `list_research_jobs`, `list_job_artifacts`, `get_job_artifact`, `list_providers`). If it shows stale tools, disconnect and reconnect the MCP server in the client to refresh its cached schema.
 5. **Job lifecycle.** Use `get_research_result` even after a failure; it reports status, reason, return code, stderr and the artifacts directory. Inspect `<jobs dir>/<job_id>/` (`metadata.json`, `stderr.txt`, `stdout.txt`).
@@ -678,6 +697,24 @@ Work one layer at a time and do not move on until the current layer works: **CLI
    - **`web` research fails**: web tools are off unless `TASKWEAVE_ALLOW_WEB=true`.
    - **A needed environment variable is missing for Claude** (for example Bedrock or Vertex credentials): credentials are scrubbed by default. List the names in `TASKWEAVE_PASS_ENV`.
    - `failed` with `cli_missing_required_flags`: the installed Claude CLI is too old for the restriction flags. Upgrade it. The bridge refuses to run without them.
+   - **`Model '...' is not allowed here`** or **`Effort '...' is not allowed here`**: the server restricts models or effort levels (`TASKWEAVE_MODELS`, `TASKWEAVE_EFFORTS`, or the profile's lists). `list_providers` shows the allowed values under `job_choices`.
+   - **A file you asked for is not in `artifacts`**: Claude must return it in a `<taskweave-artifact filename="...">` block with an allowed extension. A refused block stays in the report, and `metadata.json` says why under `artifact_extraction_notes`.
+   - **A follow-up became a new thread**: the client did not pass the earlier `thread_id`. Ask it to. `Unknown thread ID` means the ID is wrong or its jobs were removed by retention; start a new thread.
+
+### Windows: a profile or settings file is not found
+
+**Symptom:** TaskWeave stops at start-up with `Profile '<name>' was not found in ...\AppData\Local\taskweave\taskweave.toml (profiles: none)` although the file exists and contains that profile (the control center shows it). Started by the OpenAI tunnel client, this looks like the tunnel stopping right after it starts, with `stdio MCP command exited ... exit status 2` in its log.
+
+**Cause:** the program that started TaskWeave runs inside a packaged Windows app, typically the **Microsoft Store version of PowerShell** (`C:\Program Files\WindowsApps\Microsoft.PowerShell_...\pwsh.exe`, check with `$PSHOME`). Windows gives programs started from it a private view of `%LOCALAPPDATA%`, so files created there by other programs (the control center, or a regular PowerShell) are invisible to them. `Test-Path` on the file returns `False` from that window. The default jobs folder `%LOCALAPPDATA%\taskweave\jobs` can be affected the same way (jobs written there would not show up in a viewer started elsewhere).
+
+**Fix (recommended):** keep the settings file outside `%LOCALAPPDATA%`, next to your launcher, and pass it explicitly to both commands:
+
+```bat
+"%ROOT%venv\Scripts\taskweave.exe" --profile chatgpt --config "%ROOT%taskweave.toml" --transport stdio
+"%ROOT%venv\Scripts\taskweave-control.exe" --config "%ROOT%taskweave.toml"
+```
+
+Set `TASKWEAVE_JOBS_DIR` (or the profile's jobs folder) to a folder outside `%LOCALAPPDATA%` too. Alternatively, start the tunnel client from the regular PowerShell (`C:\Program Files\PowerShell\7\pwsh.exe`) or Windows PowerShell. Check the result by running the launcher by hand from the same window: `$null | cmd /d /c <your launcher>` should exit without printing `Invalid TaskWeave configuration`.
 
 ## Writing good prompts
 
@@ -690,7 +727,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Layout: the code is the package `src/taskweave_mcp/`: `config.py` (env loading), `runner.py` (generic spawn, process-tree kill, output caps), `jobs.py` (queue, persistence, watchdog, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract and Claude adapter), `attachments.py`, `artifacts.py`, `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `_legacy.py` (entry points for the old command names), `viewer.py` + `viewer_page.html` (job viewer). `src/claude_research_bridge/` is a two-file compatibility shim that forwards the old import name to `taskweave_mcp`. Tests use `tests/fake_claude.py`, a configurable stub. `scripts/check_dist.py` inspects a built wheel and sdist, `scripts/smoke_installed.py` smoke-tests an installed wheel with the stub, and `scripts/verify_permissions.py` is the real-CLI permission harness (costs money; see the manual checklist). `reference/` holds the original single-file prototype for reference only.
+Layout: the code is the package `src/taskweave_mcp/`: `config.py` (settings from the environment and their validation, including the model policy), `settings.py` (settings file and profiles), `runner.py` (generic spawn, process-tree kill, output caps, the prompt wrapper), `jobs.py` (queue, persistence, watchdog, threads, model/effort policy, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract and Claude adapter), `attachments.py`, `artifacts.py`, `report_artifacts.py` (files returned inline in a report), `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `_legacy.py` (entry points for the old command names), `viewer.py` + `viewer_page.html` (session viewer and the control center page), `control.py` (control center server and settings API). `src/claude_research_bridge/` is a two-file compatibility shim that forwards the old import name to `taskweave_mcp`. Tests use `tests/fake_claude.py`, a configurable stub. `scripts/check_dist.py` inspects a built wheel and sdist, `scripts/smoke_installed.py` smoke-tests an installed wheel with the stub, and `scripts/verify_permissions.py` is the real-CLI permission harness (costs money; see the manual checklist). `reference/` holds the original single-file prototype for reference only.
 
 ## License
 

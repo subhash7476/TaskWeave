@@ -60,6 +60,15 @@ Model values are validated before job creation (non-empty, at most 200
 characters, no leading/trailing whitespace, no control characters). Claude
 rejects any non-empty `provider_options`; an empty object is accepted.
 
+The operator's model policy (`TASKWEAVE_MODELS`, `TASKWEAVE_DEFAULT_MODEL`,
+`TASKWEAVE_EFFORTS`, `TASKWEAVE_DEFAULT_EFFORT`, `TASKWEAVE_MAX_COST_USD`,
+`TASKWEAVE_FALLBACK_MODEL`, or the same fields in a settings profile) is applied
+by the job manager before the provider sees the request: a `model` or `effort`
+outside the allowed lists is rejected, and defaults fill in what the client did
+not choose. `list_providers` reports the result under `job_choices`. The Claude
+adapter passes the values as `--model`, `--effort`, `--max-budget-usd` and
+`--fallback-model`.
+
 ## Planned sequence
 
 1. Artifact retrieval (this batch).
