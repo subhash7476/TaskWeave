@@ -203,8 +203,29 @@ def test_readme_tunnel_profile_uses_forward_slashes_and_no_literal_secrets():
     assert 'command: "cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd"' in profile
     assert 'listen_addr: "127.0.0.1:' in profile
     assert "\\" not in profile
-    assert not re.search(r"tunnel_[0-9a-f]{32}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}", README)
+    assert not re.search(
+        r"tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}", README
+    )
     assert "does **not** create anything in ChatGPT" in section
+
+
+def test_readme_tunnel_guide_covers_a_new_machine_start_to_finish():
+    # A new machine needs: which download, where profiles live, how to run, and how to see it is ready.
+    section = README.split("## Connect TaskWeave to ChatGPT", 1)[1].split("\n## ", 1)[0]
+    for needed in (
+        "tunnel-client-v<version>-windows-amd64.zip",
+        r"%APPDATA%\tunnel-client\<name>.yaml",
+        "& $tc profiles list",
+        "& $tc doctor --profile taskweave --explain",
+        "RESULT ok",
+        "& $tc run --profile taskweave",
+        "curl.exe -i http://127.0.0.1:8080/readyz",
+        "HTTP/1.1 200 OK",
+        "curl: (7) Failed to connect",
+        "Every time you start the tunnel",
+    ):
+        assert needed in section, needed
+    assert r".\tunnel-client.exe" not in section  # one consistent way to run it: & $tc ...
 
 
 def test_readme_has_an_upgrading_section_covering_every_old_name():

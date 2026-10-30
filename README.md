@@ -232,13 +232,13 @@ The OpenAI tunnel client starts TaskWeave itself and talks to it over **stdio**,
 1. **The tunnel runtime on your PC** (`tunnel-client run`). A healthy tunnel does **not** create anything in ChatGPT by itself.
 2. **A custom MCP connector in ChatGPT** that uses that tunnel. You create it once, by hand, while the tunnel is running.
 
-These steps were tested on Windows 11 with tunnel-client 0.0.17. OpenAI's pages and ChatGPT's menu labels change over time, so when they differ from this guide, follow the official documentation: [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) and the [openai/tunnel-client](https://github.com/openai/tunnel-client) repository. `tunnel-client.exe help quickstart` and `tunnel-client.exe help troubleshooting` print the current links and commands for the version you have.
+These steps were tested on Windows 11 with tunnel-client 0.0.17 and 0.0.18. OpenAI's pages and ChatGPT's menu labels change over time, so when they differ from this guide, follow the official documentation: [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) and the [openai/tunnel-client](https://github.com/openai/tunnel-client) repository. `tunnel-client.exe help quickstart` and `tunnel-client.exe help troubleshooting` print the current links and commands for the version you have.
 
 ### Prerequisites
 
 - **TaskWeave** installed in its own virtual environment (see [Install](#install)). This guide uses `C:\TaskWeave\venv`.
 - **Claude Code** installed and signed in, as the native `claude.exe` (not a `.cmd` shim). `claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."` prints `BRIDGE_JOB_OK`.
-- **The OpenAI tunnel client**: `tunnel-client.exe` from the [openai/tunnel-client releases](https://github.com/openai/tunnel-client), kept in the same folder as the `cloudflared.exe` that ships with it.
+- **The OpenAI tunnel client** (`tunnel-client.exe`). Step 3a shows which file to download and where to put it.
 - **On the OpenAI Platform (organization settings):** a tunnel, whose **tunnel ID** you can see in Tunnels management, and a **runtime API key** for the tunnel client. Running the tunnel client and selecting the tunnel in ChatGPT need the *Tunnels Read + Use* permissions; creating or editing a tunnel needs *Tunnels Read + Manage*. An organization owner or RBAC administrator grants these. A new role can take up to 30 minutes to take effect.
 - **In ChatGPT:** a plan and workspace in which you are allowed to add custom MCP servers. Which plans offer this, and whether a workspace admin has to allow it, is decided by OpenAI and your admin; check the official guide. The tunnel must be associated with that ChatGPT workspace, not only with a Platform organization.
 - **A dedicated folder for the first test.** This guide uses:
@@ -250,7 +250,10 @@ These steps were tested on Windows 11 with tunnel-client 0.0.17. OpenAI's pages 
     workspace\               a DISPOSABLE folder Claude may read; create it now
     jobs\                    job folders; created on first start
     taskweave-stderr.log     TaskWeave's warnings and errors; created on first start
+    tunnel-client\           tunnel-client.exe, cloudflared.exe and their files (Step 3a)
   ```
+
+  The tunnel client keeps its profile (configuration) file in `%APPDATA%\tunnel-client\`, not in this folder (Step 3c).
 
   Put one harmless file in it, for example `C:\TaskWeave\workspace\readme.txt` containing `hello from the disposable workspace`. Do not point the first test at a real project.
 
@@ -327,24 +330,41 @@ $out.Count
 
 **Success:** `2`, as in Step 1. **If it prints `0`:** read `C:\TaskWeave\taskweave-stderr.log`. **If it prints more than `2`:** something in the launcher is echoing to stdout.
 
-### Step 3: Configure and validate the tunnel
+### Step 3: Install, configure and start the tunnel client
 
-**3a. Provide the runtime API key without writing it into a file.** The profile refers to the key by environment variable name only. In the PowerShell window you will run the tunnel client from:
+This step has seven parts. 3a to 3e are done once per machine; 3f and 3g are how you start and check the tunnel every time (see "Every time you start the tunnel" at the end of this step).
+
+**3a. Get the tunnel client.** On the [openai/tunnel-client releases page](https://github.com/openai/tunnel-client/releases), open the latest release and download **`tunnel-client-v<version>-windows-amd64.zip`** (`-windows-arm64.zip` on an ARM PC). Take this full download, not the smaller `tunnel-client-runtime-...` files: it contains `tunnel-client.exe`, the `cloudflared.exe` it runs beside it, and the local admin page this guide uses. Extract the whole zip into `C:\TaskWeave\tunnel-client\` and keep the files together.
+
+In PowerShell, store the path once per window (a quoted path must be run with the call operator `&`) and check the program starts:
+
+```powershell
+$tc = "C:\TaskWeave\tunnel-client\tunnel-client.exe"
+& $tc --version
+```
+
+**Success:** a version line such as `0.0.18+...`. These executables are not code-signed, so Windows SmartScreen may warn the first time; only continue if you downloaded the zip from the official `openai/tunnel-client` releases page. To check the download, compare `(Get-FileHash <zip>).Hash` with the SHA-256 GitHub shows next to the file on the release page.
+
+**3b. Provide the runtime API key without writing it into a file.** The profile refers to the key by environment variable name only. Set it in the **same PowerShell window** you will run the tunnel client from:
 
 ```powershell
 $env:CONTROL_PLANE_API_KEY = Read-Host -MaskInput "Runtime API key"   # PowerShell 7; in Windows PowerShell 5.1 drop -MaskInput
 ```
 
-This lasts only for that window. Use the runtime key, never an admin key. The tunnel client also accepts `file:C:/path/to/key.txt` instead of `env:...` if you prefer a file that only your account can read. Never put a literal key in a profile, a launcher, a script you share or a repository.
+This lasts only for that window: a new window needs it again. Use the runtime key, never an admin key. The tunnel client also accepts `file:C:/path/to/key.txt` instead of `env:...` if you prefer a file that only your account can read. Never put a literal key in a profile, a launcher, a script you share or a repository.
 
-**3b. Create the profile.** Use the stdio sample and your tunnel ID:
+**3c. Create the profile.** A profile is a YAML file that tells the tunnel client which tunnel to serve and which command starts TaskWeave. Create one from the stdio sample with your tunnel ID:
 
 ```powershell
-cd C:\path\to\tunnel-client
-.\tunnel-client.exe init --sample sample_mcp_stdio_local --profile taskweave --tunnel-id <your-tunnel-id> --mcp-command "cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd"
+& $tc init --sample sample_mcp_stdio_local --profile taskweave --tunnel-id <your-tunnel-id> --mcp-command "cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd"
 ```
 
-`init` prints where it saved the profile (on Windows, under `%APPDATA%\tunnel-client\`). The relevant parts look like this, with your own tunnel ID:
+- The name after `--profile` is yours to choose (this guide uses `taskweave`; any name works, for example `claude-bridge`). It becomes the file `%APPDATA%\tunnel-client\<name>.yaml`, and every later command refers to the profile by the same name: `--profile taskweave` reads `%APPDATA%\tunnel-client\taskweave.yaml`.
+- `& $tc profiles list` shows every profile and its file path.
+- `init` will not overwrite an existing profile (`profile "taskweave" already exists; pass --force to replace it`). To change a profile, edit its file, for example `notepad "$env:APPDATA\tunnel-client\taskweave.yaml"`, then rerun 3e.
+- You can also write the file by hand: save the YAML below as `%APPDATA%\tunnel-client\<name>.yaml` with your own values.
+
+The profile looks like this, with your own tunnel ID:
 
 ```yaml
 config_version: 1
@@ -369,10 +389,10 @@ mcp:
 
 The health listener `127.0.0.1:8080` belongs to the tunnel client (it has nothing to do with TaskWeave's own HTTP port, which this setup does not use). Keep it on `127.0.0.1`: do not change it to `:8080` or `0.0.0.0`, and do not enable remote UI access. If port 8080 is already in use, pick another loopback port.
 
-**3c. Optional: dry-run the command through the tunnel client, offline.** `tunnel-client dev proxy` runs an in-memory control plane on your PC, so it needs no key, no tunnel ID and no network. It starts TaskWeave with the same command-splitting rules as the real tunnel:
+**3d. Recommended: dry-run the command through the tunnel client, offline.** `tunnel-client dev proxy` runs an in-memory control plane on your PC, so it needs no key, no tunnel ID and no network. It starts TaskWeave with the same command-splitting rules as the real tunnel, and it is the only check here that proves the launcher path in your profile works:
 
 ```powershell
-.\tunnel-client.exe dev proxy --mcp-command "cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd" --print-json --duration 60s
+& $tc dev proxy --mcp-command "cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd" --print-json --duration 60s
 ```
 
 It prints JSON with an `mcp_url`. In a second PowerShell window:
@@ -384,32 +404,71 @@ curl.exe -s -X POST "<mcp_url from the JSON>" -H "Content-Type: application/json
 
 **Success:** a JSON reply containing `"serverInfo":{"name":"TaskWeave","version":"0.1.0"}`. A `502 Bad Gateway`, or a log line saying `stdio MCP command failed`, means the command could not start: check the slashes, the launcher path and `taskweave-stderr.log`.
 
-**3d. Validate the profile:**
+**3e. Validate the profile** (before starting the tunnel, in the window where you set the key):
 
 ```powershell
-.\tunnel-client.exe doctor --profile taskweave --explain
+& $tc doctor --profile taskweave --explain
 ```
 
-**Success:** every check passes. `--explain` says why a failed check matters and what to change. Typical failures: the key variable is not set in this window, the tunnel ID is wrong, or the key's owner lacks *Tunnels Read + Use*.
+**Success:** a list of `CHECK ... PASS` lines (some `SKIP` lines are normal for a stdio command), then `RESULT ok` and `NEXT   tunnel-client run --profile taskweave`. A failure ends in `RESULT fail` and a `FAILED_CHECKS` line naming the checks to fix. `--explain` says why a failed check matters and what to change. What `doctor` does **not** prove: it checks that the key variable is set, not that the key is valid (a wrong key fails only when `run` connects), and it checks that `cmd.exe` exists, not that your launcher file exists (3d checks that).
 
-**3e. Start the tunnel and check its health.** Keep this window open for as long as ChatGPT should reach TaskWeave:
+| `doctor` says | Meaning and fix |
+|---|---|
+| `control_plane_api_key FAIL ... environment variable "CONTROL_PLANE_API_KEY" is not set` | The key is not set in **this** window. Do 3b here. |
+| `health_listener FAIL ... bind: Only one usage of each socket address` | Port 8080 is taken. Usually the tunnel client is already running (check with 3g); otherwise another program uses the port: change `listen_addr` in the profile to another `127.0.0.1` port and use that port in 3g. |
+| `profile_load FAIL ... cannot find the file specified` | No file `%APPDATA%\tunnel-client\<name>.yaml` for the name you passed. Check the name with `& $tc profiles list`. |
+| `invalid tunnel ID` (from `init` or `doctor`) | A tunnel ID is `tunnel_` followed by 32 lowercase letters or digits, sometimes with a 4-character namespace in between (`tunnel_<namespace>_<32 characters>`). Copy it again from Tunnels management. |
+
+**3f. Start the tunnel client.** In the window where you set the key (3b):
 
 ```powershell
-.\tunnel-client.exe run --profile taskweave
+& $tc run --profile taskweave
 ```
 
-From another window:
+`run` stays in the foreground and prints log lines; leave this window open for as long as ChatGPT should reach TaskWeave. Closing it, or pressing Ctrl+C, stops the tunnel and the TaskWeave process it started. The tunnel client starts TaskWeave itself: do not start `taskweave` separately.
+
+**3g. Check that it is running and ready.** From a **second** PowerShell window:
 
 ```powershell
-curl.exe -fsS http://127.0.0.1:8080/healthz                  # liveness: the tunnel client process is up
-curl.exe -fsS http://127.0.0.1:8080/readyz                   # readiness: startup checks have passed
-curl.exe -fsS "http://127.0.0.1:8080/health?details=true"    # MCP, polling and queue details
-.\tunnel-client.exe health --port 8080
+curl.exe -i http://127.0.0.1:8080/readyz
 ```
 
-**Success:** `/healthz` and `/readyz` both return HTTP 200. The local admin UI at `http://127.0.0.1:8080/ui` shows status, channel routing and logs. With a stdio command the tunnel can report ready before ChatGPT has made its first call; that is normal.
+**Success** looks like this (the date differs):
 
-**If it is not ready:** look at the `run` window and the admin UI, export the recent (redacted) logs with `curl.exe -fsSJO "http://127.0.0.1:8080/api/logs/export?minutes=30"`, and read `C:\TaskWeave\taskweave-stderr.log`. **If TaskWeave exits, the tunnel client shuts itself down** (its log says `stdio MCP command failed; requesting tunnel-client shutdown`); the reason is in `taskweave-stderr.log`, usually a configuration error from Step 1.
+```text
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Date: ...
+Content-Length: 5
+
+ready
+```
+
+Type `curl.exe`, not `curl`: in Windows PowerShell 5.1, `curl` is a different command (`Invoke-WebRequest`) with different options.
+
+| `/readyz` result | Meaning and fix |
+|---|---|
+| `HTTP/1.1 200 OK` and `ready` | The tunnel client is running and its startup checks have passed. Go on to Step 4. |
+| `curl: (7) Failed to connect to 127.0.0.1:8080 ... Could not connect to server` | Nothing is listening: the tunnel client is not running, or the profile uses another port. Look at the `run` window. If it stopped by itself, read `C:\TaskWeave\taskweave-stderr.log` (see below). |
+| Any other status, with a short reason in the body | It is running but not ready yet. The reason says which startup check is pending or failed; wait a few seconds and retry, then look at the `run` window. |
+
+More detail, from the same second window: `curl.exe -i http://127.0.0.1:8080/healthz` (`200` and `live` only means the process is up), `curl.exe -s "http://127.0.0.1:8080/health?details=true"` (MCP, polling and queue status), and `& $tc health --port 8080`. The local admin page `http://127.0.0.1:8080/ui` shows status, channel routing and logs. With a stdio command the tunnel can report ready before ChatGPT has made its first call; that is normal.
+
+**If it is not ready:** look at the `run` window and the admin page, export the recent (redacted) logs with `curl.exe -fsSJO "http://127.0.0.1:8080/api/logs/export?minutes=30"`, and read `C:\TaskWeave\taskweave-stderr.log`. **If TaskWeave exits, the tunnel client shuts itself down** (its log says `stdio MCP command failed; requesting tunnel-client shutdown`); the reason is in `taskweave-stderr.log`, usually a configuration error from Step 1.
+
+**Every time you start the tunnel** (after a reboot, or after closing the window), repeat only 3b, 3f and 3g:
+
+```powershell
+# Window 1: start the tunnel client and leave this window open
+$tc = "C:\TaskWeave\tunnel-client\tunnel-client.exe"
+$env:CONTROL_PLANE_API_KEY = Read-Host -MaskInput "Runtime API key"
+& $tc run --profile taskweave
+
+# Window 2: check it is ready (expect HTTP/1.1 200 OK and "ready")
+curl.exe -i http://127.0.0.1:8080/readyz
+```
+
+The ChatGPT connector (Step 4) is created once and reconnects to the tunnel by itself whenever the tunnel client is running.
 
 ### Step 4: Create the ChatGPT connector
 
@@ -462,7 +521,7 @@ Work from the top down and do not move on until a layer works.
 
 The general [Troubleshooting](#troubleshooting) and [Job lifecycle and restarts](#job-lifecycle-and-restarts) sections apply as well.
 
-**What has and has not been verified.** On Windows 11 with tunnel-client 0.0.17: the forward-slash and quoting rules, the launcher, and the offline `dev proxy` round trip, including a job's completion, cancellation, permission-ceiling rejection and re-attachment after the tunnel client restarted; and, separately, a live ChatGPT session through a real tunnel (Steps 4 and 5, including the optional write test). Not verified by these tests: a clean-machine install by a new user, the tunnel client on macOS or Linux, timeouts and server-restart recovery through a real tunnel, and any ChatGPT plan or workspace configuration other than the one used.
+**What has and has not been verified.** On Windows 11 with tunnel-client 0.0.17: the forward-slash and quoting rules, the launcher, and the offline `dev proxy` round trip, including a job's completion, cancellation, permission-ceiling rejection and re-attachment after the tunnel client restarted; and, separately, live ChatGPT sessions through a real tunnel (Steps 4 and 5, including the optional write test), the last one with the released 0.1.0 wheel. With tunnel-client 0.0.18, offline only: `init`, `profiles list`, `doctor` (the messages quoted above), `/readyz`, the forward-slash and backslash behavior, and a job's completion, cancellation and ceiling rejection through `dev proxy`. Not verified by these tests: a clean-machine install by a new user, the tunnel client on macOS or Linux, timeouts and server-restart recovery through a real tunnel, and any ChatGPT plan or workspace configuration other than the one used.
 
 ## Job lifecycle and restarts
 
