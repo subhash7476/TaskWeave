@@ -44,7 +44,7 @@ def test_default_provider_and_capabilities(make_config, managers):
     assert claude["capabilities"]["direct_image_input"] is False
     assert claude["capabilities"]["document_input"] is False
     assert claude["capabilities"]["video_input"] is False
-    assert claude["capabilities"]["artifact_output"] is False
+    assert claude["capabilities"]["artifact_output"] is True  # text files returned in the report
     assert claude["capabilities"]["artifact_retrieval"] is True
     assert set(claude["capabilities"]["supported_permission_modes"]) == {
         "read_only", "read_write", "full_repository",

@@ -554,9 +554,28 @@ The viewer is strictly read-only, listens on loopback only, rejects foreign `Hos
 
 See [docs/providers.md](docs/providers.md) for the provider contract and capability discovery.
 
+### Files Claude returns
+
+When a prompt asks for a file back (a CSV table, a Markdown document, JSON, HTML, SVG, or a Mermaid or DOT diagram), Claude does not write it to disk. The prompt wrapper tells it to put each file in its report between marker lines:
+
+```text
+<taskweave-artifact filename="rate-limits.csv">
+endpoint,limit_per_min
+/search,60
+</taskweave-artifact>
+```
+
+When the job finishes, TaskWeave saves each complete block to `jobs_dir/<job_id>/artifacts/<filename>` and replaces it in `report.txt` with a note such as `[Artifact saved: rate-limits.csv (31 bytes). ...]`. The client then sees the file in `get_research_result`'s `artifacts` (with a `next` hint) and fetches it with `get_job_artifact`. Because Claude never writes the file itself, this works in every permission mode, including `read_only`.
+
+- Allowed extensions: `.md`, `.markdown`, `.txt`, `.csv`, `.tsv`, `.json`, `.mmd`, `.mermaid`, `.dot`, `.html`, `.svg`. Text only; binary files such as PNG charts are not produced this way.
+- The filename must be a plain name (no folders, no Windows device names). A repeated name gets a `-2`, `-3`… suffix; an existing file is never overwritten.
+- The usual artifact count and size limits apply. A block that is refused (unsafe name, other extension, over a limit, or never closed) stays in the report unchanged, and the reason is recorded in `metadata.json` under `artifact_extraction_notes`. If saving fails, the job still completes with its full report, and `artifact_extraction_error` says why.
+- `stdout.txt` keeps Claude's original output; saved file names are listed in `metadata.json` under `extracted_artifacts`.
+- The session viewer lists these files under Claude's reply. Opening one shows its text (Markdown formatted, everything else as plain text; HTML and SVG are never rendered).
+
 Every terminal job attempts to write a report artifact and a job-local `artifacts.json` manifest. The manifest is written after the process exits and records stable IDs, sanitized names, detected media types, sizes, SHA-256 hashes, kinds, timestamps, and `complete`/`partial`/`unknown` status. If manifest finalization fails, the job outcome is preserved but `get_research_result` reports `artifacts_finalized: false` with `artifact_finalization_error`; artifact listings then fall back to the synthetic report entry. The server never claims a finalized manifest that was not written. Only `report.txt` and `jobs_dir/<job_id>/artifacts/` are scanned; the workspace is not scanned for artifacts. Use `list_job_artifacts` and `get_job_artifact`; larger files return metadata with `too_large` instead of an inline blob. `artifacts_directory` is an opaque `job:<id>` reference, not a host path.
 
-HTML, XHTML and SVG artifacts are returned only as inert plain text (`representation: "plain_text"`, `trusted_renderable: false`) or, when Base64 is requested, as download-only bytes (`representation: "base64_bytes"`). The server does not render them, and the response says so; this is not a claim that the content is safe. The viewer does not render artifacts either. CSV files are returned unmodified with `csv_formula_risk: true` when risk detection finds a cell beginning with `=`, `+`, `-`, `@`, tab or carriage return, plus a warning to neutralize the file before opening it in a spreadsheet. Detection checks comma-, semicolon- and tab-delimited forms conservatively; it is risk detection, not sanitization. In this batch, files created elsewhere in the workspace are **not** automatically copied into the job artifact directory; only `report.txt` and files already under `jobs_dir/<job_id>/artifacts/` are discovered.
+HTML, XHTML and SVG artifacts are returned only as inert plain text (`representation: "plain_text"`, `trusted_renderable: false`) or, when Base64 is requested, as download-only bytes (`representation: "base64_bytes"`). The server does not render them, and the response says so; this is not a claim that the content is safe. The viewer shows them as source text and never renders them. CSV files are returned unmodified with `csv_formula_risk: true` when risk detection finds a cell beginning with `=`, `+`, `-`, `@`, tab or carriage return, plus a warning to neutralize the file before opening it in a spreadsheet. Detection checks comma-, semicolon- and tab-delimited forms conservatively; it is risk detection, not sanitization. In this batch, files created elsewhere in the workspace are **not** automatically copied into the job artifact directory; only `report.txt` and files already under `jobs_dir/<job_id>/artifacts/` are discovered.
 
 `list_job_artifacts` and `get_job_artifact` reject symlinks and Windows junctions, including junctioned `artifacts/` directories and subdirectories. The scanner never hashes or retrieves a path that resolves outside `jobs_dir/<job_id>/artifacts/` (or `report.txt`).
 

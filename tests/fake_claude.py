@@ -10,6 +10,7 @@ Behavior is selected with environment variables:
   FAKE_CLAUDE_PIDFILE     grandchild mode: file receiving "<own pid> <grandchild pid>"
   FAKE_CLAUDE_HELP_OMIT   a flag name to leave out of --help (capability check tests)
   FAKE_CLAUDE_ARGS_FILE   if set, argv/cwd/env-leak info is written here as JSON
+  FAKE_CLAUDE_RESULT      ok mode: the result text to return (default BRIDGE_JOB_OK)
 """
 
 import json
@@ -79,7 +80,7 @@ def main() -> int:
         time.sleep(long_sleep)
         return 0
 
-    text = "BRIDGE_JOB_OK"
+    text = os.environ.get("FAKE_CLAUDE_RESULT", "BRIDGE_JOB_OK")
     if mode == "large":
         text = "x" * int(os.environ.get("FAKE_CLAUDE_LARGE_BYTES", "200000"))
     print(

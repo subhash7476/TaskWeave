@@ -69,6 +69,9 @@
   details > summary { cursor:pointer; padding:7px 14px; color:var(--muted); font-size:12px; user-select:none; }
   details[open] > summary { border-bottom:1px solid var(--border); }
   details.err > summary { color:var(--bad); }
+  details.art > summary { color:var(--claude); font-weight:600; }
+  .arttools { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 14px 0; }
+  .arttools button { font-size:12px; padding:2px 8px; }
   .md h1,.md h2,.md h3,.md h4 { margin:1em 0 .4em; line-height:1.3; }
   .md h1 { font-size:1.35em; } .md h2 { font-size:1.2em; } .md h3 { font-size:1.05em; }
   .md > :first-child { margin-top:0; }
@@ -228,6 +231,32 @@ function fileChips(items, label) {
   return el("div", {class:"files"}, el("span", {class:"id", text: label}),
     ...items.map(f => el("span", {class:"file", title: f.media_type}, f.filename, el("small", {text: fmtBytes(f.size_bytes)}))));
 }
+/* Artifact contents load when first opened. HTML and SVG are shown as source, never rendered. */
+const artifactCache = new Map();
+function artifactFold(jobId, a) {
+  const body = el("div", {class:"body placeholder", text:"Loading…"});
+  const d = fold(jobId + ":art:" + (a.artifact_id || a.filename), `Artifact: ${a.filename}  (${fmtBytes(a.size_bytes)})`, body, "art");
+  let started = false;
+  const load = async () => {
+    if (started) return; started = true;
+    let data = a.artifact_id ? artifactCache.get(a.artifact_id) : {error: "This artifact cannot be shown."};
+    if (!data) {
+      const r = await fetch(`/api/jobs/${jobId}/artifacts/${a.artifact_id}`);
+      data = r.ok ? await r.json() : {error: r.status === 415 ? "Not a text file; open it from the job folder." : "Could not load this artifact."};
+      if (r.ok) artifactCache.set(a.artifact_id, data);
+    }
+    if (data.error) { body.replaceChildren(el("div", {class:"body placeholder", text: data.error})); body.className = ""; return; }
+    const view = /\.(md|markdown)$/i.test(data.filename)
+      ? Object.assign(el("div", {class:"body md"}), {innerHTML: markdown(data.text)})
+      : el("pre", {class:"raw", text: data.text});
+    body.className = "";
+    body.replaceChildren(el("div", {class:"arttools"}, el("span", {class:"id", text: data.media_type}), copyBtn(() => data.text)), view);
+    if (data.truncated) body.append(el("div", {class:"trunc", text:`Showing the first part only (file is ${fmtBytes(data.size)}).`}));
+  };
+  d.addEventListener("toggle", () => { if (d.open) load(); });
+  if (d.open) load();
+  return d;
+}
 function prettyJson(text) { try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; } }
 
 function renderTurn(t, index) {
@@ -259,7 +288,7 @@ function renderTurn(t, index) {
       el("span", {class:"tools"}, rawToggle(claudeKey, report), report ? copyBtn(() => report) : null)),
     textBody(claudeKey, report, placeholder));
   if (!t.envelope_ok && report && !busy) claude.append(el("div", {class:"trunc", text:"Shown from raw output: the provider's result envelope was missing or unreadable."}));
-  if (t.artifacts.length) claude.append(fileChips(t.artifacts, "Artifacts:"));
+  for (const a of t.artifacts) claude.append(artifactFold(id, a));
   const stderr = t.files["stderr.txt"]?.text;
   if (stderr) claude.append(fold(id + ":stderr", `stderr (${fmtBytes(t.files["stderr.txt"].size)})`, el("pre", {class:"raw", text: stderr}), "err"));
   const metaName = Object.keys(t.files).find(n => n === "metadata.json" || n === "job.json");

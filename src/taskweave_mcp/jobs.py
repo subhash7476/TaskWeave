@@ -22,7 +22,7 @@ from typing import Any
 
 import psutil
 
-from . import permissions, runner
+from . import permissions, report_artifacts, runner
 from .artifacts import ArtifactError, ArtifactStore
 from .attachments import AttachmentError, AttachmentStore, coerce_requests
 from .config import Config
@@ -669,6 +669,37 @@ class JobManager:
             log.exception("provider output parsing failed for job %s", job_id)
             return ProviderOutput(report=raw, envelope_success=None)
 
+    def _extract_report_artifacts(self, job_id: str, report: str, fields: dict[str, Any]) -> str:
+        """Move files returned inline in the report into artifacts/. Never fails the job."""
+        if not report or "<taskweave-artifact" not in report:
+            return report
+        try:
+            provider = self._provider_for(self._jobs[job_id])
+        except ProviderError:
+            return report
+        if not provider.descriptor().capabilities.artifact_output:
+            return report
+        try:
+            extraction = report_artifacts.extract(
+                report,
+                self.job_dir(job_id),
+                max_count=max(self.config.max_artifacts - 1, 0),  # one slot is the report
+                max_bytes=self.config.max_artifact_bytes,
+                max_total_bytes=self.config.max_total_artifact_bytes,
+                max_filename_chars=self.config.max_attachment_filename_chars,
+            )
+        except (OSError, report_artifacts.ExtractionError) as exc:
+            log.exception("artifact extraction failed for job %s", job_id)
+            fields["artifact_extraction_error"] = (
+                _safe_filesystem_error(exc) if isinstance(exc, OSError) else str(exc)
+            )
+            return report
+        if extraction.written:
+            fields["extracted_artifacts"] = extraction.written
+        if extraction.skipped:
+            fields["artifact_extraction_notes"] = extraction.skipped
+        return extraction.report
+
     def _finish(self, job_id: str, status: str, **fields: Any) -> None:
         with self._lock:
             if self._jobs[job_id]["status"] in TERMINAL:
@@ -706,12 +737,13 @@ class JobManager:
             if status == COMPLETED and output.envelope_success is False:
                 status = FAILED
                 fields["reason"] = output.error_code or "provider_reported_error"
+            report = self._extract_report_artifacts(job_id, output.report, fields)
             persistence_error: str | None = None
             report_persisted = False
             if self._file(job_id, "stdout.txt").exists():
                 try:
                     self._file(job_id, "report.txt").write_text(
-                        output.report, encoding="utf-8"
+                        report, encoding="utf-8"
                     )
                 except OSError as exc:
                     log.exception("report persistence failed for job %s", job_id)
