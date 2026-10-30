@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -14,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.10", "3.13"]
+        python: ["3.10", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,15 +36,20 @@ jobs:
       - uses: actions/checkout@v4
       - name: Grep for machine paths and tunnel secrets outside reference/
         shell: bash
+        # Matches real identifiers, not setting names: a tunnel ID is tunnel_ plus 32 hex
+        # characters; OpenAI keys are sk-proj-/sk-svcacct-/sk-admin-... or legacy sk- plus 40+
+        # alphanumerics (the tests' fake sk-ant-... redaction fixtures do not match). Docs may
+        # name tunnel_id and the runtime key variable, with placeholders such as tunnel_<your-tunnel-id>.
         run: |
           set -u
-          if git grep -nE 'D:\\|tunnel_|CONTROL_PLANE|C:\\Users' -- . ':!reference' ':!CLAUDE.md' ':!docs/prototype-notes.md' ':!.github'; then
+          if git grep -nE 'D:\\|C:\\Users|tunnel_[0-9a-f]{32}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}' -- . ':!reference' ':!CLAUDE.md' ':!docs/prototype-notes.md' ':!.github'; then
             echo "Found personal paths or tunnel identifiers"; exit 1
           fi
 
   build:
     name: build wheel and sdist
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [test, hygiene]
     steps:
       - uses: actions/checkout@v4
@@ -50,12 +59,49 @@ jobs:
       - run: python -m pip install build twine
       - run: python -m build
       - run: python -m twine check dist/*
-      - name: Smoke-test the wheel in a clean environment
-        run: |
-          python -m venv /tmp/smoke
-          /tmp/smoke/bin/pip install dist/*.whl
-          /tmp/smoke/bin/claude-research-bridge --version
+      - name: Check the archives (contents, metadata, commands, no pre-rename names)
+        run: python scripts/check_dist.py dist
       - uses: actions/upload-artifact@v4
         with:
           name: dist
           path: dist/
+
+  smoke:
+    name: installed wheel (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    needs: [build]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.13"]
+    steps:
+      # The checkout is only used for the two scripts and the stub CLI; the package under test comes
+      # from the built wheel, installed into a new environment and run from outside the checkout.
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Install the wheel into a clean environment
+        shell: bash
+        run: |
+          set -eu
+          python -m venv "$RUNNER_TEMP/clean-env"
+          if [ -d "$RUNNER_TEMP/clean-env/Scripts" ]; then
+            VENV_PY="$RUNNER_TEMP/clean-env/Scripts/python"
+          else
+            VENV_PY="$RUNNER_TEMP/clean-env/bin/python"
+          fi
+          "$VENV_PY" -m pip install dist/*.whl
+          echo "VENV_PY=$VENV_PY" >> "$GITHUB_ENV"
+      - name: Smoke-test the installed wheel (stub CLI only; run from outside the checkout)
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -eu
+          "$VENV_PY" "$GITHUB_WORKSPACE/scripts/smoke_installed.py" --fake-claude "$GITHUB_WORKSPACE/tests/fake_claude.py"

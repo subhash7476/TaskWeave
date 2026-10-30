@@ -1,0 +1,112 @@
+"""FastMCP tool definitions. Thin: all logic lives in JobManager."""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Callable
+
+from mcp.server.fastmcp import FastMCP
+
+from . import __version__
+from .jobs import JobError, JobManager
+
+log = logging.getLogger("taskweave_mcp.server")
+
+
+def _respond(fn: Callable[[], Any]) -> str:
+    try:
+        return json.dumps(fn(), ensure_ascii=False)
+    except JobError as exc:
+        return json.dumps({"error": str(exc)})
+    except OSError as exc:
+        # Never put filesystem exception text (which can contain absolute
+        # paths) into an MCP response. Keep it in the local log.
+        log.exception("filesystem error while handling an MCP tool call")
+        return json.dumps({"error": f"filesystem_error:{type(exc).__name__}"})
+
+
+def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
+    mcp = FastMCP("TaskWeave", **fastmcp_kwargs)
+    # FastMCP 1.x has no version argument; without this, initialize reports the MCP SDK's
+    # own version (e.g. 1.30.0) as serverInfo.version, which looks like TaskWeave's.
+    mcp._mcp_server.version = __version__
+
+    @mcp.tool()
+    def start_research_job(
+        prompt: str,
+        permission_mode: str = "read_only",
+        provider: str | None = None,
+        model: str | None = None,
+        provider_options: dict[str, Any] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """Start a long-running research job in the background.
+
+        Returns a job_id immediately (it never waits for the provider). Then poll
+        check_research_job(job_id) and fetch the report with get_research_result(job_id).
+
+        permission_mode is fixed for the job and enforced by the server, not by the prompt:
+        "read_only" (default): read, list and search files only.
+        "read_write": also create and edit files. No shell, no delete/rename/move.
+        "full_repository": also run approved test/build/git commands and delete/rename/move
+        tracked files with git. The server operator sets the highest mode it will accept;
+        a request above it is rejected before any job starts.
+
+        provider defaults to the configured provider (Claude in this release). model and
+        provider_options are provider-specific. Attachments are not enabled for any
+        provider in this release: the request is rejected before a job is created, and
+        no attachment bytes are staged.
+        """
+
+        def run() -> dict[str, Any]:
+            job = manager.submit(
+                prompt, permission_mode,
+                provider=provider, model=model,
+                provider_options=provider_options, attachments=attachments,
+            )
+            job["next"] = "Poll check_research_job(job_id), then call get_research_result(job_id)."
+            return job
+
+        return _respond(run)
+
+    @mcp.tool()
+    def check_research_job(job_id: str) -> str:
+        """Report the status of a job: queued, running, completed, failed, timed_out or cancelled."""
+        return _respond(lambda: manager.get_status(job_id))
+
+    @mcp.tool()
+    def get_research_result(job_id: str) -> str:
+        """Return the report, stderr, return code and metadata of a job. Works after failure or timeout."""
+        return _respond(lambda: manager.get_result(job_id))
+
+    @mcp.tool()
+    def cancel_research_job(job_id: str) -> str:
+        """Cancel a queued or running job. A running job's whole process tree is terminated."""
+        return _respond(lambda: manager.cancel(job_id))
+
+    @mcp.tool()
+    def list_research_jobs() -> str:
+        """List known jobs (newest first) with their status and timestamps."""
+        return _respond(lambda: {"jobs": manager.list_jobs()})
+
+    @mcp.tool()
+    def list_job_artifacts(job_id: str) -> str:
+        """List metadata for a job's report and generated artifacts. No file content is returned."""
+        return _respond(lambda: manager.list_artifacts(job_id))
+
+    @mcp.tool()
+    def get_job_artifact(job_id: str, artifact_id: str, encoding: str = "auto") -> str:
+        """Return a small text or base64 artifact within the configured inline limit.
+
+        Larger artifacts return metadata and too_large=true instead of a binary blob.
+        encoding is "auto", "text", or "base64".
+        """
+        return _respond(lambda: manager.get_artifact(job_id, artifact_id, encoding=encoding))
+
+    @mcp.tool()
+    def list_providers() -> str:
+        """Discover configured providers and only the capabilities implemented in this release."""
+        return _respond(lambda: {"providers": manager.list_providers()})
+
+    return mcp

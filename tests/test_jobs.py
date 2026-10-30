@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import psutil
 import pytest
 
-from claude_research_bridge.jobs import JobError, JobManager
+from taskweave_mcp.jobs import JobError, JobManager
 from conftest import wait_for
 
 
@@ -219,7 +219,7 @@ def test_running_job_with_dead_process_becomes_failed(make_config, managers, mon
     job_id = m1.submit("x")["job_id"]
     pid = meta_on_disk(cfg, job_id)["pid"]
     m1.close()
-    from claude_research_bridge import runner
+    from taskweave_mcp import runner
     runner.terminate_tree(pid)
     m2 = managers(cfg)
     st = m2.get_status(job_id)

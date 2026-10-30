@@ -11,12 +11,12 @@ from mcp.client.stdio import stdio_client
 def server_params(tmp_path, workspace, fake_bin, **extra):
     env = dict(os.environ)
     env.update({
-        "CLAUDE_BRIDGE_WORKSPACE": str(workspace),
-        "CLAUDE_BIN": fake_bin,
-        "CLAUDE_BRIDGE_JOBS_DIR": str(tmp_path / "jobs"),
+        "TASKWEAVE_WORKSPACE": str(workspace),
+        "TASKWEAVE_CLAUDE_BIN": fake_bin,
+        "TASKWEAVE_JOBS_DIR": str(tmp_path / "jobs"),
     })
     env.update(extra)
-    return StdioServerParameters(command=sys.executable, args=["-m", "claude_research_bridge"], env=env)
+    return StdioServerParameters(command=sys.executable, args=["-m", "taskweave_mcp"], env=env)
 
 
 async def call(session, name, **args):
@@ -30,7 +30,10 @@ async def test_round_trip(tmp_path, workspace, fake_bin):
         async with ClientSession(read, write) as session:
             await session.initialize()
             tools = {t.name for t in (await session.list_tools()).tools}
-            assert {"start_research_job", "check_research_job", "get_research_result"} <= tools
+            assert {
+                "start_research_job", "check_research_job", "get_research_result",
+                "list_job_artifacts", "get_job_artifact", "list_providers",
+            } <= tools
 
             started = await call(session, "start_research_job", prompt="Reply with exactly BRIDGE_JOB_OK.")
             job_id = started["job_id"]
@@ -61,7 +64,7 @@ async def test_start_returns_quickly_for_slow_job(tmp_path, workspace, fake_bin)
             pid = json.loads(
                 (tmp_path / "jobs" / started["job_id"] / "metadata.json").read_text()
             )["pid"]
-    from claude_research_bridge import runner
+    from taskweave_mcp import runner
     runner.terminate_tree(pid)
 
 
@@ -145,6 +148,23 @@ async def test_permission_mode_over_mcp(tmp_path, workspace, fake_bin):
                 await call(session, "cancel_research_job", job_id=j)
 
 
+async def test_canonical_permission_mode_ceiling_over_mcp(tmp_path, workspace, fake_bin):
+    params = server_params(
+        tmp_path,
+        workspace,
+        fake_bin,
+        FAKE_CLAUDE_MODE="sleep",
+        FAKE_CLAUDE_SLEEP="120",
+        TASKWEAVE_MAX_PERMISSION_MODE="read_write",
+    )
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            job = await call(session, "start_research_job", prompt="x", permission_mode="read_write")
+            assert job["permission_mode"] == "read_write"
+            await call(session, "cancel_research_job", job_id=job["job_id"])
+
+
 async def test_full_repository_accepted_only_with_operator_opt_in(tmp_path, workspace, fake_bin):
     params = server_params(tmp_path, workspace, fake_bin, CLAUDE_BRIDGE_MAX_PERMISSION_MODE="full_repository")
     async with stdio_client(params) as (read, write):
@@ -159,12 +179,92 @@ async def test_full_repository_accepted_only_with_operator_opt_in(tmp_path, work
             assert (await call(session, "get_research_result", job_id=job["job_id"]))["permission_mode"] == "full_repository"
 
 
+async def test_artifact_and_provider_tools_over_mcp(tmp_path, workspace, fake_bin):
+    params = server_params(tmp_path, workspace, fake_bin)
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            providers = await call(session, "list_providers")
+            assert [p["id"] for p in providers["providers"]] == ["claude"]
+            job = await call(session, "start_research_job", prompt="x")
+            for _ in range(200):
+                status = await call(session, "check_research_job", job_id=job["job_id"])
+                if status["status"] == "completed":
+                    break
+                await asyncio.sleep(0.1)
+            assert status["status"] == "completed"
+            listing = await call(session, "list_job_artifacts", job_id=job["job_id"])
+            assert listing["count"] >= 1
+            artifact = listing["artifacts"][0]
+            content = await call(
+                session, "get_job_artifact",
+                job_id=job["job_id"], artifact_id=artifact["artifact_id"],
+            )
+            assert content["encoding"] == "text"
+            assert "BRIDGE_JOB_OK" in content["content"]
+
+
+async def test_server_info_reports_taskweave_version(tmp_path, workspace, fake_bin):
+    # Regression: FastMCP 1.x reported the MCP SDK's version (e.g. 1.30.0) as serverInfo.version.
+    from taskweave_mcp import __version__
+
+    params = server_params(tmp_path, workspace, fake_bin)
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            init = await session.initialize()
+    assert init.serverInfo.name == "TaskWeave"
+    assert init.serverInfo.version == __version__
+
+
+async def test_finished_job_is_readable_from_a_new_server_process(tmp_path, workspace, fake_bin):
+    # One session runs the job start-to-finish (the supported pattern: keep one server process
+    # for start, poll and result). A later, separate process must still serve the finished
+    # result from disk and must not rewrite it as server_restarted.
+    params = server_params(tmp_path, workspace, fake_bin)
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            job_id = (await call(session, "start_research_job", prompt="x"))["job_id"]
+            for _ in range(200):
+                status = await call(session, "check_research_job", job_id=job_id)
+                if status["status"] not in ("queued", "running"):
+                    break
+                await asyncio.sleep(0.1)
+            assert status["status"] == "completed"
+
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            result = await call(session, "get_research_result", job_id=job_id)
+            listed = (await call(session, "list_research_jobs"))["jobs"]
+    assert result["status"] == "completed" and result["reason"] is None
+    assert result["report"] == "BRIDGE_JOB_OK" and result["return_code"] == 0
+    assert [j["job_id"] for j in listed] == [job_id]
+
+
+def test_uncreatable_jobs_dir_fails_with_a_clear_message(tmp_path, workspace, fake_bin):
+    import subprocess
+
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x")
+    env = dict(os.environ, TASKWEAVE_WORKSPACE=str(workspace), TASKWEAVE_CLAUDE_BIN=fake_bin,
+               TASKWEAVE_JOBS_DIR=str(blocker / "jobs"))
+    proc = subprocess.run([sys.executable, "-m", "taskweave_mcp"], env=env,
+                          capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    assert proc.returncode == 2
+    assert proc.stdout == ""  # stdout is reserved for MCP traffic
+    assert "Cannot create or read the jobs directory" in proc.stderr
+    assert "TASKWEAVE_JOBS_DIR" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
 def test_missing_workspace_fails_fast(tmp_path, fake_bin):
     import subprocess
 
     env = dict(os.environ, CLAUDE_BIN=fake_bin)
     env.pop("CLAUDE_BRIDGE_WORKSPACE", None)
-    proc = subprocess.run([sys.executable, "-m", "claude_research_bridge"], env=env,
+    env.pop("TASKWEAVE_WORKSPACE", None)
+    proc = subprocess.run([sys.executable, "-m", "taskweave_mcp"], env=env,
                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     assert proc.returncode == 2
-    assert "CLAUDE_BRIDGE_WORKSPACE is required" in proc.stderr
+    assert "TASKWEAVE_WORKSPACE is required" in proc.stderr

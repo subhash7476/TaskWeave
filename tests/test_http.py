@@ -9,7 +9,7 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
-from claude_research_bridge import httpapp
+from taskweave_mcp import httpapp
 from conftest import wait_for
 
 TOKEN = "t0ken-" + "x" * 30
@@ -85,10 +85,11 @@ def test_middleware_uses_constant_time_compare(monkeypatch):
 def run_cli(args, env_extra, tmp_path, fake_bin, workspace):
     env = dict(os.environ)
     env.pop("CLAUDE_BRIDGE_AUTH_TOKEN", None)
-    env.update({"CLAUDE_BRIDGE_WORKSPACE": str(workspace), "CLAUDE_BIN": fake_bin,
-                "CLAUDE_BRIDGE_JOBS_DIR": str(tmp_path / "jobs")})
+    env.pop("TASKWEAVE_AUTH_TOKEN", None)
+    env.update({"TASKWEAVE_WORKSPACE": str(workspace), "TASKWEAVE_CLAUDE_BIN": fake_bin,
+                "TASKWEAVE_JOBS_DIR": str(tmp_path / "jobs")})
     env.update(env_extra)
-    return subprocess.run([sys.executable, "-m", "claude_research_bridge", *args], env=env,
+    return subprocess.run([sys.executable, "-m", "taskweave_mcp", *args], env=env,
                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
 
 
@@ -96,11 +97,11 @@ def run_cli(args, env_extra, tmp_path, fake_bin, workspace):
 def test_http_refuses_to_start_without_token(host, tmp_path, fake_bin, workspace):
     p = run_cli(["--transport", "http", "--host", host, "--port", "0"], {}, tmp_path, fake_bin, workspace)
     assert p.returncode == 2
-    assert "CLAUDE_BRIDGE_AUTH_TOKEN is required" in p.stderr
+    assert "TASKWEAVE_AUTH_TOKEN is required" in p.stderr
 
 
 def test_http_refuses_short_token_and_never_echoes_it(tmp_path, fake_bin, workspace):
-    p = run_cli(["--transport", "http"], {"CLAUDE_BRIDGE_AUTH_TOKEN": "shorty"}, tmp_path, fake_bin, workspace)
+    p = run_cli(["--transport", "http"], {"TASKWEAVE_AUTH_TOKEN": "shorty"}, tmp_path, fake_bin, workspace)
     assert p.returncode == 2
     assert "at least" in p.stderr and "shorty" not in p.stderr
 
@@ -117,10 +118,10 @@ def free_port() -> int:
 def http_server(tmp_path, fake_bin, workspace):
     port = free_port()
     env = dict(os.environ)
-    env.update({"CLAUDE_BRIDGE_WORKSPACE": str(workspace), "CLAUDE_BIN": fake_bin,
-                "CLAUDE_BRIDGE_JOBS_DIR": str(tmp_path / "jobs"), "CLAUDE_BRIDGE_AUTH_TOKEN": TOKEN})
+    env.update({"TASKWEAVE_WORKSPACE": str(workspace), "TASKWEAVE_CLAUDE_BIN": fake_bin,
+                "TASKWEAVE_JOBS_DIR": str(tmp_path / "jobs"), "TASKWEAVE_AUTH_TOKEN": TOKEN})
     proc = subprocess.Popen(
-        [sys.executable, "-m", "claude_research_bridge", "--transport", "http", "--port", str(port)],
+        [sys.executable, "-m", "taskweave_mcp", "--transport", "http", "--port", str(port)],
         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     url = f"http://127.0.0.1:{port}/mcp"

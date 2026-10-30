@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 import threading
@@ -22,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from .config import ENV_JOBS_DIR, default_jobs_dir
+from .config import ENV_JOBS_DIR, ConfigError, jobs_dir_override, resolve_default_jobs_dir
 
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 MAX_FILE_BYTES = 2_000_000
@@ -218,15 +217,26 @@ def _headers() -> dict[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
-        prog="claude-research-bridge-viewer",
-        description="Read-only local web viewer for claude-research-bridge job folders.",
+        prog="taskweave-viewer",
+        description="Read-only local viewer for TaskWeave job folders.",
     )
     p.add_argument("--jobs-dir", help=f"Jobs directory (default: ${ENV_JOBS_DIR} or the per-user data dir)")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-open", action="store_true", help="do not open a browser window")
     args = p.parse_args(argv)
 
-    jobs_dir = Path(args.jobs_dir or os.environ.get(ENV_JOBS_DIR) or default_jobs_dir()).expanduser()
+    if args.jobs_dir:
+        jobs_dir = Path(args.jobs_dir).expanduser()
+    else:
+        try:
+            jobs_dir = jobs_dir_override()
+            if jobs_dir is None:
+                jobs_dir, notices = resolve_default_jobs_dir()
+                for notice in notices:
+                    print(notice, file=sys.stderr)
+        except ConfigError as exc:
+            print(exc, file=sys.stderr)
+            return 2
     if not jobs_dir.is_dir():
         print(f"Jobs directory does not exist: {jobs_dir}", file=sys.stderr)
         return 2

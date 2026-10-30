@@ -3,13 +3,13 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "claude-research-bridge"
+name = "taskweave-mcp"
 version = "0.1.0"
-description = "MCP server that runs long research jobs through a locally installed, authenticated Claude Code CLI using a background job model."
+description = "TaskWeave runs long tasks in the background using your own signed-in Claude Code (an MCP server with a background job model)."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
-keywords = ["mcp", "claude", "claude-code", "chatgpt", "research"]
+license = { text = "Proprietary" }
+keywords = ["taskweave", "mcp", "claude", "claude-code", "chatgpt", "research"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: Microsoft :: Windows",
@@ -20,20 +20,32 @@ dependencies = [
     "mcp>=1.28,<2",
     "platformdirs>=4",
     "psutil>=5.9",
+    "starlette>=0.27,<2",
+    "uvicorn>=0.31.1,<1",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "httpx>=0.27.1,<1"]
+
+[project.urls]
+Homepage = "https://github.com/subhash7476/TaskWeave"
+Repository = "https://github.com/subhash7476/TaskWeave"
+Issues = "https://github.com/subhash7476/TaskWeave/issues"
 
 [project.scripts]
-claude-research-bridge = "claude_research_bridge.__main__:main"
-claude-research-bridge-viewer = "claude_research_bridge.viewer:main"
+taskweave = "taskweave_mcp.__main__:main"
+taskweave-mcp = "taskweave_mcp.__main__:main"
+taskweave-viewer = "taskweave_mcp.viewer:main"
+# Deprecated names from before the rename; each prints a one-line notice on stderr, then runs the real command.
+claude-research-bridge = "taskweave_mcp._legacy:main"
+claude-research-bridge-viewer = "taskweave_mcp._legacy:viewer_main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/claude_research_bridge"]
+packages = ["src/taskweave_mcp", "src/claude_research_bridge"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/README.md", "/LICENSE", "/pyproject.toml", "/.env.example"]
+include = ["/src", "/tests", "/docs", "/scripts", "/README.md", "/LICENSE", "/pyproject.toml", "/.env.example"]
+exclude = ["/docs/prototype-notes.md", "/docs/architecture/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

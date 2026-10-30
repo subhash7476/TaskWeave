@@ -27,11 +27,11 @@ def validate_http_settings(host: str, token: str | None) -> list[str]:
     if not token:
         where = "" if is_loopback(host) else f" (binding to non-loopback host {host!r} makes this critical)"
         problems.append(
-            "CLAUDE_BRIDGE_AUTH_TOKEN is required for --transport http" + where
+            "TASKWEAVE_AUTH_TOKEN is required for --transport http" + where
             + ". Generate one, e.g.: python -c \"import secrets; print(secrets.token_urlsafe(32))\""
         )
     elif len(token) < MIN_TOKEN_LENGTH:
-        problems.append(f"CLAUDE_BRIDGE_AUTH_TOKEN must be at least {MIN_TOKEN_LENGTH} characters.")
+        problems.append(f"TASKWEAVE_AUTH_TOKEN must be at least {MIN_TOKEN_LENGTH} characters.")
     return problems
 
 

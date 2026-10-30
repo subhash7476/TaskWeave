@@ -5,7 +5,7 @@ from pathlib import Path
 import psutil
 import pytest
 
-from claude_research_bridge import runner
+from taskweave_mcp import runner
 
 
 def wait_for(predicate, timeout=15.0):
@@ -46,7 +46,12 @@ def test_large_output(fake_bin, workspace, tmp_path, monkeypatch):
 
 def test_cwd_is_workspace_and_bridge_env_stripped(fake_bin, workspace, tmp_path, monkeypatch):
     args_file = tmp_path / "args.json"
-    monkeypatch.setenv("CLAUDE_BRIDGE_AUTH_TOKEN", "topsecret")
+    for name, value in {
+        "TASKWEAVE_AUTH_TOKEN": "topsecret", "TASKWEAVE_MAX_PERMISSION_MODE": "full_repository",
+        "CLAUDE_BRIDGE_AUTH_TOKEN": "topsecret", "CLAUDE_BRIDGE_WORKSPACE": "/ws",
+        "MODEL_CLI_MAX_PERMISSION_MODE": "full_repository", "MODEL_CLI_ALLOW_EDITS": "true",
+    }.items():
+        monkeypatch.setenv(name, value)
     proc, _, _ = run(fake_bin, workspace, tmp_path, monkeypatch, FAKE_CLAUDE_ARGS_FILE=args_file)
     assert proc.wait(timeout=30) == 0
     info = json.loads(args_file.read_text())
@@ -105,3 +110,20 @@ def test_wrap_prompt_modes():
     assert "READ-ONLY" not in runner.wrap_prompt("task", "read_write")
     assert "READ-ONLY" not in runner.wrap_prompt("task", "full_repository")
     assert "task" in runner.wrap_prompt("task", "read_only")
+
+
+class _BrokenStatPath:
+    name = "stdout.txt"
+
+    def stat(self):
+        raise OSError(13, "Permission denied")
+
+
+def test_output_exceeded_stat_failure_is_explicit():
+    with pytest.raises(runner.TruncationError, match="Could not inspect"):
+        runner.output_exceeded(_BrokenStatPath(), 100)
+
+
+def test_truncate_output_stat_failure_is_explicit():
+    with pytest.raises(runner.TruncationError, match="Could not inspect"):
+        runner.truncate_output(_BrokenStatPath(), 100, "stdout")

@@ -1,0 +1,550 @@
+"""Environment-based configuration with validation.
+
+All problems are collected and raised together as a single ConfigError so the
+user can fix everything in one pass. Secrets are never included in messages.
+
+Settings use the canonical ``TASKWEAVE_`` prefix. The original ``CLAUDE_BRIDGE_``
+names (and ``MODEL_CLI_`` for the permission settings) are still accepted as
+deprecated aliases. Rules, applied per setting:
+
+* ordinary setting: the canonical name wins when several names are set;
+* sensitive setting (it can widen access or change what runs): different values
+  under different names are a configuration error, never a silent choice;
+* permission settings: every name supplied is a constraint, and they must all
+  resolve to the same mode (see ``load_config``).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping
+
+from platformdirs import user_data_dir
+
+from .permissions import MODES, READ_ONLY, READ_WRITE
+
+# Per-user data folder names. New installs use APP_NAME; a folder created under the original
+# name keeps being used (see resolve_default_jobs_dir). Neither is ever moved or deleted.
+APP_NAME = "taskweave"
+LEGACY_APP_NAME = "claude-research-bridge"
+_JOB_FOLDER_RE = re.compile(r"[0-9a-f]{32}")
+
+ENV_PREFIX = "TASKWEAVE_"
+LEGACY_ENV_PREFIX = "CLAUDE_BRIDGE_"
+
+ENV_WORKSPACE = "TASKWEAVE_WORKSPACE"
+ENV_CLAUDE_BIN = "TASKWEAVE_CLAUDE_BIN"
+LEGACY_ENV_CLAUDE_BIN = "CLAUDE_BIN"  # accepted without a deprecation warning
+ENV_PROVIDER = "TASKWEAVE_PROVIDER"
+ENV_JOBS_DIR = "TASKWEAVE_JOBS_DIR"
+ENV_MAX_CONCURRENT = "TASKWEAVE_MAX_CONCURRENT"
+ENV_TIMEOUT = "TASKWEAVE_JOB_TIMEOUT_SECONDS"
+ENV_MAX_PERMISSION_MODE = "TASKWEAVE_MAX_PERMISSION_MODE"  # canonical permission ceiling
+LEGACY_ENV_MAX_PERMISSION_MODE = "CLAUDE_BRIDGE_MAX_PERMISSION_MODE"  # deprecated
+ENV_MODEL_CLI_MAX_PERMISSION_MODE = "MODEL_CLI_MAX_PERMISSION_MODE"  # deprecated
+ENV_MODEL_CLI_ALLOW_EDITS = "MODEL_CLI_ALLOW_EDITS"  # deprecated boolean alias
+ENV_ALLOW_EDITS = "CLAUDE_BRIDGE_ALLOW_EDITS"  # deprecated boolean alias, see load_config
+ENV_ALLOW_WEB = "TASKWEAVE_ALLOW_WEB"
+ENV_PASS_ENV = "TASKWEAVE_PASS_ENV"
+ENV_AUTH_TOKEN = "TASKWEAVE_AUTH_TOKEN"
+ENV_MAX_QUEUE = "TASKWEAVE_MAX_QUEUE"
+ENV_MAX_JOBS = "TASKWEAVE_MAX_JOBS"
+ENV_RETENTION_DAYS = "TASKWEAVE_RETENTION_DAYS"
+ENV_MAX_PROMPT_CHARS = "TASKWEAVE_MAX_PROMPT_CHARS"
+ENV_MAX_RESULT_CHARS = "TASKWEAVE_MAX_RESULT_CHARS"
+ENV_MAX_STDOUT_BYTES = "TASKWEAVE_MAX_STDOUT_BYTES"
+ENV_MAX_STDERR_BYTES = "TASKWEAVE_MAX_STDERR_BYTES"
+ENV_MAX_ARTIFACTS = "TASKWEAVE_MAX_ARTIFACTS"
+ENV_MAX_ARTIFACT_BYTES = "TASKWEAVE_MAX_ARTIFACT_BYTES"
+ENV_MAX_TOTAL_ARTIFACT_BYTES = "TASKWEAVE_MAX_TOTAL_ARTIFACT_BYTES"
+ENV_MAX_INLINE_ARTIFACT_BYTES = "TASKWEAVE_MAX_INLINE_ARTIFACT_BYTES"
+ENV_MAX_INLINE_ARTIFACT_RESPONSE_BYTES = "TASKWEAVE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES"
+ENV_MAX_ATTACHMENTS = "TASKWEAVE_MAX_ATTACHMENTS"
+ENV_MAX_ATTACHMENT_BYTES = "TASKWEAVE_MAX_ATTACHMENT_BYTES"
+ENV_MAX_TOTAL_ATTACHMENT_BYTES = "TASKWEAVE_MAX_TOTAL_ATTACHMENT_BYTES"
+ENV_MAX_ATTACHMENT_FILENAME_CHARS = "TASKWEAVE_MAX_ATTACHMENT_FILENAME_CHARS"
+
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off", ""}
+_NO_DEPRECATION_WARNING = {LEGACY_ENV_CLAUDE_BIN}
+
+
+class ConfigError(Exception):
+    """Raised when configuration is missing or invalid."""
+
+    def __init__(
+        self,
+        problems: list[str],
+        warnings: list[str] | None = None,
+    ):
+        self.problems = list(problems)
+        self.warnings = list(warnings or [])
+        message = (
+            "Invalid TaskWeave configuration:\n"
+            + "\n".join(f"  - {p}" for p in self.problems)
+        )
+        if self.warnings:
+            message += "\nConfiguration warnings:\n" + "\n".join(
+                f"  - {warning}" for warning in self.warnings
+            )
+        super().__init__(message)
+
+
+@dataclass(frozen=True)
+class Config:
+    workspace: Path
+    claude_bin: str
+    jobs_dir: Path
+    max_concurrent: int = 1
+    job_timeout_seconds: int = 1800
+    max_permission_mode: str = READ_ONLY
+    allow_web: bool = False
+    pass_env: tuple[str, ...] = ()
+    auth_token: str | None = field(default=None, repr=False)
+    max_queue: int = 20
+    max_jobs: int = 200
+    retention_days: int = 14
+    max_prompt_chars: int = 12000
+    max_result_chars: int = 30000
+    max_stdout_bytes: int = 10_000_000
+    max_stderr_bytes: int = 1_000_000
+    max_artifacts: int = 50
+    max_artifact_bytes: int = 25_000_000
+    max_total_artifact_bytes: int = 50_000_000
+    max_inline_artifact_bytes: int = 1_000_000
+    max_inline_artifact_response_bytes: int = 2_000_000
+    max_attachments: int = 10
+    max_attachment_bytes: int = 10 * 1024 * 1024
+    max_total_attachment_bytes: int = 25 * 1024 * 1024
+    max_attachment_filename_chars: int = 120
+    provider: str = "claude"
+    warnings: tuple[str, ...] = ()
+
+    def __repr__(self) -> str:  # never show the token, even if repr=False is bypassed
+        token = "<set>" if self.auth_token else "<unset>"
+        return (
+            f"Config(workspace={str(self.workspace)!r}, claude_bin={self.claude_bin!r}, "
+            f"jobs_dir={str(self.jobs_dir)!r}, max_concurrent={self.max_concurrent}, "
+            f"job_timeout_seconds={self.job_timeout_seconds}, "
+            f"max_permission_mode={self.max_permission_mode}, allow_web={self.allow_web}, "
+            f"auth_token={token}, max_queue={self.max_queue}, max_jobs={self.max_jobs}, "
+            f"retention_days={self.retention_days}, provider={self.provider!r})"
+        )
+
+
+def _jobs_path_for(app_name: str) -> Path:
+    return Path(user_data_dir(app_name, appauthor=False)) / "jobs"
+
+
+def _has_jobs(path: Path) -> bool:
+    """True if `path` holds at least one job folder (a 32-character hex name)."""
+    try:
+        return any(child.is_dir() and _JOB_FOLDER_RE.fullmatch(child.name) for child in path.iterdir())
+    except OSError as exc:
+        raise ConfigError([
+            f"Cannot read the job folder {path} ({exc.strerror or type(exc).__name__}). "
+            f"Fix its permissions, or choose a folder explicitly with {ENV_JOBS_DIR}."
+        ]) from None
+
+
+def resolve_default_jobs_dir() -> tuple[Path, list[str]]:
+    """The jobs folder to use when no jobs directory setting is given, plus notices to show.
+
+    New installs use the TaskWeave folder. A folder created under the original name stays in use
+    so existing jobs remain visible. Nothing is created, moved, merged or deleted here.
+
+    * neither exists, or only the new one exists: the new one;
+    * only the original exists: the original (with a notice);
+    * both exist, only one holds jobs: that one (a notice if it is the original);
+    * both exist and neither holds jobs: the new one;
+    * both exist and both hold jobs: ConfigError. Choosing one would hide the other's jobs, so the
+      operator must choose with the jobs directory setting.
+    """
+    new, old = _jobs_path_for(APP_NAME), _jobs_path_for(LEGACY_APP_NAME)
+    problems = [f"{p} exists but is not a directory." for p in (new, old) if p.exists() and not p.is_dir()]
+    if problems:
+        raise ConfigError(problems)
+    new_exists, old_exists = new.is_dir(), old.is_dir()
+    if not old_exists:
+        return new, []
+    old_has = _has_jobs(old)
+    if not new_exists:
+        return old, [_using_original_notice(old, new)]
+    new_has = _has_jobs(new)
+    if new_has and old_has:
+        raise ConfigError([
+            f"Job folders exist in two places and both contain jobs: {new} and {old}. TaskWeave will not "
+            f"guess which one to use. Set {ENV_JOBS_DIR} to the one you want (jobs in the other will not "
+            "be shown), or move its job folders into it yourself."
+        ])
+    if old_has:
+        return old, [_using_original_notice(old, new)]
+    return new, []
+
+
+def _using_original_notice(old: Path, new: Path) -> str:
+    return (
+        f"Using the existing job folder {old} (created before the rename to TaskWeave). New jobs are "
+        f"saved there too. Jobs are never moved automatically; to start using {new}, set "
+        f"{ENV_JOBS_DIR} to it."
+    )
+
+
+def default_jobs_dir() -> Path:
+    return resolve_default_jobs_dir()[0]
+
+
+def legacy_names(canonical: str) -> tuple[str, ...]:
+    """Deprecated names still accepted for a canonical setting name."""
+    if canonical == ENV_CLAUDE_BIN:
+        return (LEGACY_ENV_CLAUDE_BIN,)
+    if canonical.startswith(ENV_PREFIX):
+        return (LEGACY_ENV_PREFIX + canonical[len(ENV_PREFIX):],)
+    return ()
+
+
+def _get(env: Mapping[str, str], name: str) -> str | None:
+    value = env.get(name)
+    if value is None:
+        return None
+    value = value.strip()
+    return value or None
+
+
+def _comparable(kind: str, value: str):
+    """Normalize a value so that equivalent spellings compare equal."""
+    if kind == "path":
+        try:
+            return os.path.normcase(str(Path(value).expanduser().resolve()))
+        except (OSError, RuntimeError):
+            return value
+    if kind == "list":
+        return frozenset(n.strip().upper() for n in value.split(",") if n.strip())
+    if kind == "bool":
+        low = value.lower()
+        if low in _TRUE:
+            return True
+        if low in _FALSE:
+            return False
+        return low
+    return value
+
+
+def _setting(
+    env: Mapping[str, str],
+    canonical: str,
+    problems: list[str],
+    warnings: list[str],
+    kind: str = "text",
+    sensitive: bool = False,
+) -> tuple[str, str | None]:
+    """Resolve a setting from its canonical name and deprecated aliases.
+
+    Returns ``(name_used, value)``; ``value`` is None when no name is set (an empty or
+    whitespace-only value counts as unset). The canonical name is preferred. Every deprecated
+    name that is set adds a warning, even when the canonical name is also set. For a sensitive
+    setting, different values under different names are a problem, and so is a canonical name
+    that is present but empty (it must not quietly fall back to a stale deprecated name);
+    values are never shown.
+    """
+    canonical_unusable = False
+    if sensitive and canonical in env:
+        raw = env[canonical]
+        if not isinstance(raw, str):
+            problems.append(f"{canonical} must be a string.")
+            canonical_unusable = True
+        elif not raw.strip():
+            problems.append(
+                f"{canonical} is set but empty. Give it a value, or remove it from the environment."
+            )
+            canonical_unusable = True
+    found = []
+    for name in (canonical, *legacy_names(canonical)):
+        if canonical_unusable and name == canonical:
+            continue
+        value = _get(env, name)
+        if value is not None:
+            found.append((name, value))
+    if not found:
+        return canonical, None
+    for name, _ in found:
+        if name != canonical and name not in _NO_DEPRECATION_WARNING:
+            warnings.append(f"{name} is deprecated; use {canonical} instead.")
+    if sensitive and len({_comparable(kind, value) for _, value in found}) > 1:
+        names = " and ".join(name for name, _ in found)
+        problems.append(
+            f"{names} are both set, to different values. Remove the deprecated one or make "
+            "them match (values are not shown)."
+        )
+    return found[0]
+
+
+def _int(
+    env: Mapping[str, str],
+    name: str,
+    default: int,
+    minimum: int,
+    problems: list[str],
+    warnings: list[str],
+) -> int:
+    used, raw = _setting(env, name, problems, warnings)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        problems.append(f"{used} must be an integer, got {raw!r}.")
+        return default
+    if value < minimum:
+        problems.append(f"{used} must be >= {minimum}, got {value}.")
+        return default
+    return value
+
+
+def _bool(
+    env: Mapping[str, str],
+    name: str,
+    default: bool,
+    problems: list[str],
+    warnings: list[str],
+    sensitive: bool = False,
+) -> bool:
+    used, raw = _setting(env, name, problems, warnings, kind="bool", sensitive=sensitive)
+    if raw is None:
+        return default
+    low = raw.lower()
+    if low in _TRUE:
+        return True
+    if low in _FALSE:
+        return False
+    problems.append(f"{used} must be true or false, got {raw!r}.")
+    return default
+
+
+def _is_within(child: Path, parent: Path) -> bool:
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def jobs_dir_override(env: Mapping[str, str] | None = None) -> Path | None:
+    """The explicitly configured jobs directory, or None. Raises ConfigError on a name conflict.
+
+    For tools (such as the viewer) that need the jobs directory but not a full Config.
+    """
+    env = os.environ if env is None else env
+    problems: list[str] = []
+    warnings: list[str] = []
+    _, raw = _setting(env, ENV_JOBS_DIR, problems, warnings, kind="path", sensitive=True)
+    if problems:
+        raise ConfigError(problems, warnings)
+    return Path(raw).expanduser() if raw else None
+
+
+def load_config(env: Mapping[str, str] | None = None) -> Config:
+    """Build a validated Config from environment variables (default: os.environ)."""
+    env = os.environ if env is None else env
+    problems: list[str] = []
+    warnings: list[str] = []
+
+    # Workspace: required, no default.
+    workspace = Path(".")
+    ws_name, raw_ws = _setting(env, ENV_WORKSPACE, problems, warnings, kind="path", sensitive=True)
+    if raw_ws is None:
+        problems.append(
+            f"{ENV_WORKSPACE} is required. Set it to the directory Claude should work in "
+            "(it is fixed; prompts cannot change it)."
+        )
+    else:
+        candidate = Path(raw_ws).expanduser()
+        if not candidate.exists():
+            problems.append(f"{ws_name} does not exist: {raw_ws}")
+        elif not candidate.is_dir():
+            problems.append(f"{ws_name} is not a directory: {raw_ws}")
+        else:
+            workspace = candidate.resolve()
+
+    # Claude CLI.
+    claude_bin = ""
+    bin_name, raw_bin = _setting(env, ENV_CLAUDE_BIN, problems, warnings, kind="path", sensitive=True)
+    if raw_bin is not None:
+        expanded = Path(raw_bin).expanduser()
+        resolved = str(expanded.resolve()) if expanded.is_file() else shutil.which(raw_bin)
+        if resolved is None:
+            problems.append(f"{bin_name} does not point to an executable file: {raw_bin}")
+        else:
+            claude_bin = resolved
+    else:
+        found = shutil.which("claude")
+        if found is None:
+            problems.append(
+                f"Claude Code CLI not found on PATH. Install it and sign in, or set {ENV_CLAUDE_BIN}."
+            )
+        else:
+            claude_bin = found
+    if claude_bin and os.name == "nt" and claude_bin.lower().endswith((".cmd", ".bat")):
+        problems.append(
+            f"{bin_name} resolves to a .cmd/.bat shim ({claude_bin}). Windows would pass prompts "
+            "through cmd.exe, which truncates multi-line prompts and allows command injection. "
+            f"Point {ENV_CLAUDE_BIN} at the native claude.exe instead."
+        )
+
+    # Jobs dir.
+    jobs_name, raw_jobs = _setting(env, ENV_JOBS_DIR, problems, warnings, kind="path", sensitive=True)
+    if raw_jobs:
+        jobs_dir = Path(raw_jobs).expanduser()
+    else:
+        try:
+            jobs_dir, storage_notices = resolve_default_jobs_dir()
+            warnings.extend(storage_notices)
+        except ConfigError as exc:
+            problems.extend(exc.problems)
+            jobs_dir = _jobs_path_for(APP_NAME)
+    if jobs_dir.exists() and not jobs_dir.is_dir():
+        problems.append(f"{jobs_name} exists but is not a directory: {jobs_dir}")
+    jobs_dir = jobs_dir.resolve()
+    if workspace != Path(".") and _is_within(jobs_dir, workspace):
+        problems.append(
+            f"{jobs_name} must not be inside {ws_name}: {jobs_dir} is within {workspace}. "
+            "Keep job prompts, reports, and artifacts outside the workspace."
+        )
+
+    max_concurrent = _int(env, ENV_MAX_CONCURRENT, 1, 1, problems, warnings)
+    timeout = _int(env, ENV_TIMEOUT, 1800, 1, problems, warnings)
+    # Permission settings are constraints: every explicitly supplied setting
+    # must be valid, and all valid constraints must agree.
+    permission_constraints: list[tuple[str, str]] = []
+    permission_modes = (
+        (ENV_MAX_PERMISSION_MODE, False),
+        (ENV_MODEL_CLI_MAX_PERMISSION_MODE, False),
+        (LEGACY_ENV_MAX_PERMISSION_MODE, False),
+        (ENV_MODEL_CLI_ALLOW_EDITS, True),
+        (ENV_ALLOW_EDITS, True),
+    )
+
+    for name, is_boolean_alias in permission_modes:
+        if name not in env:
+            continue
+
+        if name != ENV_MAX_PERMISSION_MODE:
+            warnings.append(f"{name} is deprecated; use {ENV_MAX_PERMISSION_MODE} instead.")
+
+        # Presence is checked separately from _get(): an explicitly empty
+        # permission setting is invalid, not equivalent to an absent setting.
+        raw_value = env[name]
+        if not isinstance(raw_value, str):
+            problems.append(f"{name} must be a string.")
+            continue
+        value = raw_value.strip()
+
+        if not value:
+            problems.append(f"{name} must not be empty or whitespace-only.")
+            continue
+
+        if is_boolean_alias:
+            normalized = value.lower()
+            if normalized in _TRUE:
+                effective_mode = READ_WRITE
+            elif normalized in _FALSE:
+                effective_mode = READ_ONLY
+            else:
+                problems.append(f"{name} must be a recognized boolean value.")
+                continue
+        else:
+            if value not in MODES:
+                problems.append(f"{name} must be one of {', '.join(MODES)}.")
+                continue
+            effective_mode = value
+
+        permission_constraints.append((name, effective_mode))
+
+    distinct_modes = {mode for _, mode in permission_constraints}
+    if len(distinct_modes) > 1:
+        details = ", ".join(
+            f"{name}={mode}" for name, mode in permission_constraints
+        )
+        problems.append(f"Permission settings conflict: {details}.")
+
+    max_mode = (
+        permission_constraints[0][1]
+        if permission_constraints
+        else READ_ONLY
+    )
+    allow_web = _bool(env, ENV_ALLOW_WEB, False, problems, warnings, sensitive=True)
+    _, raw_pass = _setting(env, ENV_PASS_ENV, problems, warnings, kind="list", sensitive=True)
+    pass_env = tuple(n.strip() for n in (raw_pass or "").split(",") if n.strip())
+    max_queue = _int(env, ENV_MAX_QUEUE, 20, 0, problems, warnings)
+    max_jobs = _int(env, ENV_MAX_JOBS, 200, 1, problems, warnings)
+    retention_days = _int(env, ENV_RETENTION_DAYS, 14, 0, problems, warnings)
+    max_prompt = _int(env, ENV_MAX_PROMPT_CHARS, 12000, 1, problems, warnings)
+    max_result = _int(env, ENV_MAX_RESULT_CHARS, 30000, 100, problems, warnings)
+    max_stdout = _int(env, ENV_MAX_STDOUT_BYTES, 10_000_000, 1, problems, warnings)
+    max_stderr = _int(env, ENV_MAX_STDERR_BYTES, 1_000_000, 1, problems, warnings)
+    max_artifacts = _int(env, ENV_MAX_ARTIFACTS, 50, 0, problems, warnings)
+    max_artifact_bytes = _int(env, ENV_MAX_ARTIFACT_BYTES, 25_000_000, 1, problems, warnings)
+    max_total_artifact_bytes = _int(
+        env, ENV_MAX_TOTAL_ARTIFACT_BYTES, 50_000_000, 1, problems, warnings
+    )
+    max_inline_artifact_bytes = _int(
+        env, ENV_MAX_INLINE_ARTIFACT_BYTES, 1_000_000, 1, problems, warnings
+    )
+    max_inline_artifact_response_bytes = _int(
+        env, ENV_MAX_INLINE_ARTIFACT_RESPONSE_BYTES, 2_000_000, 1, problems, warnings
+    )
+    max_attachments = _int(env, ENV_MAX_ATTACHMENTS, 10, 0, problems, warnings)
+    max_attachment_bytes = _int(
+        env, ENV_MAX_ATTACHMENT_BYTES, 10 * 1024 * 1024, 1, problems, warnings
+    )
+    max_total_attachment_bytes = _int(
+        env, ENV_MAX_TOTAL_ATTACHMENT_BYTES, 25 * 1024 * 1024, 1, problems, warnings
+    )
+    max_attachment_filename_chars = _int(
+        env, ENV_MAX_ATTACHMENT_FILENAME_CHARS, 120, 1, problems, warnings
+    )
+    provider_name, raw_provider = _setting(env, ENV_PROVIDER, problems, warnings, sensitive=True)
+    provider = raw_provider or "claude"
+    if provider != "claude":
+        problems.append(
+            f"{provider_name} must be 'claude' in this release; "
+            f"got {provider!r}."
+        )
+    _, auth_token = _setting(env, ENV_AUTH_TOKEN, problems, warnings, sensitive=True)
+
+    if problems:
+        raise ConfigError(problems, warnings)
+
+    return Config(
+        workspace=workspace,
+        claude_bin=claude_bin,
+        jobs_dir=jobs_dir,
+        max_concurrent=max_concurrent,
+        job_timeout_seconds=timeout,
+        max_permission_mode=max_mode,
+        allow_web=allow_web,
+        pass_env=pass_env,
+        auth_token=auth_token,
+        max_queue=max_queue,
+        max_jobs=max_jobs,
+        retention_days=retention_days,
+        max_prompt_chars=max_prompt,
+        max_result_chars=max_result,
+        max_stdout_bytes=max_stdout,
+        max_stderr_bytes=max_stderr,
+        max_artifacts=max_artifacts,
+        max_artifact_bytes=max_artifact_bytes,
+        max_total_artifact_bytes=max_total_artifact_bytes,
+        max_inline_artifact_bytes=max_inline_artifact_bytes,
+        max_inline_artifact_response_bytes=max_inline_artifact_response_bytes,
+        max_attachments=max_attachments,
+        max_attachment_bytes=max_attachment_bytes,
+        max_total_attachment_bytes=max_total_attachment_bytes,
+        max_attachment_filename_chars=max_attachment_filename_chars,
+        provider=provider,
+        warnings=tuple(warnings),
+    )

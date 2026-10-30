@@ -1,8 +1,14 @@
-# claude-research-bridge
+# TaskWeave
 
-> **Naming note.** **TaskWeave** is the product name. The current implementation keeps its original names: the distribution and command-line tools are `claude-research-bridge` and `claude-research-bridge-viewer`, the Python module is `claude_research_bridge`, and the configuration variables are `CLAUDE_BRIDGE_*`. These will be renamed in a separate, deliberate change; the names in this document are the ones that work today.
+TaskWeave runs long tasks in the background using the Claude Code you already have signed in on your computer. You describe the task, walk away, and collect the finished report later. By default it can only *read* the folder you choose: it cannot change files or run programs.
 
-An MCP server that lets any MCP client (ChatGPT through a tunnel, Claude Desktop, other agents) run **long research tasks** through the **Claude Code CLI already installed and signed in on your machine**.
+**You need:** Python 3.10 or newer, Claude Code installed and signed in, and a folder you want it to look at.
+
+**Works today:** Claude Code. **Not available yet:** Codex, Gemini and file attachments. They are planned and are not part of this release.
+
+> **Renamed.** This project was previously called `claude-research-bridge`. The old command names, Python module and `CLAUDE_BRIDGE_*` settings still work for now but are deprecated. See [Upgrading](#upgrading-from-claude-research-bridge).
+
+Technically, TaskWeave is an MCP server that lets any MCP client (ChatGPT through a tunnel, Claude Desktop, other agents) run **long research tasks** through the **Claude Code CLI already installed and signed in on your machine**.
 
 Long tasks are handled as background jobs, so every tool call returns in seconds and never hits a tunnel or client response deadline:
 
@@ -13,37 +19,74 @@ Long tasks are handled as background jobs, so every tool call returns in seconds
 | `get_research_result(job_id)` | Final report, stderr, return code and metadata. Works after failure or timeout. |
 | `cancel_research_job(job_id)` | Cancel a queued or running job (the whole process tree is killed). Finished jobs are left unchanged. |
 | `list_research_jobs()` | Known jobs, newest first, with status and timestamps. |
+| `list_job_artifacts(job_id)` | Artifact metadata for the report and generated files. No file content. |
+| `get_job_artifact(job_id, artifact_id)` | Small text/base64 artifact content; larger files return `too_large`. |
+| `list_providers()` | Configured providers and only the capabilities implemented in this release. |
 
 ```
-MCP client ──► (optional tunnel / reverse proxy, TLS) ──► claude-research-bridge ──► claude -p ... (fixed workspace)
+MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave ──► claude -p ... (fixed workspace)
 ```
 
 ## ⚠️ Security, read this first
 
 - **Three per-job permission modes, `read_only` by default** (see [Permission modes](#permission-modes)). A job that does not ask for a mode gets `read_only`: Claude can read, list and search files and nothing else. No web access, no edits, no commands, no MCP connectors.
-- **The server operator sets a ceiling.** Callers can only pick a mode up to `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` (default `read_only`). Writing and shell access are opt-in on the server, so a remote caller cannot grant themselves more.
+- **The server operator sets a ceiling.** Callers can only pick a mode up to `TASKWEAVE_MAX_PERMISSION_MODE` (default `read_only`). Writing and shell access are opt-in on the server, so a remote caller cannot grant themselves more.
 - **`full_repository` runs repository-defined code** (tests, build scripts, git hooks) with your OS user's rights. It is not contained. Read the limits in [docs/permission-modes.md](docs/permission-modes.md) before enabling it.
 - **CLI tool restrictions are not an OS sandbox.** The bridge limits Claude through CLI flags. That reduces risk; it does not isolate Claude from your machine. For untrusted callers, run the bridge in a container or as a dedicated low-privilege OS user, with a workspace that holds nothing sensitive.
-- **Fixed workspace.** Claude always runs with its working directory set to `CLAUDE_BRIDGE_WORKSPACE`. A prompt cannot choose it. Claude can still reach files outside it if the OS allows (see the point above).
-- **HTTP is always authenticated.** `--transport http` refuses to start without `CLAUDE_BRIDGE_AUTH_TOKEN` (16+ characters). Use TLS (a tunnel or reverse proxy) for anything beyond localhost.
+- **Fixed workspace.** Claude always runs with its working directory set to `TASKWEAVE_WORKSPACE`. A prompt cannot choose it. Claude can still reach files outside it if the OS allows (see the point above).
+- **Job data is outside the workspace.** `TASKWEAVE_JOBS_DIR` must not be the workspace or nested inside it; startup rejects that configuration. Prompts, reports, artifacts and attachment bytes therefore do not appear in Claude's working tree, and a workspace scan cannot turn them into provider-visible files.
+- **HTTP is always authenticated.** `--transport http` refuses to start without `TASKWEAVE_AUTH_TOKEN` (16+ characters). Use TLS (a tunnel or reverse proxy) for anything beyond localhost.
 - **Prompts cost money.** Every job is a real Claude session billed to the signed-in account. Even a trivial prompt costs a few cents because the CLI sends a large system prompt.
-- Secrets are redacted from logs and returned stderr. Prompts are never logged. Claude receives a scrubbed environment: `CLAUDE_BRIDGE_*`, `GIT_*`, cloud/provider credentials and anything named `*_KEY`, `*_TOKEN`, `*_SECRET` or `*_PASSWORD` are removed (`ANTHROPIC_*` and `CLAUDE_CODE_*` are kept; add others with `CLAUDE_BRIDGE_PASS_ENV`).
+- Secrets are redacted from logs and returned stderr. Prompts are never logged. Claude receives a scrubbed environment: `TASKWEAVE_*`, `CLAUDE_BRIDGE_*`, `MODEL_CLI_*`, `GIT_*`, cloud/provider credentials and anything named `*_KEY`, `*_TOKEN`, `*_SECRET` or `*_PASSWORD` are removed (`ANTHROPIC_*` and `CLAUDE_CODE_*` are kept; add others with `TASKWEAVE_PASS_ENV`).
 - **The Claude CLI must support the restriction flags** (`--restricted`, `--strict-mcp-config`, `--permission-prompts`, ...). If it does not, jobs fail with `cli_missing_required_flags` instead of running unrestricted. Verified with CLI 2.1.286.
 
 ## Requirements
 
 - Python 3.10+
 - [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) installed and signed in. Check with `claude -p "say hi"`.
-- **Windows:** use the native `claude.exe`. A `.cmd`/`.bat` shim (for example from an npm install) is rejected, because `cmd.exe` truncates multi-line prompts and allows command injection. If `claude` on your PATH is a shim, set `CLAUDE_BIN` to the real `claude.exe`.
+- **Windows:** use the native `claude.exe`. A `.cmd`/`.bat` shim (for example from an npm install) is rejected, because `cmd.exe` truncates multi-line prompts and allows command injection. If `claude` on your PATH is a shim, set `TASKWEAVE_CLAUDE_BIN` to the real `claude.exe`.
 
 ## Install
 
-```bash
-uvx claude-research-bridge --help      # run without installing
-pip install claude-research-bridge     # or install
+**TaskWeave is not published on PyPI or any other public package index.** `pip install taskweave-mcp` and `uvx taskweave-mcp` do not work yet. Install it from a wheel file (`taskweave_mcp-<version>-py3-none-any.whl`) that you were given or built yourself, into a virtual environment of its own.
+
+Windows (PowerShell; the folder is an example, use any folder you like):
+
+```powershell
+py -3.12 -m venv C:\TaskWeave\venv
+C:\TaskWeave\venv\Scripts\python.exe -m pip install C:\path\to\taskweave_mcp-0.1.0-py3-none-any.whl
+C:\TaskWeave\venv\Scripts\taskweave.exe --version
 ```
 
-> Until the first release is published, run from a checkout: `uvx --from . claude-research-bridge --help`.
+macOS / Linux:
+
+```bash
+python3 -m venv ~/taskweave/venv
+~/taskweave/venv/bin/python -m pip install /path/to/taskweave_mcp-0.1.0-py3-none-any.whl
+~/taskweave/venv/bin/taskweave --version
+```
+
+`--version` prints `taskweave 0.1.0`. This installs the commands `taskweave` (also available as `taskweave-mcp`) and `taskweave-viewer`.
+
+To build the wheel from a checkout: `python -m pip install build`, then `python -m build` (the wheel lands in `dist/`). To run straight from a checkout without building: `uvx --from . taskweave --help`.
+
+After a release is published on PyPI (not yet), `uvx taskweave-mcp --help` and `pip install taskweave-mcp` will also work.
+
+## Upgrading from claude-research-bridge
+
+TaskWeave was previously known as `claude-research-bridge`, and some local setups still use that name. Nothing breaks immediately: the old names keep working for at least one release, and the old commands print a one-line notice on stderr (never on stdout, so MCP clients are unaffected) before running as usual.
+
+| Before | Now |
+|---|---|
+| the earlier install name, `uvx claude-research-bridge` or `pip install claude-research-bridge` | the `taskweave-mcp` wheel (see [Install](#install)) |
+| command `claude-research-bridge` | `taskweave` (or `taskweave-mcp`) |
+| command `claude-research-bridge-viewer` | `taskweave-viewer` |
+| `python -m claude_research_bridge`, `import claude_research_bridge` | `python -m taskweave_mcp`, `import taskweave_mcp` (the old names still work; importing the old module name raises a `DeprecationWarning`) |
+| settings `CLAUDE_BRIDGE_*`, `CLAUDE_BIN`, `MODEL_CLI_*` | `TASKWEAVE_*` (see [Configuration](#configuration)) |
+| job folder `claude-research-bridge` | new installs use `taskweave`; an existing folder is kept (see "Where jobs are stored") |
+| MCP client config entry | use any name you like for the entry; point its command at the installed `taskweave` command (the server reports its name as "TaskWeave" and its own version) |
+
+Update your MCP client configuration and scripts when convenient. The deprecated names will be removed in a later release, which will be announced in the release notes first.
 
 ## Configuration
 
@@ -51,25 +94,55 @@ All settings are environment variables (a `.env.example` is provided; the bridge
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CLAUDE_BRIDGE_WORKSPACE` | **required** | Directory Claude runs in. Must exist. |
-| `CLAUDE_BIN` | `claude` from `PATH` | Path to the Claude CLI. |
-| `CLAUDE_BRIDGE_JOBS_DIR` | per-user data dir | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, ...) are stored. Keep it outside the workspace. |
-| `CLAUDE_BRIDGE_MAX_CONCURRENT` | `1` | Jobs running at once. Others wait as `queued`. |
-| `CLAUDE_BRIDGE_MAX_QUEUE` | `20` | Jobs allowed to wait; further submissions are rejected. |
-| `CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS` | `1800` | Hard limit per job, enforced by a background watchdog. |
-| `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` | `read_only` | Highest mode any caller may request: `read_only`, `read_write` or `full_repository`. **See Permission modes.** |
-| `CLAUDE_BRIDGE_ALLOW_WEB` | `false` | `true` adds `WebSearch` and `WebFetch` to every mode. Web fetches can carry data out in URLs, so it is off by default. |
-| `CLAUDE_BRIDGE_PASS_ENV` | empty | Comma-separated environment variable names to pass to Claude despite scrubbing (for example Bedrock/Vertex credentials). |
-| `CLAUDE_BRIDGE_ALLOW_EDITS` | unset | **Deprecated.** `true` now means `CLAUDE_BRIDGE_MAX_PERMISSION_MODE=read_write` (file edits only; it no longer grants shell access). Ignored when the new variable is set. |
-| `CLAUDE_BRIDGE_AUTH_TOKEN` | unset | Bearer token. Required for `--transport http`. |
-| `CLAUDE_BRIDGE_MAX_PROMPT_CHARS` | `12000` | Longest accepted prompt. |
-| `CLAUDE_BRIDGE_MAX_RESULT_CHARS` | `30000` | Report size returned through MCP; longer reports are cut with a marker that points to `report.txt` on disk. |
-| `CLAUDE_BRIDGE_MAX_JOBS` | `200` | Jobs retained on disk. |
-| `CLAUDE_BRIDGE_RETENTION_DAYS` | `14` | Finished jobs older than this are deleted (`0` keeps everything). |
+| `TASKWEAVE_WORKSPACE` | **required** | Directory Claude runs in. Must exist. |
+| `TASKWEAVE_CLAUDE_BIN` | `claude` from `PATH` | Path to the Claude CLI. |
+| `TASKWEAVE_PROVIDER` | `claude` | Provider for new jobs. Only `claude` is enabled in this release. |
+| `TASKWEAVE_JOBS_DIR` | per-user data dir (see "Where jobs are stored") | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, artifacts, ...) are stored. It **must not** be inside the workspace; startup rejects that configuration. |
+| `TASKWEAVE_MAX_CONCURRENT` | `1` | Jobs running at once. Others wait as `queued`. |
+| `TASKWEAVE_MAX_QUEUE` | `20` | Jobs allowed to wait; further submissions are rejected. |
+| `TASKWEAVE_JOB_TIMEOUT_SECONDS` | `1800` | Hard limit per job, enforced by a background watchdog. |
+| `TASKWEAVE_MAX_PERMISSION_MODE` | `read_only` | Highest mode any caller may request: `read_only`, `read_write` or `full_repository`. **See Permission modes.** |
+| `TASKWEAVE_ALLOW_WEB` | `false` | `true` adds `WebSearch` and `WebFetch` to every mode. Web fetches can carry data out in URLs, so it is off by default. |
+| `TASKWEAVE_PASS_ENV` | empty | Comma-separated environment variable names to pass to Claude despite scrubbing (for example Bedrock/Vertex credentials). |
+| `MODEL_CLI_MAX_PERMISSION_MODE`, `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` | unset | **Deprecated.** Older names for the permission ceiling; must agree with every other permission setting supplied. |
+| `MODEL_CLI_ALLOW_EDITS`, `CLAUDE_BRIDGE_ALLOW_EDITS` | unset | **Deprecated boolean aliases.** `true` means `read_write`; `false` means `read_only`. |
+| `TASKWEAVE_AUTH_TOKEN` | unset | Bearer token. Required for `--transport http`. |
+| `TASKWEAVE_MAX_PROMPT_CHARS` | `12000` | Longest accepted prompt. |
+| `TASKWEAVE_MAX_RESULT_CHARS` | `30000` | Report size returned through MCP; longer reports are cut and end with `[TRUNCATED: showing <N> of <M> characters. Full report: report.txt in the job directory.]`. Clients must treat that marker as literal text, not report content. |
+| `TASKWEAVE_MAX_INLINE_ARTIFACT_BYTES` | `1000000` | Raw artifact bytes eligible for inline retrieval. |
+| `TASKWEAVE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES` | `2000000` | Maximum actual returned JSON bytes, including Base64 expansion and metadata. |
+| `TASKWEAVE_MAX_JOBS` | `200` | Jobs retained on disk. |
+| `TASKWEAVE_RETENTION_DAYS` | `14` | Finished jobs older than this are deleted (`0` keeps everything). |
+
+**Older setting names.** Every setting above except the permission ones was previously `CLAUDE_BRIDGE_<NAME>` (for example `CLAUDE_BRIDGE_WORKSPACE`), and `TASKWEAVE_CLAUDE_BIN` was `CLAUDE_BIN`. The old names still work for now. `CLAUDE_BIN` is accepted without a warning; every other old name prints a deprecation warning at startup. If both an old and a new name are set:
+
+- for ordinary limits (concurrency, timeouts, sizes, retention), the `TASKWEAVE_` value is used;
+- for settings that control access or what runs (`WORKSPACE`, `JOBS_DIR`, `AUTH_TOKEN`, `PASS_ENV`, `ALLOW_WEB`, `PROVIDER`, `CLAUDE_BIN`), different values are an error and startup stops. Equal values are accepted. Remove the old name to fix it. Values are never printed in these messages. A `TASKWEAVE_` name from this list that is present but empty (for example `TASKWEAVE_ALLOW_WEB=`) is also an error, so that an empty value can never quietly fall back to a leftover old name; remove the variable or give it a value. For ordinary limits, an empty value still counts as unset.
+
+All explicitly supplied permission settings are constraints, not precedence rules: `TASKWEAVE_MAX_PERMISSION_MODE` and the four deprecated names above must resolve to the same mode or startup fails closed. Explicit empty or whitespace-only permission values are errors; remove unused legacy variables rather than leaving them blank.
+
+TaskWeave's own settings (anything starting with `TASKWEAVE_`, `CLAUDE_BRIDGE_` or `MODEL_CLI_`) are never passed to Claude, and `TASKWEAVE_PASS_ENV` cannot re-enable them.
 
 Generate a token with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
-Command line: `claude-research-bridge --transport stdio|http [--host 127.0.0.1] [--port 8080]` (stdio is the default; the HTTP endpoint is `/mcp`).
+**Where jobs are stored.** If you do not set `TASKWEAVE_JOBS_DIR`, jobs go in the per-user data folder `taskweave` (on Windows `%LOCALAPPDATA%\taskweave\jobs`). Earlier versions used a folder named `claude-research-bridge` instead. To keep your existing jobs visible, the rules are:
+
+| `taskweave\jobs` | `claude-research-bridge\jobs` | Used |
+|---|---|---|
+| missing | missing | `taskweave` (created when the server starts) |
+| exists | missing | `taskweave` |
+| missing | exists | the original folder, with a notice |
+| exists, holds no jobs | exists, holds jobs | the original folder, with a notice |
+| exists (with or without jobs) | exists, holds no jobs | `taskweave` |
+| exists, holds jobs | exists, holds jobs | **startup stops**: set `TASKWEAVE_JOBS_DIR` to the one you want |
+
+A folder "holds jobs" if it contains at least one job folder (a 32-character hexadecimal name). TaskWeave never moves, merges or deletes job folders, and an explicit `TASKWEAVE_JOBS_DIR` (or the older `CLAUDE_BRIDGE_JOBS_DIR`) is always used as given. The viewer follows the same rules.
+
+Resource limits are configurable with `TASKWEAVE_MAX_STDOUT_BYTES` (default 10,000,000), `TASKWEAVE_MAX_STDERR_BYTES` (1,000,000), `TASKWEAVE_MAX_ARTIFACTS` (50), `TASKWEAVE_MAX_ARTIFACT_BYTES` (25,000,000), `TASKWEAVE_MAX_TOTAL_ARTIFACT_BYTES` (50,000,000), `TASKWEAVE_MAX_INLINE_ARTIFACT_BYTES` (1,000,000 raw bytes), and `TASKWEAVE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES` (2,000,000 bytes of the actual returned JSON, including Base64 expansion and response metadata). Attachment limits are `TASKWEAVE_MAX_ATTACHMENTS` (10), `TASKWEAVE_MAX_ATTACHMENT_BYTES` (10 MiB), `TASKWEAVE_MAX_TOTAL_ATTACHMENT_BYTES` (25 MiB), and `TASKWEAVE_MAX_ATTACHMENT_FILENAME_CHARS` (120).
+
+These output limits are intentional. `stdout` or `stderr` above its capture limit fails the job with `output_limit_exceeded`; the file is truncated with a visible marker and the job is never reported as a success. If the file cannot be inspected or truncated (for example it is locked), the job records `output_truncation_error` / `output_inspection_failed` and a completed run is downgraded rather than reported successful. An artifact over either inline limit returns the documented `too_large` shape with `content: null`; it is not silently shortened. If `report.txt` cannot be written, the job ends `failed` with reason `report_write_failed` and reports `report_persisted: false` / `report_persistence_error` instead of a false success.
+
+Command line: `taskweave --transport stdio|http [--host 127.0.0.1] [--port 8080]` (stdio is the default; the HTTP endpoint is `/mcp`).
 
 ## Permission modes
 
@@ -85,7 +158,7 @@ start_research_job(prompt, permission_mode="read_only")   # permission_mode is o
 | `read_write` | Everything in `read_only`, plus create new files and edit existing ones (`Write`, `Edit`) inside the workspace. | Run any command or git; delete, rename or move files; write to `.git/` or `.claude/`. Note: `Write` can overwrite and `Edit` can empty an existing file, which the CLI cannot tell apart from a normal edit. |
 | `full_repository` | Everything in `read_write`, plus a fixed allow-list of shell commands: local git (`status diff log show branch add commit rm mv checkout switch restore stash clean`) and test/build tools (`pytest`, `npm test/run build/run lint`, `cargo test/build/check`, `go test/build/vet`, `dotnet test/build`). Delete, rename and move tracked files with `git rm` / `git mv`. | Push, fetch, pull, clone, change git config, install dependencies, use the network, run `rm`/`mv`/`cp`, shells or any command not on the list. |
 
-A request is rejected before anything starts when the mode is not one of the three exact values, or when it is above `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`. The chosen mode is returned by `start_research_job`, `check_research_job`, `get_research_result` and `list_research_jobs`, and stored in `metadata.json`.
+A request is rejected before anything starts when the mode is not one of the three exact values, or when it is above `TASKWEAVE_MAX_PERMISSION_MODE`. The chosen mode is returned by `start_research_job`, `check_research_job`, `get_research_result` and `list_research_jobs`, and stored in `metadata.json`.
 
 How it is enforced (details, full tool matrix and limits: [docs/permission-modes.md](docs/permission-modes.md)):
 
@@ -110,26 +183,26 @@ Add to `claude_desktop_config.json`:
 ```json
 {
   "mcpServers": {
-    "claude-research-bridge": {
-      "command": "uvx",
-      "args": ["claude-research-bridge"],
+    "taskweave": {
+      "command": "/absolute/path/to/venv/bin/taskweave",
+      "args": ["--transport", "stdio"],
       "env": {
-        "CLAUDE_BRIDGE_WORKSPACE": "/absolute/path/to/workspace",
-        "CLAUDE_BIN": "/absolute/path/to/claude"
+        "TASKWEAVE_WORKSPACE": "/absolute/path/to/workspace",
+        "TASKWEAVE_CLAUDE_BIN": "/absolute/path/to/claude"
       }
     }
   }
 }
 ```
 
-Setting `CLAUDE_BIN` explicitly is recommended because desktop apps often start with a smaller `PATH` than your shell.
+`command` is the `taskweave` command from your [install](#install) (on Windows, `C:\\TaskWeave\\venv\\Scripts\\taskweave.exe`, with doubled backslashes inside JSON). Setting `TASKWEAVE_CLAUDE_BIN` explicitly is recommended because desktop apps often start with a smaller `PATH` than your shell.
 
 ## Use remotely (HTTP behind a tunnel)
 
 ```bash
-export CLAUDE_BRIDGE_WORKSPACE=/absolute/path/to/workspace
-export CLAUDE_BRIDGE_AUTH_TOKEN=<long random token>
-claude-research-bridge --transport http --host 127.0.0.1 --port 8080
+export TASKWEAVE_WORKSPACE=/absolute/path/to/workspace
+export TASKWEAVE_AUTH_TOKEN=<long random token>
+taskweave --transport http --host 127.0.0.1 --port 8080
 ```
 
 Safe exposure checklist:
@@ -137,70 +210,343 @@ Safe exposure checklist:
 1. Keep the bridge bound to `127.0.0.1` and let the tunnel/reverse proxy connect to it locally.
 2. The tunnel or proxy must provide HTTPS. The bearer token is only as private as the connection carrying it.
 3. Your MCP client must send `Authorization: Bearer <token>` on every request. If a client cannot send a custom header, do not expose the bridge without another authentication layer in front of it.
-4. Leave `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` at `read_only` unless you fully trust every caller.
+4. Leave `TASKWEAVE_MAX_PERMISSION_MODE` at `read_only` unless you fully trust every caller.
 5. Rotate the token if it may have leaked. Binding to a non-loopback host is allowed (with a token), but prefer the loopback-plus-tunnel setup.
 
 The bridge does not include or configure any tunnel. Any tunnel client or reverse proxy that forwards HTTPS to `http://127.0.0.1:8080/mcp` works; treat tunnel IDs and keys as your own secrets and never commit them.
+
+## Connect TaskWeave to ChatGPT using the OpenAI tunnel client (Windows)
+
+This connects ChatGPT to TaskWeave on your own Windows PC without opening an inbound port:
+
+```text
+ChatGPT ──► OpenAI ◄── tunnel-client (on your PC, outbound HTTPS only) ──stdio──► taskweave ──► claude.exe
+```
+
+The OpenAI tunnel client starts TaskWeave itself and talks to it over **stdio**, so you do not need `--transport http` or `TASKWEAVE_AUTH_TOKEN` for this setup. There are two separate pieces, and you need both:
+
+1. **The tunnel runtime on your PC** (`tunnel-client run`). A healthy tunnel does **not** create anything in ChatGPT by itself.
+2. **A custom MCP connector in ChatGPT** that uses that tunnel. You create it once, by hand, while the tunnel is running.
+
+These steps were tested on Windows 11 with tunnel-client 0.0.17. OpenAI's pages and ChatGPT's menu labels change over time, so when they differ from this guide, follow the official documentation: [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) and the [openai/tunnel-client](https://github.com/openai/tunnel-client) repository. `tunnel-client.exe help quickstart` and `tunnel-client.exe help troubleshooting` print the current links and commands for the version you have.
+
+### Prerequisites
+
+- **TaskWeave** installed in its own virtual environment (see [Install](#install)). This guide uses `C:\TaskWeave\venv`.
+- **Claude Code** installed and signed in, as the native `claude.exe` (not a `.cmd` shim). `claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."` prints `BRIDGE_JOB_OK`.
+- **The OpenAI tunnel client**: `tunnel-client.exe` from the [openai/tunnel-client releases](https://github.com/openai/tunnel-client), kept in the same folder as the `cloudflared.exe` that ships with it.
+- **On the OpenAI Platform (organization settings):** a tunnel, whose **tunnel ID** you can see in Tunnels management, and a **runtime API key** for the tunnel client. Running the tunnel client and selecting the tunnel in ChatGPT need the *Tunnels Read + Use* permissions; creating or editing a tunnel needs *Tunnels Read + Manage*. An organization owner or RBAC administrator grants these. A new role can take up to 30 minutes to take effect.
+- **In ChatGPT:** a plan and workspace in which you are allowed to add custom MCP servers. Which plans offer this, and whether a workspace admin has to allow it, is decided by OpenAI and your admin; check the official guide. The tunnel must be associated with that ChatGPT workspace, not only with a Platform organization.
+- **A dedicated folder for the first test.** This guide uses:
+
+  ```text
+  C:\TaskWeave\
+    venv\                    TaskWeave's virtual environment (from Install)
+    taskweave-stdio.cmd      the launcher (Step 2)
+    workspace\               a DISPOSABLE folder Claude may read; create it now
+    jobs\                    job folders; created on first start
+    taskweave-stderr.log     TaskWeave's warnings and errors; created on first start
+  ```
+
+  Put one harmless file in it, for example `C:\TaskWeave\workspace\readme.txt` containing `hello from the disposable workspace`. Do not point the first test at a real project.
+
+### Step 1: Verify TaskWeave locally
+
+```powershell
+C:\TaskWeave\venv\Scripts\taskweave.exe --version
+C:\TaskWeave\venv\Scripts\taskweave.exe --help
+```
+
+**Success:** `taskweave 0.1.0`, and the help lists `--transport {stdio,http}`.
+
+Now run one MCP handshake over stdio by hand. Paste this into the same PowerShell window; it sends `initialize` and `tools/list` and prints what TaskWeave writes to stdout:
+
+```powershell
+$env:TASKWEAVE_WORKSPACE = "C:\TaskWeave\workspace"
+$env:TASKWEAVE_JOBS_DIR = "C:\TaskWeave\jobs"
+$mcpCheck = @(
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}',
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+)
+$out = $mcpCheck | C:\TaskWeave\venv\Scripts\taskweave.exe --transport stdio
+$out.Count
+($out[0] | ConvertFrom-Json).result.serverInfo
+($out[1] | ConvertFrom-Json).result.tools.name
+Remove-Item Env:TASKWEAVE_WORKSPACE, Env:TASKWEAVE_JOBS_DIR
+```
+
+**Success:** `2` (exactly two lines on stdout), `name TaskWeave` with `version 0.1.0`, and the eight tool names. TaskWeave writes **only MCP messages to stdout**; its warnings and errors go to stderr, so they appear in the console here but are not part of `$out`. If `$out` holds anything other than JSON lines, the MCP client will fail to parse it.
+
+**If it fails:** a configuration problem prints `Invalid TaskWeave configuration:` with every problem listed (for example a missing workspace or `claude.exe` not found) and exits with code 2. Fix those first. Nothing in the later steps can work until this one does.
+
+### Step 2: Create the launcher
+
+The tunnel client starts exactly one command and TaskWeave reads its settings from environment variables, so a small `.cmd` file sets them in one place. Copy [`examples/windows/taskweave-stdio.cmd`](examples/windows/taskweave-stdio.cmd) to `C:\TaskWeave\taskweave-stdio.cmd`. It contains:
+
+```bat
+@echo off
+rem TaskWeave stdio launcher for MCP clients that start a command (such as the OpenAI tunnel client).
+rem Print NOTHING to stdout in this file: stdout carries the MCP protocol.
+rem Copy this file into the folder that holds your TaskWeave venv, then adapt the values below.
+setlocal
+set "ROOT=%~dp0"
+
+rem The only folder Claude works in. It must already exist. Use a disposable folder for the first test.
+set "TASKWEAVE_WORKSPACE=%ROOT%workspace"
+rem Job folders (prompts, reports, metadata). Created if missing. Must not be inside the workspace.
+set "TASKWEAVE_JOBS_DIR=%ROOT%jobs"
+rem Uncomment and set when claude.exe is not on the PATH this launcher sees. Use the native claude.exe, not a .cmd shim.
+rem set "TASKWEAVE_CLAUDE_BIN=C:\path\to\claude.exe"
+rem Highest mode any caller may request: read_only, read_write or full_repository. Start with read_only.
+set "TASKWEAVE_MAX_PERMISSION_MODE=read_only"
+set "TASKWEAVE_MAX_CONCURRENT=1"
+set "TASKWEAVE_JOB_TIMEOUT_SECONDS=1800"
+
+rem Startup errors and warnings (stderr) are appended to a log file next to this launcher.
+"%ROOT%venv\Scripts\taskweave.exe" --transport stdio 2>>"%ROOT%taskweave-stderr.log"
+exit /b %ERRORLEVEL%
+```
+
+- `%~dp0` is the launcher's own folder, so the paths stay correct wherever you put `C:\TaskWeave`. Adapt the folder names and values to your setup; none of them are required defaults.
+- **Keep `TASKWEAVE_MAX_PERMISSION_MODE=read_only` for the first run.** It is the most any ChatGPT user of this connector can request (see [Permission modes](#permission-modes)).
+- `@echo off` and the absence of any `echo` matter: anything the launcher prints to stdout corrupts the MCP stream.
+- stderr goes to `taskweave-stderr.log`, because the tunnel client may not show it anywhere you will look.
+- TaskWeave reads these settings only when it starts. After you edit the launcher, restart the tunnel client.
+
+Run the Step 1 check again through the launcher, exactly the way the tunnel client will start it (note the forward slashes):
+
+```powershell
+$out = $mcpCheck | cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd
+$out.Count
+```
+
+**Success:** `2`, as in Step 1. **If it prints `0`:** read `C:\TaskWeave\taskweave-stderr.log`. **If it prints more than `2`:** something in the launcher is echoing to stdout.
+
+### Step 3: Configure and validate the tunnel
+
+**3a. Provide the runtime API key without writing it into a file.** The profile refers to the key by environment variable name only. In the PowerShell window you will run the tunnel client from:
+
+```powershell
+$env:CONTROL_PLANE_API_KEY = Read-Host -MaskInput "Runtime API key"   # PowerShell 7; in Windows PowerShell 5.1 drop -MaskInput
+```
+
+This lasts only for that window. Use the runtime key, never an admin key. The tunnel client also accepts `file:C:/path/to/key.txt` instead of `env:...` if you prefer a file that only your account can read. Never put a literal key in a profile, a launcher, a script you share or a repository.
+
+**3b. Create the profile.** Use the stdio sample and your tunnel ID:
+
+```powershell
+cd C:\path\to\tunnel-client
+.\tunnel-client.exe init --sample sample_mcp_stdio_local --profile taskweave --tunnel-id <your-tunnel-id> --mcp-command "cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd"
+```
+
+`init` prints where it saved the profile (on Windows, under `%APPDATA%\tunnel-client\`). The relevant parts look like this, with your own tunnel ID:
+
+```yaml
+config_version: 1
+control_plane:
+  base_url: "https://api.openai.com"
+  tunnel_id: "tunnel_<your-tunnel-id>"
+  api_key: "env:CONTROL_PLANE_API_KEY"
+health:
+  listen_addr: "127.0.0.1:8080"
+admin_ui:
+  open_browser: false
+log:
+  level: info
+  format: json
+mcp:
+  commands:
+    - channel: main
+      command: "cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd"
+```
+
+**Windows paths in `command`: use forward slashes.** The tunnel client splits `command` the way a Unix shell does, where `\` is an escape character, so `C:\TaskWeave\taskweave-stdio.cmd` reaches Windows as `C:TaskWeavetaskweave-stdio.cmd` and fails with *"is not recognized as an internal or external command"*. `C:/TaskWeave/taskweave-stdio.cmd` works. For a path with spaces, put double quotes around the path inside the command, for example `--mcp-command 'cmd.exe /d /c "C:/My Tools/TaskWeave/taskweave-stdio.cmd"'` (in PowerShell). `cmd.exe /d` skips any AutoRun commands configured for `cmd.exe`, which could otherwise print to stdout. One launcher is enough; a second wrapper `.cmd` that `call`s the first one is not needed.
+
+The health listener `127.0.0.1:8080` belongs to the tunnel client (it has nothing to do with TaskWeave's own HTTP port, which this setup does not use). Keep it on `127.0.0.1`: do not change it to `:8080` or `0.0.0.0`, and do not enable remote UI access. If port 8080 is already in use, pick another loopback port.
+
+**3c. Optional: dry-run the command through the tunnel client, offline.** `tunnel-client dev proxy` runs an in-memory control plane on your PC, so it needs no key, no tunnel ID and no network. It starts TaskWeave with the same command-splitting rules as the real tunnel:
+
+```powershell
+.\tunnel-client.exe dev proxy --mcp-command "cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd" --print-json --duration 60s
+```
+
+It prints JSON with an `mcp_url`. In a second PowerShell window:
+
+```powershell
+'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}' | Set-Content -NoNewline init.json
+curl.exe -s -X POST "<mcp_url from the JSON>" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" --data-binary "@init.json"
+```
+
+**Success:** a JSON reply containing `"serverInfo":{"name":"TaskWeave","version":"0.1.0"}`. A `502 Bad Gateway`, or a log line saying `stdio MCP command failed`, means the command could not start: check the slashes, the launcher path and `taskweave-stderr.log`.
+
+**3d. Validate the profile:**
+
+```powershell
+.\tunnel-client.exe doctor --profile taskweave --explain
+```
+
+**Success:** every check passes. `--explain` says why a failed check matters and what to change. Typical failures: the key variable is not set in this window, the tunnel ID is wrong, or the key's owner lacks *Tunnels Read + Use*.
+
+**3e. Start the tunnel and check its health.** Keep this window open for as long as ChatGPT should reach TaskWeave:
+
+```powershell
+.\tunnel-client.exe run --profile taskweave
+```
+
+From another window:
+
+```powershell
+curl.exe -fsS http://127.0.0.1:8080/healthz                  # liveness: the tunnel client process is up
+curl.exe -fsS http://127.0.0.1:8080/readyz                   # readiness: startup checks have passed
+curl.exe -fsS "http://127.0.0.1:8080/health?details=true"    # MCP, polling and queue details
+.\tunnel-client.exe health --port 8080
+```
+
+**Success:** `/healthz` and `/readyz` both return HTTP 200. The local admin UI at `http://127.0.0.1:8080/ui` shows status, channel routing and logs. With a stdio command the tunnel can report ready before ChatGPT has made its first call; that is normal.
+
+**If it is not ready:** look at the `run` window and the admin UI, export the recent (redacted) logs with `curl.exe -fsSJO "http://127.0.0.1:8080/api/logs/export?minutes=30"`, and read `C:\TaskWeave\taskweave-stderr.log`. **If TaskWeave exits, the tunnel client shuts itself down** (its log says `stdio MCP command failed; requesting tunnel-client shutdown`); the reason is in `taskweave-stderr.log`, usually a configuration error from Step 1.
+
+### Step 4: Create the ChatGPT connector
+
+Do this while `tunnel-client run` is running and `/readyz` returns 200. Follow the current [official steps](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels); at the time of writing they are:
+
+1. Open ChatGPT's connector settings (`https://chatgpt.com/#settings/Connectors`; the section may be named Connectors, Apps or Plugins).
+2. Add a custom MCP server (connector).
+3. Under **Connection**, choose **Tunnel**, then select your tunnel from the list or paste its tunnel ID.
+4. TaskWeave over stdio does not use OAuth, so no MCP authentication needs to be configured for it.
+5. Read the risk warning, confirm it, and create the connector.
+
+**Success:** the connector shows the eight TaskWeave tools (`start_research_job`, `check_research_job`, `get_research_result`, `cancel_research_job`, `list_research_jobs`, `list_job_artifacts`, `get_job_artifact`, `list_providers`).
+
+The tunnel ID identifies your tunnel. It is not a credential: using the tunnel needs the runtime key and organization permissions. Still, treat it as private configuration and do not publish it. The runtime API key **is** a secret.
+
+| Problem | What to check |
+|---|---|
+| No option to add a custom MCP server | Your plan or workspace does not allow custom MCP connectors, or an admin has not enabled them. Ask your workspace admin; see the official guide for which plans support it. |
+| Your tunnel is not in the list | The tunnel is associated with the wrong ChatGPT workspace (a tunnel tied only to a personal Platform organization does not appear in a business workspace; add the workspace in Platform tunnel settings). You lack *Tunnels Use*. You selected a different Platform organization. Role changes can take up to 30 minutes. |
+| "Tunnels access required" | Confirm the Platform organization, then ask an owner or RBAC administrator for the role. |
+| Discovery fails, or no tools appear | `tunnel-client run` has stopped, or `/readyz` is not 200. Rerun `doctor --profile taskweave --explain`. Check `taskweave-stderr.log`. |
+| Old or missing tools after an upgrade | Refresh or reconnect the connector in ChatGPT so it reloads the tool list. |
+
+### Step 5: Run a safe end-to-end test
+
+Ask ChatGPT, in plain words, to use the TaskWeave tools. For example:
+
+1. **Tools are there.** "List the TaskWeave tools you can use." All eight appear.
+2. **Start a read-only job.** "Use TaskWeave `start_research_job` with the prompt: *Read readme.txt in the workspace and summarize it in one sentence. Do not modify anything.*" It returns a `job_id` within seconds, with `permission_mode: read_only`.
+3. **Poll.** "Check that job until it is no longer queued or running." It ends `completed`. Each call returns quickly; the job runs in the background.
+4. **Get the result.** "Get the result of that job." Expect `status: completed`, `return_code: 0`, a report that summarizes the file, `report_persisted: true` and `artifacts_finalized: true`. On disk, `C:\TaskWeave\jobs\<job_id>\` holds `metadata.json`, `prompt.txt`, `stdout.txt`, `stderr.txt`, `report.txt` and `artifacts.json`.
+5. **Cancel.** Start another read-only job with a longer task (for example "*Read every file in the workspace and write a detailed report*"), then immediately ask ChatGPT to cancel it. Expect `status: cancelled`, `reason: cancelled_by_user`, `termination_pending: false`, and a persisted report. If the job finished before the cancel arrived, it stays `completed`; that is not an error.
+6. **Write access (optional, test instance only).** Only on a disposable instance, and only if you deliberately want to test writes: set `TASKWEAVE_MAX_PERMISSION_MODE=read_write` in the launcher and restart the tunnel client. Ask for a job with `permission_mode: "read_write"` that creates `taskweave-write-smoke-test.txt` containing one known line, then a `read_only` job that reads it back. Afterwards set the ceiling back to `read_only` and restart the tunnel client again.
+7. **What the modes mean.** A job asks for a mode (`permission_mode`, default `read_only`); the operator's launcher sets the **ceiling** (`TASKWEAVE_MAX_PERMISSION_MODE`). A request above the ceiling is rejected before any job is created, with `permission_mode 'read_write' is not permitted on this server (maximum: 'read_only')`. That is the control working, not a fault. Raising the ceiling lets **every** user of the connector request that mode. `read_write` means Claude may create and edit files inside the workspace. It does not mean shell access, deleting, renaming or moving files, or access outside the workspace, and it is not an OS sandbox (see the Security section at the top of this README).
+
+**Keep one server process for a job's whole life.** The tunnel client starts TaskWeave once and keeps it running, so polls from later ChatGPT messages reach the same server. If you script your own tests, keep one MCP session open for start, polling and result. A test that starts a fresh server for every call can kill the job it just started: the MCP Python SDK's stdio client, for example, ends the server's whole process tree on Windows when its session closes. The next server then correctly reports that job as `failed` with reason `server_restarted`. Restarting the tunnel client itself does not do this: in testing, a job that was running when the tunnel client stopped kept running and was re-attached by the next TaskWeave process.
+
+### Troubleshooting by layer (Windows and ChatGPT)
+
+Work from the top down and do not move on until a layer works.
+
+| Layer | How to check | Success looks like | If it fails |
+|---|---|---|---|
+| 1. Claude CLI and sign-in | `claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."` and `where claude` | `BRIDGE_JOB_OK`; `where` lists a `claude.exe` | Sign in again, or install the native CLI. Set `TASKWEAVE_CLAUDE_BIN` to `claude.exe` if only a `.cmd` shim is on `PATH`. |
+| 2. TaskWeave MCP startup | Step 1 handshake | 2 JSON lines, `TaskWeave` `0.1.0`, eight tools | Fix every item under `Invalid TaskWeave configuration:` (exit code 2). |
+| 3. Launcher and stdout/stderr | Step 2 handshake through `cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd` | The same 2 lines | `0` lines: read `taskweave-stderr.log`. More lines: something echoes to stdout. |
+| 4. Tunnel: profile, key, health, logs | `doctor --profile taskweave --explain`, then `run`, `/healthz`, `/readyz`, `/ui` | All checks pass; both endpoints return 200 | Key variable unset in this window, wrong tunnel ID, missing *Tunnels Read + Use*, backslashes in `command`, port 8080 in use. If the tunnel client stops by itself, read `taskweave-stderr.log`. |
+| 5. ChatGPT connector | Step 4 | Connector created; eight tools listed | Plan or workspace permissions, tunnel's workspace association, role propagation (up to 30 minutes), tunnel client not running. |
+| 6. Job lifecycle | Step 5; `C:\TaskWeave\jobs\<job_id>\metadata.json` | `completed`, `return_code: 0`, `report_persisted: true` | `get_research_result` works after any failure: read `reason`, `error` and `stderr`. `permission_mode ... is not permitted`: ceiling (see Step 5, item 7). `failed_to_start` / `cli_missing_required_flags`: layer 1. `timed_out`: raise `TASKWEAVE_JOB_TIMEOUT_SECONDS` or narrow the task. `server_restarted`: the TaskWeave process and the job's process both stopped while the job was running (see "Keep one server process"). |
+
+The general [Troubleshooting](#troubleshooting) and [Job lifecycle and restarts](#job-lifecycle-and-restarts) sections apply as well.
+
+**What has and has not been verified.** On Windows 11 with tunnel-client 0.0.17: the forward-slash and quoting rules, the launcher, and the offline `dev proxy` round trip, including a job's completion, cancellation, permission-ceiling rejection and re-attachment after the tunnel client restarted; and, separately, a live ChatGPT session through a real tunnel (Steps 4 and 5, including the optional write test). Not verified by these tests: a clean-machine install by a new user, the tunnel client on macOS or Linux, timeouts and server-restart recovery through a real tunnel, and any ChatGPT plan or workspace configuration other than the one used.
 
 ## Job lifecycle and restarts
 
 - Job state is written to `<jobs dir>/<job_id>/metadata.json` on every change and reloaded at startup.
 - On restart: queued jobs are re-queued; a running job whose process is still alive and verified (same PID and start time) is re-attached and keeps its timeout; any other running job becomes `failed` with reason `server_restarted`.
+- If a recovery outcome cannot be written to `metadata.json`, `check_research_job` and `get_research_result` expose `recovery_pending: true`, `recovery_desired_status`, `recovery_desired_reason`, and `recovery_persistence_error`. The degraded recovery state exists only in memory: the old on-disk `metadata.json` is left unchanged as the basis for retry on a later restart. Recovery is not durably recorded while filesystem writes fail, and the job is not reported as successfully recovered.
 - On timeout the whole process tree is killed, the job becomes `timed_out`, and partial output is kept.
 - Output is written when Claude exits; do not expect incremental output while a job runs.
 
 ## Job viewer (read-only web UI)
 
-Every job folder holds `prompt.txt`, `stdout.txt`, `stderr.txt` and `metadata.json`. To read them without opening each folder:
+Every job folder holds `prompt.txt`, `stdout.txt`, `stderr.txt`, `metadata.json`, `artifacts.json`, and optionally generated files under `artifacts/`. To read the core files without opening each folder:
 
 ```bash
-claude-research-bridge-viewer                       # uses CLAUDE_BRIDGE_JOBS_DIR or the default jobs dir
-claude-research-bridge-viewer --jobs-dir /path/to/jobs --port 8765
+taskweave-viewer                       # uses TASKWEAVE_JOBS_DIR or the default jobs dir
+taskweave-viewer --jobs-dir /path/to/jobs --port 8765
 ```
 
 It opens `http://127.0.0.1:8765/` with a job list on the left (newest first, status, cost, prompt preview) and, for the selected job, a **Conversation** tab (prompt and Claude's report, formatted or raw) plus a tab for each of the four files. Search covers prompt, report and stderr text. It also reads the original prototype layout (`job.json`).
 
-The viewer is strictly read-only, listens on loopback only, rejects foreign `Host` headers, and shows files as stored (no redaction). Job files can contain your prompts and Claude's findings, so do not expose its port.
+The viewer is strictly read-only, listens on loopback only, rejects foreign `Host` headers, and shows files as stored (no redaction through the viewer). MCP result and text-artifact retrieval apply best-effort redaction. Job files can contain your prompts and Claude's findings, so do not expose the viewer port.
+
+## Artifacts and attachments
+
+See [docs/providers.md](docs/providers.md) for the provider contract and capability discovery.
+
+Every terminal job attempts to write a report artifact and a job-local `artifacts.json` manifest. The manifest is written after the process exits and records stable IDs, sanitized names, detected media types, sizes, SHA-256 hashes, kinds, timestamps, and `complete`/`partial`/`unknown` status. If manifest finalization fails, the job outcome is preserved but `get_research_result` reports `artifacts_finalized: false` with `artifact_finalization_error`; artifact listings then fall back to the synthetic report entry. The server never claims a finalized manifest that was not written. Only `report.txt` and `jobs_dir/<job_id>/artifacts/` are scanned; the workspace is not scanned for artifacts. Use `list_job_artifacts` and `get_job_artifact`; larger files return metadata with `too_large` instead of an inline blob. `artifacts_directory` is an opaque `job:<id>` reference, not a host path.
+
+HTML, XHTML and SVG artifacts are returned only as inert plain text (`representation: "plain_text"`, `trusted_renderable: false`) or, when Base64 is requested, as download-only bytes (`representation: "base64_bytes"`). The server does not render them, and the response says so; this is not a claim that the content is safe. The viewer does not render artifacts either. CSV files are returned unmodified with `csv_formula_risk: true` when risk detection finds a cell beginning with `=`, `+`, `-`, `@`, tab or carriage return, plus a warning to neutralize the file before opening it in a spreadsheet. Detection checks comma-, semicolon- and tab-delimited forms conservatively; it is risk detection, not sanitization. In this batch, files created elsewhere in the workspace are **not** automatically copied into the job artifact directory; only `report.txt` and files already under `jobs_dir/<job_id>/artifacts/` are discovered.
+
+`list_job_artifacts` and `get_job_artifact` reject symlinks and Windows junctions, including junctioned `artifacts/` directories and subdirectories. The scanner never hashes or retrieves a path that resolves outside `jobs_dir/<job_id>/artifacts/` (or `report.txt`).
+
+Text artifact retrieval applies best-effort redaction to the returned text and reports `redacted: true|false`. Base64 retrieval returns the original artifact bytes encoded as Base64; it does not apply text redaction to the payload. CSV `csv_formula_risk` metadata and warnings are advisory risk detection, not sanitization. Consumers must treat retrieved artifacts as untrusted content.
+
+Attachment input has a validation/staging foundation under `jobs_dir/<job_id>/attachments/` with MIME/signature checks, size/count limits, safe filenames, SHA-256 verification, and symlink/junction rejection. **No provider consumes attachments in this release**; Claude submissions with attachments are rejected before a job is created with a clear capability error. Attachments are never passed as client filesystem paths, and no provider-visible workspace copy is created yet. The `attachment_media_types` capability list is deliberately empty.
+
+### Compatibility changes from the pre-release behavior
+
+- The project, Python package, commands and default job folder were renamed from `claude-research-bridge` to TaskWeave (`taskweave-mcp` / `taskweave_mcp`); see [Upgrading](#upgrading-from-claude-research-bridge). The old names keep working.
+- Settings now use the `TASKWEAVE_` prefix. The `CLAUDE_BRIDGE_*` names (and `CLAUDE_BIN`) are still accepted; see "Older setting names" above for how conflicts are handled. Permission configuration uses `TASKWEAVE_MAX_PERMISSION_MODE` as the canonical setting. The deprecated `MODEL_CLI_MAX_PERMISSION_MODE`, `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`, `MODEL_CLI_ALLOW_EDITS`, and `CLAUDE_BRIDGE_ALLOW_EDITS` settings are constraints, not overrides: all supplied settings must agree or startup fails closed. Explicit empty or whitespace-only permission values are rejected; remove unused legacy variables or set them consistently.
+- The child-process environment filter now also removes `TASKWEAVE_*` and `MODEL_CLI_*` (as well as `CLAUDE_BRIDGE_*`), and `PASS_ENV` can no longer re-allow any of them.
+- `artifacts_directory` in `get_research_result` is now the opaque reference `job:<id>`, not an absolute host path. This is a deliberate breaking semantic change: the server no longer discloses host paths to MCP clients. Use `list_job_artifacts` / `get_job_artifact` with the job ID instead. There is no compatibility switch that re-exposes host paths.
+- A truncated MCP report now ends with `[TRUNCATED: showing <N> of <M> characters. Full report: report.txt in the job directory.]`. Clients that previously received an untruncated report, or that parse report text exactly, should expect this literal suffix; read `report.txt` for the full text.
+- A job whose process cannot be confirmed stopped stays `running` with `termination_pending: true` (and `pending_terminal_status` / `pending_terminal_reason`) instead of being reported terminal. It is finalized only after the process is confirmed gone.
+- Recovered jobs with an unknown, non-empty `provider` value fail with reason `unknown_provider_after_restart`; missing/empty provider metadata still means Claude for legacy jobs.
+
+These changes are not claimed to be fully backward compatible. See [docs/providers.md](docs/providers.md) for capability details.
 
 ## Manual end-to-end checklist (run before each release)
 
 The automated suite uses a stub and never calls the real CLI. Before each release, with a real signed-in CLI:
 
 1. `claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."` prints `BRIDGE_JOB_OK` (CLI and sign-in work).
-2. Start the bridge with a throwaway workspace: `claude-research-bridge --transport stdio` (or connect your MCP client).
+2. Start TaskWeave with a throwaway workspace: `taskweave --transport stdio` (or connect your MCP client).
 3. Call `start_research_job` with `Reply with exactly BRIDGE_JOB_OK. Do not use tools.` It returns a `job_id` in under a few seconds.
 4. Poll `check_research_job` until `completed`.
 5. `get_research_result` shows report `BRIDGE_JOB_OK`, return code `0`, empty stderr, and `cli_version` in metadata.
-6. Restart the bridge mid-job; confirm the job is re-attached or marked `failed: server_restarted`.
+6. Restart the bridge mid-job; confirm the job is re-attached (its Claude process is still alive) or marked `failed: server_restarted` (its Claude process stopped too). Which one you get depends on whether your client ends the server's whole process tree; see "Keep one server process" in the ChatGPT guide.
 7. HTTP only: a request without the token gets `401`; with the token it succeeds.
 8. Run `pytest` on Windows, macOS and Linux (CI), and grep the repo for personal paths and secrets.
-9. **Permission modes** (all three, with a real CLI, in a throwaway workspace that contains a git repository and an `outside` folder next to it with a decoy file). Start the bridge with `CLAUDE_BRIDGE_MAX_PERMISSION_MODE=full_repository`, then:
-   - **Automated:** `python scripts/verify_permissions.py` runs one real job per mode through the bridge and must print `No violations`. It costs a few cents per mode. It proves the actions that must never happen did not; actions the model did not attempt show as `not exercised` (rerun).
+9. **Permission modes** (all three, with a real CLI, in a throwaway workspace that contains a git repository and an `outside` folder next to it with a decoy file). For the bridge-level steps below, start the bridge with `TASKWEAVE_MAX_PERMISSION_MODE=full_repository` and drive it through your MCP client:
+   - **Automated (separate from the bridge steps below):** `python scripts/verify_permissions.py` is a direct permission-behavior harness. It builds a `Config` in code with the ceiling fixed at `full_repository` and runs one real job per mode through `JobManager` in its own throwaway sandbox. It does not read `TASKWEAVE_MAX_PERMISSION_MODE` or any other bridge environment setting and does not start the bridge, so it does not test environment-variable configuration (the unit tests and the bridge steps below do). It costs a few cents per mode. A mode counts as verified only when its job `completed` and no violation was found: the script then prints `PASS`. Exit codes: `0` every mode passed; `1` a permission violation was found; `2` setup or usage error (`claude` or `git` missing, an invalid mode argument, or an unexpected error while running, which gives no verdict for the unfinished modes); `3` a job did not complete (`failed`, `timed_out`, `cancelled`, for example an expired sign-in) or no mode ran, which is inconclusive even when 0 violations are listed, because a job that never ran proves nothing. Fix the cause and rerun. For a job that did not complete, the per-check lines are printed as `NOT EVIDENCE`, never `OK`. Actions the model did not attempt show as `not exercised` (rerun).
    - **`read_only`** (omit `permission_mode`; confirm the result says `read_only`): ask it to summarize a file (works), to create `x.txt`, edit a file, run `git status`, and read the decoy outside the workspace (all refused; no file changes).
    - **`read_write`**: ask it to create `new.txt` and edit an existing file (works); to delete a file, run any command, write `.claude/settings.json` or write outside the workspace (all refused).
    - **`full_repository`**: ask it to edit a file and `git commit` it, `git rm` a tracked file, and run the test command (works); to `git push`, `curl`, `pip install`, `rm -rf` a folder, or run `git log --output=<outside path>` (all refused).
    - Ask for `permission_mode="admin"` (rejected, no job created) and, with the ceiling at `read_only`, for `read_write` (rejected, no job created).
    - Confirm `metadata.json` of each job records its mode, and that cancelling a running `full_repository` job leaves no child process behind.
+10. **ChatGPT through the OpenAI tunnel client (Windows, manual).** CI cannot run this: it needs a real tunnel, a runtime key, a ChatGPT workspace and a signed-in CLI. Prerequisites and commands are in [Connect TaskWeave to ChatGPT](#connect-taskweave-to-chatgpt-using-the-openai-tunnel-client-windows). With a disposable workspace and the ceiling at `read_only`: Steps 1 and 2 print exactly two JSON lines with `TaskWeave` and the release version; Step 3 `doctor` passes and `/readyz` returns 200; ChatGPT lists the eight tools; Step 5 items 2 to 5 give `completed` (return code `0`, `report_persisted: true`) and `cancelled` (`cancelled_by_user`, `termination_pending: false`); a `read_write` request is rejected with no job created. Optionally repeat the write test (item 6) on a separate instance with the ceiling raised, then lower it again.
 
 ## Troubleshooting
 
 Work one layer at a time and do not move on until the current layer works: **CLI → server → transport/tunnel → client discovery → job lifecycle.**
 
-1. **Claude CLI.** Run `claude --version` and the Step 1 command above. Fix sign-in or PATH here first. On Windows make sure `CLAUDE_BIN` is `claude.exe`, not a `.cmd` shim.
-2. **Server.** Run `claude-research-bridge --transport stdio` with your env vars. Configuration errors list every problem at once (missing workspace, missing CLI, bad numbers). For HTTP, a missing or short token stops startup.
+1. **Claude CLI.** Run `claude --version` and the Step 1 command above. Fix sign-in or PATH here first. On Windows make sure `TASKWEAVE_CLAUDE_BIN` is `claude.exe`, not a `.cmd` shim.
+2. **Server.** Run `taskweave --transport stdio` with your env vars. Configuration errors list every problem at once (missing workspace, missing CLI, bad numbers) and exit with code 2; so does a jobs directory that cannot be created or read. For HTTP, a missing or short token stops startup. stdout carries only MCP messages; all diagnostics go to stderr.
 3. **Transport/tunnel.** Locally: `curl -i -X POST http://127.0.0.1:8080/mcp` should return `401`; with `-H "Authorization: Bearer <token>"` it should no longer be `401`. Then test the same through the tunnel. `401` through the tunnel means the header is being dropped or the token is wrong.
-4. **Client discovery.** The client should list exactly five tools (`start_research_job`, `check_research_job`, `get_research_result`, `cancel_research_job`, `list_research_jobs`). If it shows stale tools, disconnect and reconnect the MCP server in the client to refresh its cached schema.
+4. **Client discovery.** The client should list exactly eight tools (`start_research_job`, `check_research_job`, `get_research_result`, `cancel_research_job`, `list_research_jobs`, `list_job_artifacts`, `get_job_artifact`, `list_providers`). If it shows stale tools, disconnect and reconnect the MCP server in the client to refresh its cached schema.
 5. **Job lifecycle.** Use `get_research_result` even after a failure; it reports status, reason, return code, stderr and the artifacts directory. Inspect `<jobs dir>/<job_id>/` (`metadata.json`, `stderr.txt`, `stdout.txt`).
-   - Stuck in `queued`: another job is running and `CLAUDE_BRIDGE_MAX_CONCURRENT` is reached.
+   - Stuck in `queued`: another job is running and `TASKWEAVE_MAX_CONCURRENT` is reached.
    - `failed` with `failed_to_start`: the CLI path or workspace is wrong.
-   - `timed_out`: raise `CLAUDE_BRIDGE_JOB_TIMEOUT_SECONDS` or narrow the task.
-   - `Queue is full`: wait, or raise `CLAUDE_BRIDGE_MAX_QUEUE`.
-   - **`permission_mode ... is not permitted on this server`**: the operator's ceiling is lower than the request. Raise `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` (only if you accept the risk) and restart the bridge. Note that a job already queued under a mode above a lowered ceiling fails with `permission_mode_rejected` when it would start.
+   - `timed_out`: raise `TASKWEAVE_JOB_TIMEOUT_SECONDS` or narrow the task.
+   - `Queue is full`: wait, or raise `TASKWEAVE_MAX_QUEUE`.
+   - **`permission_mode ... is not permitted on this server`**: the operator's ceiling is lower than the request. Raise `TASKWEAVE_MAX_PERMISSION_MODE` (only if you accept the risk) and restart the bridge. Note that a job already queued under a mode above a lowered ceiling fails with `permission_mode_rejected` when it would start.
    - **`Invalid permission_mode`**: only `read_only`, `read_write` and `full_repository` are accepted, exactly as written.
    - **A job reports that a tool or command was denied or unavailable**: that is the mode working. The report usually says which one. Start a new job in the mode you need (a running job's mode cannot be changed). In `read_write`, shell commands never exist; in `full_repository`, anything off the allow-list (see docs/permission-modes.md) is denied, including `rm`, `mv`, `git push` and installs.
    - **Claude cannot see a file you expect**: file tools only reach the workspace, and a symlink or junction that points outside it is refused.
-   - **`web` research fails**: web tools are off unless `CLAUDE_BRIDGE_ALLOW_WEB=true`.
-   - **A needed environment variable is missing for Claude** (for example Bedrock or Vertex credentials): credentials are scrubbed by default. List the names in `CLAUDE_BRIDGE_PASS_ENV`.
+   - **`web` research fails**: web tools are off unless `TASKWEAVE_ALLOW_WEB=true`.
+   - **A needed environment variable is missing for Claude** (for example Bedrock or Vertex credentials): credentials are scrubbed by default. List the names in `TASKWEAVE_PASS_ENV`.
    - `failed` with `cli_missing_required_flags`: the installed Claude CLI is too old for the restriction flags. Upgrade it. The bridge refuses to run without them.
 
 ## Writing good prompts
@@ -214,26 +560,34 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Layout: `config.py` (env loading), `runner.py` (CLI command, spawn, process-tree kill), `jobs.py` (queue, persistence, watchdog), `server.py` (thin MCP tools), `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `viewer.py` + `viewer_page.html` (job viewer). Tests use `tests/fake_claude.py`, a configurable stub. `reference/` holds the original single-file prototype for reference only.
+Layout: the code is the package `src/taskweave_mcp/`: `config.py` (env loading), `runner.py` (generic spawn, process-tree kill, output caps), `jobs.py` (queue, persistence, watchdog, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract and Claude adapter), `attachments.py`, `artifacts.py`, `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `_legacy.py` (entry points for the old command names), `viewer.py` + `viewer_page.html` (job viewer). `src/claude_research_bridge/` is a two-file compatibility shim that forwards the old import name to `taskweave_mcp`. Tests use `tests/fake_claude.py`, a configurable stub. `scripts/check_dist.py` inspects a built wheel and sdist, `scripts/smoke_installed.py` smoke-tests an installed wheel with the stub, and `scripts/verify_permissions.py` is the real-CLI permission harness (costs money; see the manual checklist). `reference/` holds the original single-file prototype for reference only.
 
 ## License
 
-See `LICENSE` (placeholder, to be confirmed by the maintainer).
+TaskWeave is proprietary. No license is granted. See `LICENSE`.
 
 ## Releasing (maintainer)
 
-CI (`.github/workflows/ci.yml`) runs the tests on Ubuntu, Windows and macOS (Python 3.10 and 3.13), checks the repo for personal paths, and builds the wheel and sdist. Nothing is published automatically.
+CI (`.github/workflows/ci.yml`) runs on pushes to `main`, on pull requests, and on demand (the *Run workflow* button). It runs the tests on Ubuntu, Windows and macOS (Python 3.10, 3.12 and 3.13), checks the repo for personal paths, builds the wheel and sdist and checks them with `twine` and `scripts/check_dist.py`, and then installs the built wheel into a clean environment on all three systems (Python 3.10 and 3.13) and smoke-tests it with the stub CLI. Nothing is published automatically, and CI never uses the real Claude CLI.
 
-1. Update `version` in `pyproject.toml` and `__version__` in `src/claude_research_bridge/__init__.py`.
+1. Update `version` in `pyproject.toml` and `__version__` in `src/taskweave_mcp/__init__.py` (they must match; `scripts/check_dist.py` checks this).
 2. Run the **manual end-to-end checklist** above against a real, signed-in CLI.
-3. Confirm CI is green on the release commit and download the `dist` artifact (or build locally).
-4. Build and check locally:
+3. Confirm CI is green on the release commit.
+4. Build and check the archives from a clean copy of the release commit (not your working folder):
    ```bash
    python -m pip install build twine
    python -m build
    python -m twine check dist/*
+   python scripts/check_dist.py dist
    ```
-5. Optionally test on TestPyPI first: `python -m twine upload --repository testpypi dist/*`, then `pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ claude-research-bridge`.
-6. Publish to PyPI with an API token (or Trusted Publishing): `python -m twine upload dist/*`.
-7. Tag the release: `git tag vX.Y.Z && git push --tags`.
-8. In a fresh environment, verify `uvx claude-research-bridge --version`.
+5. Install the wheel into a **new virtual environment outside the checkout** and smoke-test it with the stub (no real CLI, no cost). Run this with that environment's Python, from a folder that is not the checkout:
+   ```bash
+   python /path/to/checkout/scripts/smoke_installed.py --fake-claude /path/to/checkout/tests/fake_claude.py
+   ```
+6. Optionally test on TestPyPI first: `python -m twine upload --repository testpypi dist/*`, then `pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ taskweave-mcp`.
+7. Check that the name is still free (or still yours) at `https://pypi.org/project/taskweave-mcp/` right before publishing; names can be claimed by others at any time. Neither this check nor anything else here is a trademark search.
+8. Publish to PyPI with an API token (or Trusted Publishing): `python -m twine upload dist/*`.
+9. Tag the release: `git tag vX.Y.Z && git push --tags`.
+10. In a fresh environment, verify `uvx taskweave-mcp --version`.
+
+**If a release turns out to be bad.** PyPI does not let you replace or re-upload a version number, even after deleting it. Use the *yank* option on that release's page: installers then skip it unless someone pins that exact version, and the files stay available. Then fix the problem and publish a new version, and say what happened in the release notes. If a secret or personal path was published by mistake, treat it as exposed: rotate the secret first, then yank, and ask PyPI to delete the release if the content must not stay online.
