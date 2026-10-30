@@ -1,0 +1,334 @@
+"""Settings file with named profiles, read by the server and edited by the control center.
+
+The file is TOML with one table per profile::
+
+    [profiles.nifty]
+    root = 'G:\\TaskWeave'
+    workspace = 'G:\\Nifty'
+    jobs_dir = "jobs-nifty"          # relative paths are resolved against root
+    models = ["claude-sonnet-5-5", "claude-opus-5-5"]
+    default_effort = "high"
+
+A profile is translated into the ``TASKWEAVE_*`` settings the server already understands,
+so it is validated by exactly the same rules (``config.load_config``). Real environment
+variables override profile values. The auth token is never stored here.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+from platformdirs import user_config_dir
+
+from . import config as cfg
+from .permissions import MODES
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:  # pragma: no cover - exercised on Python 3.10 in CI
+    import tomli as tomllib
+
+log = logging.getLogger("taskweave_mcp.settings")
+
+SETTINGS_FILENAME = "taskweave.toml"
+PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
+HEADER = (
+    "# TaskWeave settings. Edited by the control center (taskweave-control); hand edits are fine.\n"
+    "# Start the server with: taskweave --profile <name>\n"
+    "# Environment variables, when set, override the values here.\n"
+)
+
+
+class SettingsError(Exception):
+    """The settings file or a profile in it cannot be used."""
+
+
+@dataclass(frozen=True)
+class Field:
+    key: str
+    label: str
+    kind: str  # path | text | int | number | bool | choice | list | choices
+    env: str | None
+    restart: bool  # True: the server must be restarted for a change to apply
+    help: str
+    options: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"key": self.key, "label": self.label, "kind": self.kind, "restart": self.restart,
+                "help": self.help, "options": list(self.options), "env": self.env}
+
+
+FIELDS: tuple[Field, ...] = (
+    Field("root", "Root folder", "path", None, True,
+          "Base folder. A relative workspace or jobs folder is resolved against it."),
+    Field("workspace", "Workspace", "path", cfg.ENV_WORKSPACE, True,
+          "The folder Claude works in. Prompts cannot change it."),
+    Field("jobs_dir", "Jobs folder", "path", cfg.ENV_JOBS_DIR, True,
+          "Where job folders, reports and returned files are saved. Must not be inside the workspace. "
+          "Empty: the per-user default."),
+    Field("claude_bin", "Claude CLI", "path", cfg.ENV_CLAUDE_BIN, True,
+          "Path to the claude executable. Empty: found on PATH."),
+    Field("max_permission_mode", "Permission cap", "choice", cfg.ENV_MAX_PERMISSION_MODE, True,
+          "The highest permission mode a job may ask for.", MODES),
+    Field("allow_web", "Allow web access", "bool", cfg.ENV_ALLOW_WEB, True,
+          "Let Claude use web search and fetch."),
+    Field("max_concurrent", "Jobs at a time", "int", cfg.ENV_MAX_CONCURRENT, True,
+          "How many jobs run at once; the rest wait in the queue."),
+    Field("job_timeout_seconds", "Timeout (seconds)", "int", cfg.ENV_TIMEOUT, True,
+          "A job still running after this long is stopped."),
+    Field("retention_days", "Keep finished jobs (days)", "int", cfg.ENV_RETENTION_DAYS, True,
+          "Finished job folders older than this are removed."),
+    Field("models", "Allowed models", "list", cfg.ENV_MODELS, False,
+          "Models a client may choose per job. Empty: any model."),
+    Field("default_model", "Default model", "text", cfg.ENV_DEFAULT_MODEL, False,
+          "Used when the client does not choose. Empty: the Claude CLI's default."),
+    Field("efforts", "Allowed effort levels", "choices", cfg.ENV_EFFORTS, False,
+          "Effort levels a client may choose per job. None ticked: any level.", cfg.EFFORTS),
+    Field("default_effort", "Default effort", "choice", cfg.ENV_DEFAULT_EFFORT, False,
+          "Used when the client does not choose. Empty: the Claude CLI's default.", cfg.EFFORTS),
+    Field("max_cost_usd", "Cost cap per job (USD)", "number", cfg.ENV_MAX_COST_USD, False,
+          "Claude stops a job that would spend more than this. Empty: no cap."),
+    Field("fallback_model", "Fallback model", "text", cfg.ENV_FALLBACK_MODEL, False,
+          "Used if the chosen model is overloaded or unavailable."),
+)
+FIELD_BY_KEY = {f.key: f for f in FIELDS}
+MODEL_SUGGESTIONS = (
+    ("claude-opus-5-5", "Claude Opus 5.5"),
+    ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+    ("claude-haiku-5-5", "Claude Haiku 5.5"),
+    ("claude-fable-5-1", "Claude Fable 5.1"),
+)
+
+
+# ---------------------------------------------------------------- locating and reading
+
+def default_settings_path() -> Path:
+    return Path(user_config_dir(cfg.APP_NAME, appauthor=False)) / SETTINGS_FILENAME
+
+
+def settings_path(env: Mapping[str, str] | None = None, override: str | os.PathLike | None = None) -> Path:
+    """--config, else TASKWEAVE_CONFIG, else the per-user default."""
+    env = os.environ if env is None else env
+    if override:
+        return Path(override).expanduser()
+    raw = (env.get(cfg.ENV_CONFIG) or "").strip()
+    return Path(raw).expanduser() if raw else default_settings_path()
+
+
+def _check_value(spec: Field, value: Any) -> tuple[Any, str | None]:
+    """(normalized value or None for unset, problem or None)."""
+    if value is None or value == "" or value == []:
+        return None, None
+    if spec.kind in ("path", "text"):
+        if not isinstance(value, str):
+            return None, "must be text"
+        value = value.strip()
+        if any(ord(ch) < 32 for ch in value):
+            return None, "must not contain control characters"
+        return (value or None), None
+    if spec.kind == "choice":
+        if not isinstance(value, str) or value.strip().lower() not in spec.options:
+            return None, f"must be one of {', '.join(spec.options)}"
+        return value.strip().lower(), None
+    if spec.kind == "bool":
+        if not isinstance(value, bool):
+            return None, "must be true or false"
+        return value, None
+    if spec.kind == "int":
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None, "must be a whole number"
+        return value, None
+    if spec.kind == "number":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None, "must be a number"
+        return float(value), None
+    if spec.kind in ("list", "choices"):
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            return None, "must be a list of text values"
+        items = [v.strip() for v in value if v.strip()]
+        if spec.kind == "choices":
+            items = [v.lower() for v in items]
+            bad = [v for v in items if v not in spec.options]
+            if bad:
+                return None, f"may only contain {', '.join(spec.options)}"
+        elif not all(cfg.valid_model_name(v) for v in items):
+            return None, "contains a name with commas, spaces at the ends or control characters"
+        return (list(dict.fromkeys(items)) or None), None
+    return None, "has an unknown type"  # pragma: no cover
+
+
+def normalize_profile(raw: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    """(values with unset fields dropped, {field: problem})."""
+    values: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    for key, value in raw.items():
+        spec = FIELD_BY_KEY.get(key)
+        if spec is None:
+            errors[key] = f"{key} is not a known setting"
+            continue
+        clean, problem = _check_value(spec, value)
+        if problem:
+            errors[key] = f"{spec.label} {problem}."
+        elif clean is not None:
+            values[key] = clean
+    return values, errors
+
+
+def read_profiles(path: Path) -> dict[str, dict[str, Any]]:
+    """All profiles in the file ({} when it does not exist). Raises SettingsError."""
+    path = Path(path)
+    if not path.exists():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise SettingsError(f"Cannot read the settings file {path} ({exc.strerror or type(exc).__name__}).") from None
+    except tomllib.TOMLDecodeError as exc:
+        raise SettingsError(f"The settings file {path} is not valid TOML: {exc}") from None
+    profiles = data.get("profiles", {})
+    if not isinstance(profiles, dict) or set(data) - {"profiles"}:
+        raise SettingsError(f"The settings file {path} may only contain [profiles.<name>] tables.")
+    out: dict[str, dict[str, Any]] = {}
+    for name, raw in profiles.items():
+        if not PROFILE_NAME_RE.fullmatch(name) or not isinstance(raw, dict):
+            raise SettingsError(f"The settings file {path} has an invalid profile: {name!r}.")
+        values, errors = normalize_profile(raw)
+        if errors:
+            raise SettingsError(
+                f"Profile {name!r} in {path} has problems: " + " ".join(errors.values())
+            )
+        out[name] = values
+    return out
+
+
+# ---------------------------------------------------------------- profile -> server settings
+
+def _resolve(value: str, root: str | None) -> str:
+    path = Path(value).expanduser()
+    if root and not path.is_absolute():
+        path = Path(root).expanduser() / path
+    return str(path)
+
+
+def profile_env(values: Mapping[str, Any]) -> dict[str, str]:
+    """The TASKWEAVE_* settings a profile stands for."""
+    env: dict[str, str] = {}
+    root = values.get("root")
+    for spec in FIELDS:
+        value = values.get(spec.key)
+        if spec.env is None or value is None:
+            continue
+        if spec.key in ("workspace", "jobs_dir"):
+            env[spec.env] = _resolve(value, root)
+        elif spec.kind == "bool":
+            env[spec.env] = "true" if value else "false"
+        elif spec.kind in ("list", "choices"):
+            env[spec.env] = ",".join(value)
+        elif spec.kind == "number":
+            env[spec.env] = repr(float(value))
+        else:
+            env[spec.env] = str(value)
+    return env
+
+
+def environment_for(path: Path, profile: str, base_env: Mapping[str, str]) -> dict[str, str]:
+    """Profile settings with the real environment on top. Raises SettingsError."""
+    profiles = read_profiles(path)
+    if profile not in profiles:
+        known = ", ".join(sorted(profiles)) or "none"
+        raise SettingsError(f"Profile {profile!r} was not found in {path} (profiles: {known}).")
+    return {**profile_env(profiles[profile]), **dict(base_env)}
+
+
+def validate_profile(values: Mapping[str, Any]) -> dict[str, str]:
+    """Problems the server would report for this profile, keyed by field ({} when it is usable)."""
+    try:
+        cfg.load_config(profile_env(values))
+    except cfg.ConfigError as exc:
+        errors: dict[str, str] = {}
+        for problem in exc.problems:
+            # A message can name several settings; it is about the one it starts with.
+            named = [f for f in FIELDS if f.env and f.env in problem]
+            spec = min(named, key=lambda f: problem.index(f.env)) if named else None
+            key = spec.key if spec else "_general"
+            message = problem.replace(spec.env, spec.label) if spec else problem
+            errors[key] = (errors[key] + " " + message) if key in errors else message
+        return errors
+    return {}
+
+
+def jobs_dir_for(values: Mapping[str, Any]) -> Path | None:
+    raw = values.get("jobs_dir")
+    return Path(_resolve(raw, values.get("root"))) if raw else None
+
+
+def reload_policy(config: cfg.Config, env: Mapping[str, str] | None = None) -> dict[str, Any] | None:
+    """The current model policy from the server's profile, or None to keep the startup values.
+
+    Lets a change to models, effort or the cost cap apply to the next job without a restart.
+    A broken or missing file never stops jobs: the last good values stay in force.
+    """
+    if config.settings_path is None or not config.profile:
+        return None
+    env = os.environ if env is None else env
+    try:
+        merged = environment_for(config.settings_path, config.profile, env)
+    except SettingsError as exc:
+        log.warning("keeping the startup model settings: %s", exc)
+        return None
+    problems: list[str] = []
+    policy = cfg.parse_policy(merged, problems, [])
+    if problems:
+        log.warning("keeping the startup model settings: %s", " ".join(problems))
+        return None
+    return policy
+
+
+def launch_command(profile: str, path: Path) -> str:
+    command = f"taskweave --profile {profile} --transport stdio"
+    if Path(path) != default_settings_path():
+        command += f' --config "{path}"'
+    return command
+
+
+# ---------------------------------------------------------------- writing
+
+def _toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    return json.dumps(str(value), ensure_ascii=False)  # a JSON string is a valid TOML basic string
+
+
+def dump(profiles: Mapping[str, Mapping[str, Any]]) -> str:
+    parts = [HEADER]
+    for name in sorted(profiles):
+        parts.append(f"\n[profiles.{name}]\n")
+        for spec in FIELDS:
+            if spec.key in profiles[name]:
+                parts.append(f"{spec.key} = {_toml_value(profiles[name][spec.key])}\n")
+    return "".join(parts)
+
+
+def write_profiles(path: Path, profiles: Mapping[str, Mapping[str, Any]]) -> None:
+    """Atomically replace the file, keeping the previous version as <name>.bak."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = dump(profiles)
+    tomllib.loads(text)  # never write a file the server could not read back
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    if path.exists():
+        backup = path.with_name(path.name + ".bak")
+        backup.write_bytes(path.read_bytes())
+    os.replace(tmp, path)

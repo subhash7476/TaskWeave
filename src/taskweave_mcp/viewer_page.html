@@ -85,6 +85,38 @@
   .md hr { border:none; border-top:1px solid var(--border); }
   .empty { color:var(--muted); padding:60px 20px; text-align:center; }
   .trunc { color:var(--warn); font-size:12px; padding:6px 16px 0; }
+  [hidden] { display:none !important; }
+  .bar { display:flex; gap:10px; align-items:center; flex:1; min-width:0; }
+  .bar input[type=search] { flex:1; max-width:520px; padding:7px 10px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); min-width:0; }
+  select, .form input[type=text], .form input[type=number] { padding:6px 8px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
+  #folder { max-width:260px; }
+  nav { display:flex; gap:4px; }
+  .navb { border-color:transparent; }
+  .navb.on { background:var(--sel); border-color:var(--border); font-weight:600; }
+  .prof { padding:10px 14px; border-bottom:1px solid var(--border); cursor:pointer; }
+  .prof:hover { background:var(--bg); } .prof.sel { background:var(--sel); }
+  .prof .pv { color:var(--muted); font-size:12px; word-break:break-all; }
+  .form { max-width:820px; margin:0 auto; }
+  .form h2 { font-size:17px; margin:0 0 4px; }
+  .group { background:var(--panel); border:1px solid var(--border); border-radius:8px; margin:14px 0; }
+  .group > .gh { display:flex; justify-content:space-between; gap:8px; padding:9px 14px; border-bottom:1px solid var(--border); font-weight:600; font-size:13px; }
+  .group > .gh small { color:var(--muted); font-weight:400; }
+  .row { display:grid; grid-template-columns:190px minmax(0,1fr); gap:4px 14px; padding:10px 14px; border-bottom:1px solid var(--border); align-items:start; }
+  .row:last-child { border-bottom:none; }
+  .row > label { font-weight:600; font-size:13px; padding-top:6px; }
+  .row .help { color:var(--muted); font-size:12px; margin-top:3px; }
+  .row .err { color:var(--bad); font-size:12px; margin-top:3px; }
+  .row input[type=text] { width:100%; }
+  .row input[type=number] { width:160px; }
+  .checks { display:flex; flex-wrap:wrap; gap:6px 16px; padding-top:5px; }
+  .checks label { font-weight:400; display:flex; gap:5px; align-items:center; }
+  .actions { display:flex; gap:8px; align-items:center; margin:16px 0; flex-wrap:wrap; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { color:var(--bad); }
+  .banner { border:1px solid var(--border); border-radius:8px; padding:10px 14px; margin:12px 0; font-size:13px; background:var(--panel); }
+  .banner.ok { border-color:var(--ok); } .banner.warn { border-color:var(--warn); } .banner.bad { border-color:var(--bad); color:var(--bad); }
+  code.cmd { display:block; background:var(--code); padding:8px 10px; border-radius:6px; font:12.5px ui-monospace,Consolas,monospace; word-break:break-all; margin-top:6px; }
+  @media (max-width:800px) { .row { grid-template-columns:1fr; } header { flex-wrap:wrap; } }
   @media (max-width:800px) {
     .layout{flex-direction:column;} aside{width:100%;max-height:38vh;border-right:none;border-bottom:1px solid var(--border);}
     main{padding:14px 16px 40px;} .msg.gpt{margin-left:0;}
@@ -93,10 +125,14 @@
 </head>
 <body>
 <header>
-  <h1>TaskWeave Sessions</h1>
-  <input id="q" type="search" placeholder="Search prompts, reports, stderr, ids…  (press / to focus)">
-  <label><input id="auto" type="checkbox" checked> auto-refresh</label>
-  <button id="refresh">Refresh</button>
+  <h1 id="title">TaskWeave Sessions</h1>
+  <nav id="nav" hidden><button class="navb on" data-view="jobs">Jobs</button><button class="navb" data-view="settings">Settings</button></nav>
+  <span id="jobsbar" class="bar">
+    <select id="folder" hidden title="Which jobs folder to show"></select>
+    <input id="q" type="search" placeholder="Search prompts, reports, stderr, ids…  (press / to focus)">
+    <label><input id="auto" type="checkbox" checked> auto-refresh</label>
+    <button id="refresh">Refresh</button>
+  </span>
 </header>
 <div class="layout">
   <aside id="list"></aside>
@@ -105,7 +141,18 @@
 
 <script>
 "use strict";
+/*TASKWEAVE_BOOT*/
+const BOOT = window.TASKWEAVE || {mode: "viewer"};
+const CONTROL = BOOT.mode === "control";
 const $ = (s, el=document) => el.querySelector(s);
+let view = "jobs", jobsProfile = "";
+/* Jobs API paths, pointed at the chosen profile's jobs folder in the control center. */
+function api(path, query) {
+  const p = new URLSearchParams(query || {});
+  if (jobsProfile) p.set("profile", jobsProfile);
+  const s = p.toString();
+  return path + (s ? "?" + s : "");
+}
 let listData = {count:0, threads:[], jobs_dir:""}, selected = null, focusJob = null, thread = null;
 const raw = new Set();      // "<job_id>:<gpt|claude>" shown as raw text instead of formatted
 const opened = new Set();   // "<job_id>:<section>" <details> left open across refreshes
@@ -170,8 +217,9 @@ function markdown(src) {
 /* ---- thread list ---- */
 async function loadList() {
   const q = $("#q").value.trim();
-  const r = await fetch("/api/threads" + (q ? "?q=" + encodeURIComponent(q) : ""));
-  listData = await r.json(); renderList();
+  const r = await fetch(api("/api/threads", q ? {q} : {}));
+  listData = r.ok ? await r.json() : {count: 0, threads: [], jobs_dir: "(this jobs folder is not available)"};
+  if (view === "jobs") renderList();
 }
 function renderList() {
   const box = $("#list"), n = listData.count;
@@ -196,9 +244,9 @@ async function select(id) {
 async function loadThread(scrollToFocus) {
   if (!selected) return;
   const want = selected;
-  const r = await fetch("/api/threads/" + want);
+  const r = await fetch(api("/api/threads/" + want));
   const data = r.ok ? await r.json() : null;
-  if (want !== selected) return;  // a slower response for a thread no longer shown
+  if (want !== selected || view !== "jobs") return;  // a slower response for something no longer shown
   if (!data) { thread = null; $("#detail").replaceChildren(el("div", {class:"empty", text:"Thread not found."})); return; }
   thread = data;
   if (thread.focus_job) focusJob = thread.focus_job;
@@ -241,7 +289,7 @@ function artifactFold(jobId, a) {
     if (started) return; started = true;
     let data = a.artifact_id ? artifactCache.get(a.artifact_id) : {error: "This artifact cannot be shown."};
     if (!data) {
-      const r = await fetch(`/api/jobs/${jobId}/artifacts/${a.artifact_id}`);
+      const r = await fetch(api(`/api/jobs/${jobId}/artifacts/${a.artifact_id}`));
       data = r.ok ? await r.json() : {error: r.status === 415 ? "Not a text file; open it from the job folder." : "Could not load this artifact."};
       if (r.ok) artifactCache.set(a.artifact_id, data);
     }
@@ -282,7 +330,7 @@ function renderTurn(t, index) {
     : "No report" + (s.reason ? ` (${s.reason})` : "") + ".";
   const claude = el("div", {class:"msg claude"},
     el("div", {class:"mh"}, el("span", {class:"who", text:"Claude"}), el("span", {class:"badge " + s.status, text: s.status}),
-      el("span", {class:"chips"}, chip("", fmtDur(s.started_at, s.finished_at)), chip("", s.models.join(", ")),
+      el("span", {class:"chips"}, chip("", fmtDur(s.started_at, s.finished_at)), chip("", s.models.join(", ")), chip("effort", s.effort),
         chip("", fmtCost(s.cost_usd)), s.return_code != null && s.return_code !== 0 ? chip("exit", s.return_code) : null,
         s.reason && !busy ? chip("reason", s.reason) : null),
       el("span", {class:"tools"}, rawToggle(claudeKey, report), report ? copyBtn(() => report) : null)),
@@ -314,18 +362,200 @@ function renderThread() {
   root.append(tl);
 }
 
+/* ---- settings (control center only) ---- */
+let settingsData = null, editing = null, draft = {}, fieldErrors = {}, notice = null, newName = "";
+const GROUPS = [
+  ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "jobs_dir", "claude_bin"]],
+  ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days"]],
+  ["Models and effort", "Applies to the next job, no restart", ["models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model"]],
+];
+const LABELS = {read_only: "Read only", read_write: "Read and write", full_repository: "Full repository",
+                low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max"};
+async function loadSettings() {
+  const r = await fetch("/api/settings");
+  settingsData = await r.json();
+  fillFolderPicker();
+}
+function fillFolderPicker() {
+  const sel = $("#folder"), names = Object.keys(settingsData.profiles).sort();
+  sel.replaceChildren(el("option", {value: "", text: "Default jobs folder"}),
+    ...names.map(n => el("option", {value: n, text: "Profile: " + n})));
+  sel.value = names.includes(jobsProfile) ? jobsProfile : "";
+  sel.hidden = !names.length;
+}
+function editProfile(name) {
+  editing = name; fieldErrors = {}; notice = null; newName = "";
+  draft = name === null ? {} : JSON.parse(JSON.stringify(settingsData.profiles[name] || {}));
+  history.replaceState(null, "", "#settings" + (name ? "/" + name : "/new"));
+  renderSettings();
+}
+function renderProfiles() {
+  const box = $("#list"), names = Object.keys(settingsData.profiles).sort();
+  box.replaceChildren(el("div", {class:"count", text: `${names.length} profile${names.length===1?"":"s"} — ${settingsData.path}`}));
+  for (const n of names) {
+    const v = settingsData.profiles[n];
+    box.append(el("div", {class: "prof" + (editing === n ? " sel" : ""), onclick: () => editProfile(n)},
+      el("div", {}, el("b", {text: n})), el("div", {class:"pv", text: v.workspace || "(no workspace)"})));
+  }
+  box.append(el("div", {class:"prof" + (editing === null ? " sel" : ""), onclick: () => editProfile(null)}, el("b", {text: "+ New profile"})));
+}
+function field(spec) {
+  const key = spec.key, value = draft[key];
+  const set = v => { if (v === "" || v == null || (Array.isArray(v) && !v.length)) delete draft[key]; else draft[key] = v; };
+  let input;
+  if (spec.kind === "bool") {
+    const box = el("input", {type:"checkbox"}); box.checked = !!value;
+    box.addEventListener("change", e => set(e.target.checked));
+    input = el("div", {class:"checks"}, el("label", {}, box, "Allowed"));
+  } else if (spec.kind === "choice") {
+    input = el("select", {onchange: e => set(e.target.value)}, el("option", {value: "", text: "Not set (default)"}),
+      ...spec.options.map(o => el("option", {value: o, text: LABELS[o] || o})));
+    input.value = value || "";
+  } else if (spec.kind === "choices") {
+    const chosen = new Set(value || []);
+    input = el("div", {class:"checks"}, ...spec.options.map(o => {
+      const box = el("input", {type:"checkbox"}); box.checked = chosen.has(o);
+      box.addEventListener("change", e => { e.target.checked ? chosen.add(o) : chosen.delete(o); set(spec.options.filter(x => chosen.has(x))); });
+      return el("label", {}, box, LABELS[o] || o);
+    }));
+  } else if (spec.kind === "list") {
+    const known = settingsData.model_suggestions.map(m => m.id), chosen = new Set(value || []);
+    const others = el("input", {type:"text", placeholder:"Other model names, comma-separated"});
+    others.value = (value || []).filter(m => !known.includes(m)).join(", ");
+    const sync = () => set([...known.filter(m => chosen.has(m)), ...others.value.split(",").map(s => s.trim()).filter(Boolean)]);
+    others.addEventListener("input", sync);
+    input = el("div", {}, el("div", {class:"checks"}, ...settingsData.model_suggestions.map(m => {
+      const box = el("input", {type:"checkbox"}); box.checked = chosen.has(m.id);
+      box.addEventListener("change", e => { e.target.checked ? chosen.add(m.id) : chosen.delete(m.id); sync(); });
+      return el("label", {}, box, m.label);
+    })), others);
+  } else {
+    const numeric = spec.kind === "int" || spec.kind === "number";
+    input = el("input", {type: numeric ? "number" : "text", step: spec.kind === "number" ? "0.01" : "1", min: "0"});
+    if (key === "default_model" || key === "fallback_model") input.setAttribute("list", "model-ids");
+    input.value = value == null ? "" : value;
+    input.addEventListener("input", e => { const v = e.target.value.trim(); set(numeric ? (v === "" ? "" : Number(v)) : v); });
+  }
+  const control = input.matches("input, select") ? input : null;
+  if (control) control.id = "f-" + key;
+  return el("div", {class:"row"}, el("label", control ? {text: spec.label, for: "f-" + key} : {text: spec.label}),
+    el("div", {}, input, fieldErrors[key] ? el("div", {class:"err", text: fieldErrors[key]}) : null, el("div", {class:"help", text: spec.help})));
+}
+function renderSettings() {
+  renderProfiles();
+  const root = $("#detail"), byKey = Object.fromEntries(settingsData.fields.map(f => [f.key, f]));
+  const form = el("div", {class:"form"});
+  if (settingsData.error) form.append(el("div", {class:"banner bad", text: settingsData.error}));
+  if (notice) form.append(el("div", {class: "banner " + notice.kind}, ...notice.lines.map(l => el("div", {text: l}))));
+  const nameInput = el("input", {type:"text", placeholder:"nifty"});
+  nameInput.value = newName;
+  nameInput.addEventListener("input", e => { newName = e.target.value; });
+  form.append(editing === null
+    ? el("div", {class:"row", style:"padding:0 0 6px"}, el("label", {text:"New profile name"}), el("div", {}, nameInput,
+        fieldErrors._name ? el("div", {class:"err", text: fieldErrors._name}) : null,
+        el("div", {class:"help", text:"Letters, digits, - and _. Used as: taskweave --profile <name>"})))
+    : el("h2", {text: "Profile " + editing}));
+  if (fieldErrors._general) form.append(el("div", {class:"banner bad", text: fieldErrors._general}));
+  for (const [title, sub, keys] of GROUPS) {
+    form.append(el("div", {class:"group"}, el("div", {class:"gh"}, el("span", {text: title}), el("small", {text: sub})),
+      ...keys.filter(k => byKey[k]).map(k => field(byKey[k]))));
+  }
+  form.append(el("datalist", {id:"model-ids"}, ...settingsData.model_suggestions.map(m => el("option", {value: m.id}))));
+  const save = el("button", {class:"primary", text: editing === null ? "Create profile" : "Save changes"});
+  save.addEventListener("click", () => saveProfile(editing === null ? nameInput.value.trim() : editing));
+  const actions = el("div", {class:"actions"}, save);
+  if (editing !== null) actions.append(el("button", {class:"danger", text:"Delete profile", onclick: () => deleteProfile(editing)}));
+  form.append(actions);
+  if (editing !== null && settingsData.launch[editing]) {
+    const cmd = settingsData.launch[editing];
+    form.append(el("div", {class:"banner"}, el("div", {text: "Start the server with this profile (for example in your tunnel launcher):"}),
+      el("code", {class:"cmd", text: cmd}), el("div", {class:"actions", style:"margin:8px 0 0"}, copyBtn(() => cmd))));
+  }
+  form.append(el("div", {class:"help", style:"color:var(--muted);font-size:12px",
+    text: "Environment variables set in a launcher override these values. The HTTP auth token is never stored here."}));
+  root.replaceChildren(form);
+}
+async function writeSettings(method, name, body) {
+  const r = await fetch("/api/settings/profiles/" + encodeURIComponent(name), {
+    method, headers: {"Content-Type": "application/json", "X-TaskWeave-Token": BOOT.token || ""},
+    body: body ? JSON.stringify(body) : undefined});
+  let data = {}; try { data = await r.json(); } catch {}
+  return {ok: r.ok, data};
+}
+async function saveProfile(name) {
+  fieldErrors = {}; notice = null;
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(name)) { fieldErrors._name = "Enter a name: letters, digits, - and _ (up to 40)."; renderSettings(); return; }
+  if (editing === null && settingsData.profiles[name]) { fieldErrors._name = "A profile with this name already exists."; renderSettings(); return; }
+  const {ok, data} = await writeSettings("PUT", name, {values: draft});
+  if (!ok) {
+    fieldErrors = data.errors || {};
+    notice = {kind: "bad", lines: [data.error || "Saving failed."]};
+    renderSettings();
+    const first = $("#detail .row .err");
+    if (first) first.closest(".row").scrollIntoView({block: "center"}); else $("#detail").scrollTop = 0;
+    return;
+  }
+  settingsData = data; fillFolderPicker();
+  editing = name; draft = JSON.parse(JSON.stringify(settingsData.profiles[name]));
+  history.replaceState(null, "", "#settings/" + name);
+  const restart = data.restart_needed || [];
+  const lines = [data.created ? `Profile ${name} created.` : `Profile ${name} saved.`];
+  if (restart.length) lines.push(`Changed ${restart.join(", ")}: restart the tunnel client (or the server) to apply.`);
+  else if (!data.created) lines.push("Model and effort changes apply to the next job.");
+  notice = {kind: restart.length ? "warn" : "ok", lines};
+  renderSettings();
+  $("#detail").scrollTop = 0;
+}
+async function deleteProfile(name) {
+  if (!confirm(`Delete profile ${name}? A server started with it will not start again until you pick another profile.`)) return;
+  const {ok, data} = await writeSettings("DELETE", name);
+  if (!ok) { notice = {kind: "bad", lines: [data.error || "Deleting failed."]}; renderSettings(); return; }
+  settingsData = data; fillFolderPicker();
+  editProfile(null);
+  notice = {kind: "ok", lines: [`Profile ${name} deleted.`]}; renderSettings();
+}
+
+/* ---- views ---- */
+async function showView(v, sub) {
+  view = v;
+  for (const b of document.querySelectorAll(".navb")) b.classList.toggle("on", b.dataset.view === v);
+  $("#jobsbar").hidden = v !== "jobs";
+  if (v === "settings") {
+    await loadSettings();
+    editProfile(sub && settingsData.profiles[sub] ? sub : (Object.keys(settingsData.profiles).sort()[0] ?? null));
+    return;
+  }
+  $("#detail").replaceChildren(el("div", {class:"empty", text:"Select a thread on the left."}));
+  await loadList();
+  const pick = sub || (listData.threads[0] && listData.threads[0].thread_id);
+  if (pick) select(pick); else history.replaceState(null, "", "#jobs");
+}
+
 /* ---- wiring ---- */
 let timer; $("#q").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(loadList, 250); });
 $("#refresh").addEventListener("click", () => { loadList(); loadThread(false); });
-document.addEventListener("keydown", e => { if (e.key === "/" && document.activeElement !== $("#q")) { e.preventDefault(); $("#q").focus(); } });
+document.addEventListener("keydown", e => { if (e.key === "/" && view === "jobs" && document.activeElement !== $("#q")) { e.preventDefault(); $("#q").focus(); } });
 setInterval(() => {
-  if (!$("#auto").checked || document.hidden) return;
+  if (view !== "jobs" || !$("#auto").checked || document.hidden) return;
   loadList();
   if (thread && thread.turns.some(t => ["running","queued"].includes(t.summary.status))) loadThread(false);
 }, 4000);
 const hashId = () => { const h = location.hash.slice(1); return /^[0-9a-f]{32}$/.test(h) ? h : null; };
-window.addEventListener("hashchange", () => { const h = hashId(); if (h && h !== selected) select(h); });
-loadList().then(() => { const h = hashId(); if (h) select(h); else if (listData.threads.length) select(listData.threads[0].thread_id); });
+window.addEventListener("hashchange", () => {
+  if (CONTROL && location.hash.startsWith("#settings")) { if (view !== "settings") showView("settings", location.hash.split("/")[1]); return; }
+  const h = hashId();
+  if (h && (view !== "jobs" || h !== selected)) { if (view !== "jobs") showView("jobs", h); else select(h); }
+});
+if (CONTROL) {
+  $("#title").textContent = "TaskWeave";
+  document.title = "TaskWeave Control Center";
+  $("#nav").hidden = false;
+  for (const b of document.querySelectorAll(".navb")) b.addEventListener("click", () => showView(b.dataset.view));
+  $("#folder").addEventListener("change", e => { jobsProfile = e.target.value; selected = null; thread = null; showView("jobs"); });
+  loadSettings().then(() => location.hash.startsWith("#settings") ? showView("settings", location.hash.split("/")[1]) : showView("jobs", hashId()));
+} else {
+  loadList().then(() => { const h = hashId(); if (h) select(h); else if (listData.threads.length) select(listData.threads[0].thread_id); });
+}
 </script>
 </body>
 </html>

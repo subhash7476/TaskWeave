@@ -1,0 +1,204 @@
+"""TaskWeave control center: one local page for jobs and settings.
+
+``taskweave-control`` serves the jobs viewer plus a Settings section that edits the profile
+settings file (see settings.py). It listens on loopback only. Unlike the viewer it can write,
+so every write must carry the per-run token embedded in the page, come from the page's own
+origin, and be JSON; the viewer's Host check applies to everything. It never shows or stores
+the HTTP auth token.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import secrets
+import sys
+import threading
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route
+
+from . import settings
+from .config import EFFORTS, ConfigError, jobs_dir_override, resolve_default_jobs_dir
+from .permissions import MODES
+from .viewer import _headers, create_viewer_app, is_local_host
+
+TOKEN_HEADER = "X-TaskWeave-Token"
+MAX_BODY_BYTES = 64_000
+
+
+def _json(body: Any, status: int = 200) -> JSONResponse:
+    return JSONResponse(body, status_code=status, headers=_headers())
+
+
+def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, token: str | None = None):
+    settings_file = Path(settings_file)
+    token = token or secrets.token_urlsafe(32)
+
+    def profiles_or_error() -> tuple[dict[str, dict[str, Any]], str | None]:
+        try:
+            return settings.read_profiles(settings_file), None
+        except settings.SettingsError as exc:
+            return {}, str(exc)
+
+    def jobs_dir_for(request: Request) -> Path | None:
+        name = request.query_params.get("profile")
+        if not name:
+            return default_jobs_dir
+        values = profiles_or_error()[0].get(name)
+        if values is None:
+            return None
+        path = settings.jobs_dir_for(values)
+        if path is not None:
+            return path
+        try:
+            return resolve_default_jobs_dir()[0]
+        except ConfigError:
+            return None
+
+    def read_guard(request: Request) -> Response | None:
+        if not is_local_host(request):
+            return _json({"error": "forbidden host"}, 403)
+        return None
+
+    def write_guard(request: Request) -> Response | None:
+        if (bad := read_guard(request)) is not None:
+            return bad
+        sent = request.headers.get(TOKEN_HEADER, "")
+        if not hmac.compare_digest(sent.encode(), token.encode()):
+            return _json({"error": "missing or wrong control token; reload the page"}, 403)
+        origin = request.headers.get("origin")
+        if origin is not None and origin != f"http://{request.headers.get('host', '')}":
+            return _json({"error": "forbidden origin"}, 403)
+        if request.method != "DELETE" and not request.headers.get("content-type", "").startswith("application/json"):
+            return _json({"error": "expected application/json"}, 415)
+        return None
+
+    def profile_name(request: Request) -> str | None:
+        name = request.path_params["name"]
+        return name if settings.PROFILE_NAME_RE.fullmatch(name) else None
+
+    def overview(profiles: dict[str, dict[str, Any]], error: str | None) -> dict[str, Any]:
+        return {
+            "path": str(settings_file),
+            "exists": settings_file.exists(),
+            "error": error,
+            "profiles": profiles,
+            "launch": {name: settings.launch_command(name, settings_file) for name in profiles},
+            "fields": [f.as_dict() for f in settings.FIELDS],
+            "efforts": list(EFFORTS),
+            "modes": list(MODES),
+            "model_suggestions": [{"id": m, "label": label} for m, label in settings.MODEL_SUGGESTIONS],
+            "default_jobs_dir": str(default_jobs_dir) if default_jobs_dir else None,
+        }
+
+    async def get_settings(request: Request) -> Response:
+        if (bad := read_guard(request)) is not None:
+            return bad
+        return _json(overview(*profiles_or_error()))
+
+    async def save_profile(request: Request) -> Response:
+        if (bad := write_guard(request)) is not None:
+            return bad
+        name = profile_name(request)
+        if name is None:
+            return _json({"error": "Profile names use letters, digits, - and _ (up to 40)."}, 400)
+        body = await request.body()
+        if len(body) > MAX_BODY_BYTES:
+            return _json({"error": "request too large"}, 413)
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            return _json({"error": "invalid JSON"}, 400)
+        raw = payload.get("values") if isinstance(payload, dict) else None
+        if not isinstance(raw, dict):
+            return _json({"error": "expected {\"values\": {...}}"}, 400)
+        values, errors = settings.normalize_profile(raw)
+        if not errors:
+            errors = settings.validate_profile(values)
+        if errors:
+            return _json({"error": "Fix the highlighted settings.", "errors": errors}, 422)
+        profiles, error = profiles_or_error()
+        if error:
+            return _json({"error": error + " Fix or remove the file before saving here."}, 409)
+        before = profiles.get(name, {})
+        profiles[name] = values
+        try:
+            settings.write_profiles(settings_file, profiles)
+        except OSError as exc:
+            return _json({"error": f"Could not write {settings_file} ({exc.strerror or type(exc).__name__})."}, 500)
+        restart = [
+            f.label for f in settings.FIELDS
+            if f.restart and before.get(f.key) != values.get(f.key)
+        ] if before else []
+        return _json({
+            "saved": name, "created": not before, "restart_needed": restart,
+            **overview(profiles, None),
+        })
+
+    async def delete_profile(request: Request) -> Response:
+        if (bad := write_guard(request)) is not None:
+            return bad
+        name = profile_name(request)
+        profiles, error = profiles_or_error()
+        if error:
+            return _json({"error": error}, 409)
+        if name is None or name not in profiles:
+            return _json({"error": "not found"}, 404)
+        del profiles[name]
+        try:
+            settings.write_profiles(settings_file, profiles)
+        except OSError as exc:
+            return _json({"error": f"Could not write {settings_file} ({exc.strerror or type(exc).__name__})."}, 500)
+        return _json({"deleted": name, **overview(profiles, None)})
+
+    routes = [
+        Route("/api/settings", get_settings, methods=["GET"]),
+        Route("/api/settings/profiles/{name}", save_profile, methods=["PUT"]),
+        Route("/api/settings/profiles/{name}", delete_profile, methods=["DELETE"]),
+    ]
+    return create_viewer_app(
+        default_jobs_dir, jobs_dir_for=jobs_dir_for, extra_routes=routes,
+        boot={"mode": "control", "token": token},
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(
+        prog="taskweave-control",
+        description="TaskWeave control center: browse jobs and edit settings profiles in your browser.",
+    )
+    p.add_argument("--config", help="settings file (default: $TASKWEAVE_CONFIG or the per-user taskweave.toml)")
+    p.add_argument("--jobs-dir", help="jobs folder shown first (default: $TASKWEAVE_JOBS_DIR or the per-user default)")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--no-open", action="store_true", help="do not open a browser window")
+    args = p.parse_args(argv)
+
+    settings_file = settings.settings_path(override=args.config)
+    try:
+        jobs_dir = Path(args.jobs_dir).expanduser() if args.jobs_dir else jobs_dir_override()
+        if jobs_dir is None:
+            jobs_dir, notices = resolve_default_jobs_dir()
+            for notice in notices:
+                print(notice, file=sys.stderr)
+    except ConfigError as exc:
+        print(exc, file=sys.stderr)
+        jobs_dir = None
+    url = f"http://127.0.0.1:{args.port}/"
+    print(f"Settings file: {settings_file}\nJobs folder: {jobs_dir or '(none)'}\nOpen {url}  (Ctrl+C to stop)",
+          file=sys.stderr)
+    if not args.no_open:
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    import uvicorn
+
+    uvicorn.run(create_control_app(settings_file, jobs_dir), host="127.0.0.1", port=args.port, log_level="warning")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

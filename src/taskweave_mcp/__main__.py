@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
+import os
 import sys
 
-from . import __version__, httpapp, redaction
-from .config import ConfigError, load_config
+from . import __version__, httpapp, redaction, settings
+from .config import ENV_PROFILE, Config, ConfigError, load_config
 from .jobs import JobManager
 from .server import create_server
 
@@ -20,8 +22,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--transport", choices=["stdio", "http"], default="stdio")
     p.add_argument("--host", default="127.0.0.1", help="HTTP bind address (default: 127.0.0.1)")
     p.add_argument("--port", type=int, default=8080, help="HTTP port (default: 8080)")
+    p.add_argument("--profile", help=f"settings profile to use (default: ${ENV_PROFILE}; none: environment only)")
+    p.add_argument("--config", help="settings file (default: $TASKWEAVE_CONFIG or the per-user taskweave.toml)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return p
+
+
+def load(args: argparse.Namespace) -> Config:
+    """Environment-only settings, or a settings profile with the environment on top."""
+    profile = args.profile or (os.environ.get(ENV_PROFILE) or "").strip() or None
+    if not profile:
+        return load_config()
+    path = settings.settings_path(os.environ, args.config)
+    try:
+        env = settings.environment_for(path, profile, os.environ)
+    except settings.SettingsError as exc:
+        raise ConfigError([str(exc)]) from None
+    return dataclasses.replace(load_config(env), settings_path=path, profile=profile)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -33,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         "%(asctime)s %(levelname)s %(name)s: %(message)s", secrets))
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     try:
-        config = load_config()
+        config = load(args)
     except ConfigError as exc:
         print(redaction.redact(str(exc), secrets), file=sys.stderr)
         return 2

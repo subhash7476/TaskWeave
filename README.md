@@ -94,7 +94,7 @@ Update your MCP client configuration and scripts when convenient. The deprecated
 
 ## Configuration
 
-All settings are environment variables (a `.env.example` is provided; the bridge does not load `.env` itself, so export the variables or set them in your MCP client config).
+Settings come from environment variables, or from a named profile in a settings file (see [Control center and settings profiles](#control-center-and-settings-profiles)); environment variables override profile values. A `.env.example` is provided; TaskWeave does not load `.env` itself, so export the variables or set them in your MCP client config.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -117,6 +117,14 @@ All settings are environment variables (a `.env.example` is provided; the bridge
 | `TASKWEAVE_MAX_INLINE_ARTIFACT_RESPONSE_BYTES` | `2000000` | Maximum actual returned JSON bytes, including Base64 expansion and metadata. |
 | `TASKWEAVE_MAX_JOBS` | `200` | Jobs retained on disk. |
 | `TASKWEAVE_RETENTION_DAYS` | `14` | Finished jobs older than this are deleted (`0` keeps everything). |
+| `TASKWEAVE_MODELS` | empty (any model) | Comma-separated models a client may choose per job, for example `claude-opus-5-5,claude-sonnet-5-5`. With a list and no default, the first one is used. |
+| `TASKWEAVE_DEFAULT_MODEL` | unset (the CLI's default) | Model used when the client does not choose one. Must be in `TASKWEAVE_MODELS` when that is set. |
+| `TASKWEAVE_EFFORTS` | empty (any level) | Comma-separated effort levels a client may choose: `low`, `medium`, `high`, `xhigh`, `max`. |
+| `TASKWEAVE_DEFAULT_EFFORT` | unset (the CLI's default) | Effort level used when the client does not choose one (passed as `--effort`). |
+| `TASKWEAVE_MAX_COST_USD` | unset (no cap) | Spending cap per job in US dollars, passed to Claude as `--max-budget-usd`. |
+| `TASKWEAVE_FALLBACK_MODEL` | unset | Model to fall back to when the chosen one is overloaded (`--fallback-model`). |
+| `TASKWEAVE_PROFILE` | unset | Settings profile to start with (same as `--profile`). |
+| `TASKWEAVE_CONFIG` | per-user `taskweave.toml` | Settings file to read profiles from (same as `--config`). |
 
 **Older setting names.** Every setting above except the permission ones was previously `CLAUDE_BRIDGE_<NAME>` (for example `CLAUDE_BRIDGE_WORKSPACE`), and `TASKWEAVE_CLAUDE_BIN` was `CLAUDE_BIN`. The old names still work for now. `CLAUDE_BIN` is accepted without a warning; every other old name prints a deprecation warning at startup. If both an old and a new name are set:
 
@@ -146,7 +154,41 @@ Resource limits are configurable with `TASKWEAVE_MAX_STDOUT_BYTES` (default 10,0
 
 These output limits are intentional. `stdout` or `stderr` above its capture limit fails the job with `output_limit_exceeded`; the file is truncated with a visible marker and the job is never reported as a success. If the file cannot be inspected or truncated (for example it is locked), the job records `output_truncation_error` / `output_inspection_failed` and a completed run is downgraded rather than reported successful. An artifact over either inline limit returns the documented `too_large` shape with `content: null`; it is not silently shortened. If `report.txt` cannot be written, the job ends `failed` with reason `report_write_failed` and reports `report_persisted: false` / `report_persistence_error` instead of a false success.
 
-Command line: `taskweave --transport stdio|http [--host 127.0.0.1] [--port 8080]` (stdio is the default; the HTTP endpoint is `/mcp`).
+Command line: `taskweave --transport stdio|http [--host 127.0.0.1] [--port 8080] [--profile NAME] [--config FILE]` (stdio is the default; the HTTP endpoint is `/mcp`).
+
+## Control center and settings profiles
+
+`taskweave-control` opens a local page (`http://127.0.0.1:8765/`) with two sections:
+
+- **Jobs**: the session viewer (see below). A picker in the header switches between the default jobs folder and each profile's jobs folder.
+- **Settings**: create, edit and delete **profiles**. A profile holds a root folder, the workspace, the jobs folder, the Claude CLI path, the permission cap, web access, concurrency, timeout, retention, and the model policy (allowed models, default model, allowed effort levels, default effort, cost cap per job, fallback model).
+
+```bash
+taskweave-control                       # settings file: $TASKWEAVE_CONFIG or the per-user taskweave.toml
+taskweave-control --config D:/tw/taskweave.toml --port 8765
+```
+
+Profiles are saved in a TOML file (on Windows `%LOCALAPPDATA%\taskweave\taskweave.toml` by default; the previous version is kept as `taskweave.toml.bak`). Hand edits are fine:
+
+```toml
+[profiles.nifty]
+root = 'G:\TaskWeave'
+workspace = 'G:\Nifty'
+jobs_dir = "jobs-nifty"            # relative to root
+max_permission_mode = "read_only"
+models = ["claude-opus-5-5", "claude-sonnet-5-5"]
+default_model = "claude-opus-5-5"
+default_effort = "high"
+max_cost_usd = 5.0
+```
+
+Start the server with a profile, for example in a tunnel launcher: `taskweave --profile nifty --transport stdio`. The Settings page shows this line for each profile.
+
+- **Checks.** Saving runs the same checks as server start-up (the workspace must exist, the jobs folder must not be inside it, the default model must be an allowed one, and so on), and shows each problem next to its field. Nothing is saved until the profile is valid.
+- **When changes apply.** Folders and server limits apply when the server next starts, so restart the tunnel client (it starts the server). Model, effort and cost-cap changes apply to the **next job** without a restart: the server re-reads them from its profile before each job. If the file has become unreadable, the values from start-up stay in force.
+- **Environment wins.** Any `TASKWEAVE_*` variable set in the server's environment overrides the profile's value.
+- **Per-job choices.** `start_research_job` accepts `model` and `effort`; values outside the profile's lists are rejected before a job is created. `list_providers` reports the allowed values and defaults under `job_choices`, and each job records its model, effort and cost cap in `metadata.json`.
+- **Safety.** The control center listens on `127.0.0.1` only and must never be exposed through a tunnel. Unlike the viewer it can write the settings file, so every change needs a per-run token embedded in the page, must come from the page itself (`Origin` check) and be JSON; requests with a foreign `Host` header are refused. The HTTP auth token is never shown or stored in the settings file; keep it in the environment.
 
 ## Permission modes
 

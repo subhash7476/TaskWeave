@@ -122,6 +122,12 @@ class ClaudeProvider:
         )
         if request.model:
             cmd += ["--model", request.model]
+        if request.effort:
+            cmd += ["--effort", request.effort]
+        if request.max_cost_usd is not None:
+            cmd += ["--max-budget-usd", f"{request.max_cost_usd:g}"]
+        if request.fallback_model:
+            cmd += ["--fallback-model", request.fallback_model]
         return LaunchSpec(
             argv=cmd,
             cwd=config.workspace,

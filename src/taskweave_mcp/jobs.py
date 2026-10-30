@@ -22,10 +22,10 @@ from typing import Any
 
 import psutil
 
-from . import permissions, report_artifacts, runner
+from . import permissions, report_artifacts, runner, settings
 from .artifacts import ArtifactError, ArtifactStore
 from .attachments import AttachmentError, AttachmentStore, coerce_requests
-from .config import Config
+from .config import EFFORTS, POLICY_FIELDS, Config, valid_model_name
 from .providers.base import JobRequest, ProviderError, ProviderOutput
 from .providers.registry import ProviderRegistry
 from .redaction import redact, secret_values
@@ -375,6 +375,9 @@ class JobManager:
                 permission_mode=mode,
                 provider_id=provider.id,
                 model=self._job_model(meta),
+                effort=meta.get("effort") if meta.get("effort") in EFFORTS else None,
+                max_cost_usd=meta.get("max_cost_usd") if isinstance(meta.get("max_cost_usd"), (int, float)) else None,
+                fallback_model=meta.get("fallback_model") if valid_model_name(meta.get("fallback_model")) else None,
             )
             provider.validate(request, self.config)
         except permissions.ModeError as exc:
@@ -813,6 +816,7 @@ class JobManager:
         provider_options: dict[str, Any] | None = None,
         attachments: list[dict[str, Any]] | None = None,
         thread_id: str | None = None,
+        effort: str | None = None,
     ) -> dict[str, Any]:
         try:  # validated before anything is created or launched
             mode = permissions.parse_mode(permission_mode)
@@ -832,6 +836,8 @@ class JobManager:
             validated_attachments = self.attachments.validate_inputs(attachment_requests)
         except AttachmentError as exc:
             raise JobError(str(exc)) from None
+        policy = self.policy()
+        model, effort = self._apply_policy(policy, model, effort)
         provider_id = provider or self.config.provider
         try:
             adapter = self.providers.get(provider_id)
@@ -842,6 +848,9 @@ class JobManager:
                 model=model,
                 provider_options=provider_options or {},
                 attachments=attachment_requests,
+                effort=effort,
+                max_cost_usd=policy["max_cost_usd"],
+                fallback_model=policy["fallback_model"],
             )
             request = adapter.validate(request, self.config)
         except ProviderError as exc:
@@ -895,6 +904,8 @@ class JobManager:
                 "prompt_chars": len(prompt), "return_code": None,
                 "timeout_seconds": self.config.job_timeout_seconds,
                 "provider": provider_id, "model": request.model,
+                "effort": request.effort, "max_cost_usd": request.max_cost_usd,
+                "fallback_model": request.fallback_model,
                 "attachment_count": len(validated_attachments),
             }
             try:
@@ -914,7 +925,37 @@ class JobManager:
                 "permission_mode": mode,
                 "provider": provider_id,
                 "model": request.model,
+                "effort": request.effort,
+                "max_cost_usd": request.max_cost_usd,
             }
+
+    def policy(self) -> dict[str, Any]:
+        """Model policy for the next job: the settings profile as it is now, else startup values."""
+        reloaded = settings.reload_policy(self.config)
+        if reloaded is not None:
+            return reloaded
+        return {key: getattr(self.config, key) for key in POLICY_FIELDS}
+
+    @staticmethod
+    def _apply_policy(
+        policy: dict[str, Any], model: str | None, effort: str | None
+    ) -> tuple[str | None, str | None]:
+        """The model and effort a job will use. Raises JobError for a choice outside the policy."""
+        allowed_models = policy["models"]
+        if model is None:
+            # With an allow-list but no default, use the first allowed model rather than the
+            # CLI default, which might not be on the list.
+            model = policy["default_model"] or (allowed_models[0] if allowed_models else None)
+        elif allowed_models and model not in allowed_models:
+            raise JobError(f"Model {model!r} is not allowed here. Allowed: {', '.join(allowed_models)}.")
+        if effort is None:
+            return model, policy["default_effort"]
+        if not isinstance(effort, str) or effort.strip().lower() not in EFFORTS:
+            raise JobError(f"effort must be one of: {', '.join(EFFORTS)}.")
+        effort = effort.strip().lower()
+        if policy["efforts"] and effort not in policy["efforts"]:
+            raise JobError(f"Effort {effort!r} is not allowed here. Allowed: {', '.join(policy['efforts'])}.")
+        return model, effort
 
     def _meta(self, job_id: str) -> dict[str, Any]:
         self.job_dir(job_id)  # validates the format before anything touches disk
@@ -942,6 +983,7 @@ class JobManager:
             "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
             "permission_mode": meta.get("permission_mode"), "queue_position": position,
             "provider": self._job_provider(meta), "model": self._job_model(meta),
+            "effort": meta.get("effort"),
             "created_at": meta.get("created_at"),
             "started_at": meta.get("started_at"), "finished_at": meta.get("finished_at"),
             "updated_at": meta.get("updated_at"), "return_code": meta.get("return_code"),
@@ -991,7 +1033,7 @@ class JobManager:
         if status in (QUEUED, RUNNING):
             return {
                 "job_id": job_id, "status": status, "provider": provider_id,
-                "model": self._job_model(meta),
+                "model": self._job_model(meta), "effort": meta.get("effort"),
                 "message": "Not finished yet; call check_research_job again later.",
             }
         report, truncated, total_chars = self._read_report_for_result(job_id)
@@ -1023,7 +1065,7 @@ class JobManager:
             "job_id": job_id, "status": status, "reason": meta.get("reason"),
             "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
             "permission_mode": meta.get("permission_mode"),
-            "provider": provider_id, "model": self._job_model(meta),
+            "provider": provider_id, "model": self._job_model(meta), "effort": meta.get("effort"),
             "return_code": meta.get("return_code"), "report": report, "truncated": truncated,
             "stderr": redact(stderr, secret_values()),
             "stderr_truncated": bool(stderr_cut or meta.get("stderr_truncated", False)),
@@ -1090,8 +1132,15 @@ class JobManager:
     def list_providers(self) -> list[dict[str, Any]]:
         descriptors = {d.id: d for d in self.providers.descriptors()}
         statuses = {s.provider_id: s for s in self.providers.statuses(self.config)}
+        policy = self.policy()
+        choices = {
+            "models": list(policy["models"]), "default_model": policy["default_model"],
+            "efforts": list(policy["efforts"] or EFFORTS), "default_effort": policy["default_effort"],
+            "max_cost_usd": policy["max_cost_usd"],
+        }
         return [
-            {**descriptors[provider_id].as_dict(), "status": statuses[provider_id].as_dict()}
+            {**descriptors[provider_id].as_dict(), "status": statuses[provider_id].as_dict(),
+             "job_choices": choices}
             for provider_id in sorted(descriptors)
         ]
 

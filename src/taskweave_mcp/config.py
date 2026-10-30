@@ -67,6 +67,20 @@ ENV_MAX_ATTACHMENTS = "TASKWEAVE_MAX_ATTACHMENTS"
 ENV_MAX_ATTACHMENT_BYTES = "TASKWEAVE_MAX_ATTACHMENT_BYTES"
 ENV_MAX_TOTAL_ATTACHMENT_BYTES = "TASKWEAVE_MAX_TOTAL_ATTACHMENT_BYTES"
 ENV_MAX_ATTACHMENT_FILENAME_CHARS = "TASKWEAVE_MAX_ATTACHMENT_FILENAME_CHARS"
+# Model policy: what a client may choose per job, and what is used when it does not choose.
+# Re-read from the settings file before every job (see settings.reload_policy).
+ENV_MODELS = "TASKWEAVE_MODELS"
+ENV_DEFAULT_MODEL = "TASKWEAVE_DEFAULT_MODEL"
+ENV_EFFORTS = "TASKWEAVE_EFFORTS"
+ENV_DEFAULT_EFFORT = "TASKWEAVE_DEFAULT_EFFORT"
+ENV_MAX_COST_USD = "TASKWEAVE_MAX_COST_USD"
+ENV_FALLBACK_MODEL = "TASKWEAVE_FALLBACK_MODEL"
+# Settings file and profile (see settings.py).
+ENV_CONFIG = "TASKWEAVE_CONFIG"
+ENV_PROFILE = "TASKWEAVE_PROFILE"
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+POLICY_FIELDS = ("models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model")
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off", ""}
@@ -122,6 +136,14 @@ class Config:
     max_total_attachment_bytes: int = 25 * 1024 * 1024
     max_attachment_filename_chars: int = 120
     provider: str = "claude"
+    models: tuple[str, ...] = ()  # empty: any model may be requested
+    default_model: str | None = None
+    efforts: tuple[str, ...] = ()  # empty: any effort level may be requested
+    default_effort: str | None = None
+    max_cost_usd: float | None = None
+    fallback_model: str | None = None
+    settings_path: Path | None = None  # set when started with a settings profile
+    profile: str | None = None
     warnings: tuple[str, ...] = ()
 
     def __repr__(self) -> str:  # never show the token, even if repr=False is bypassed
@@ -325,6 +347,62 @@ def _bool(
     return default
 
 
+def valid_model_name(model: object) -> bool:
+    """A model name or alias as the CLI accepts it: no surrounding space or control characters."""
+    return (
+        isinstance(model, str)
+        and bool(model)
+        and model == model.strip()
+        and len(model) <= 200
+        and not any(ord(ch) < 32 or ord(ch) == 127 or ch == "," for ch in model)
+    )
+
+
+def parse_policy(env: Mapping[str, str], problems: list[str], warnings: list[str]) -> dict:
+    """The model policy settings, validated. Keys are POLICY_FIELDS."""
+    _, raw_models = _setting(env, ENV_MODELS, problems, warnings, kind="list", sensitive=True)
+    models = tuple(dict.fromkeys(m.strip() for m in (raw_models or "").split(",") if m.strip()))
+    for model in models:
+        if not valid_model_name(model):
+            problems.append(f"{ENV_MODELS} contains an invalid model name: {model!r}.")
+    _, default_model = _setting(env, ENV_DEFAULT_MODEL, problems, warnings, sensitive=True)
+    if default_model is not None:
+        if not valid_model_name(default_model):
+            problems.append(f"{ENV_DEFAULT_MODEL} is not a valid model name: {default_model!r}.")
+        elif models and default_model not in models:
+            problems.append(f"{ENV_DEFAULT_MODEL} must be one of {ENV_MODELS} ({', '.join(models)}).")
+    _, raw_efforts = _setting(env, ENV_EFFORTS, problems, warnings, kind="list", sensitive=True)
+    efforts = tuple(dict.fromkeys(e.strip().lower() for e in (raw_efforts or "").split(",") if e.strip()))
+    unknown = [e for e in efforts if e not in EFFORTS]
+    if unknown:
+        problems.append(f"{ENV_EFFORTS} may only contain {', '.join(EFFORTS)}; got {', '.join(unknown)}.")
+    _, default_effort = _setting(env, ENV_DEFAULT_EFFORT, problems, warnings, sensitive=True)
+    if default_effort is not None:
+        default_effort = default_effort.lower()
+        if default_effort not in EFFORTS:
+            problems.append(f"{ENV_DEFAULT_EFFORT} must be one of {', '.join(EFFORTS)}.")
+        elif efforts and default_effort not in efforts:
+            problems.append(f"{ENV_DEFAULT_EFFORT} must be one of {ENV_EFFORTS} ({', '.join(efforts)}).")
+    used, raw_cost = _setting(env, ENV_MAX_COST_USD, problems, warnings, sensitive=True)
+    max_cost = None
+    if raw_cost is not None:
+        try:
+            max_cost = float(raw_cost)
+        except ValueError:
+            problems.append(f"{used} must be a number of US dollars, got {raw_cost!r}.")
+        else:
+            if not 0 < max_cost < 1_000_000:
+                problems.append(f"{used} must be more than 0 and less than 1000000, got {raw_cost}.")
+                max_cost = None
+    _, fallback = _setting(env, ENV_FALLBACK_MODEL, problems, warnings, sensitive=True)
+    if fallback is not None and not valid_model_name(fallback):
+        problems.append(f"{ENV_FALLBACK_MODEL} is not a valid model name: {fallback!r}.")
+    return {
+        "models": models, "default_model": default_model, "efforts": efforts,
+        "default_effort": default_effort, "max_cost_usd": max_cost, "fallback_model": fallback,
+    }
+
+
 def _is_within(child: Path, parent: Path) -> bool:
     try:
         child.relative_to(parent)
@@ -515,6 +593,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             f"got {provider!r}."
         )
     _, auth_token = _setting(env, ENV_AUTH_TOKEN, problems, warnings, sensitive=True)
+    policy = parse_policy(env, problems, warnings)
 
     if problems:
         raise ConfigError(problems, warnings)
@@ -546,5 +625,6 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         max_total_attachment_bytes=max_total_attachment_bytes,
         max_attachment_filename_chars=max_attachment_filename_chars,
         provider=provider,
+        **policy,
         warnings=tuple(warnings),
     )

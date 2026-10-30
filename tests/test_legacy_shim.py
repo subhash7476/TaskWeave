@@ -102,6 +102,7 @@ def test_console_scripts_are_the_documented_set():
         "taskweave": "taskweave_mcp.__main__:main",
         "taskweave-mcp": "taskweave_mcp.__main__:main",
         "taskweave-viewer": "taskweave_mcp.viewer:main",
+        "taskweave-control": "taskweave_mcp.control:main",
         "claude-research-bridge": "taskweave_mcp._legacy:main",
         "claude-research-bridge-viewer": "taskweave_mcp._legacy:viewer_main",
     }

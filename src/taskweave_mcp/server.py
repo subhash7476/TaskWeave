@@ -41,6 +41,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         provider_options: dict[str, Any] | None = None,
         attachments: list[dict[str, Any]] | None = None,
         thread_id: str | None = None,
+        effort: str | None = None,
     ) -> str:
         """Start a long-running research job in the background.
 
@@ -64,7 +65,11 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         tracked files with git. The server operator sets the highest mode it will accept;
         a request above it is rejected before any job starts.
 
-        provider defaults to the configured provider (Claude in this release). model and
+        provider defaults to the configured provider (Claude in this release).
+        model (for example "claude-sonnet-5-5" or "claude-opus-5-5") and effort ("low",
+        "medium", "high", "xhigh" or "max") are optional; the server operator decides which
+        values are allowed and the defaults, and list_providers shows them under
+        "job_choices". A value outside them is rejected before a job is created.
         provider_options are provider-specific. Attachments are not enabled for any
         provider in this release: the request is rejected before a job is created, and
         no attachment bytes are staged.
@@ -75,7 +80,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                 prompt, permission_mode,
                 provider=provider, model=model,
                 provider_options=provider_options, attachments=attachments,
-                thread_id=thread_id,
+                thread_id=thread_id, effort=effort,
             )
             job["next"] = (
                 "Poll check_research_job(job_id), then call get_research_result(job_id). "
@@ -135,7 +140,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
 
     @mcp.tool()
     def list_providers() -> str:
-        """Discover configured providers and only the capabilities implemented in this release."""
+        """Discover configured providers, their capabilities, and the models and effort levels a job may choose."""
         return _respond(lambda: {"providers": manager.list_providers()})
 
     return mcp
