@@ -27,6 +27,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from . import health, settings
+from .providers import catalog
 from .config import EFFORTS, ConfigError, jobs_dir_override, resolve_default_jobs_dir
 from .permissions import MODES
 from .viewer import _headers, create_viewer_app, is_local_host
@@ -98,7 +99,8 @@ def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, to
             "error": error,
             "profiles": profiles,
             "launch": {name: settings.launch_command(name, settings_file) for name in profiles},
-            "fields": [f.as_dict() for f in settings.FIELDS],
+            "fields": [f.as_dict() for f in settings.fields()],
+            "providers": [{"id": pid, "name": catalog.display_name(pid)} for pid in catalog.ids()],
             "efforts": list(EFFORTS),
             "modes": list(MODES),
             "model_suggestions": [{"id": m, "label": label} for m, label in settings.MODEL_SUGGESTIONS],
@@ -141,7 +143,7 @@ def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, to
         except OSError as exc:
             return _json({"error": f"Could not write {settings_file} ({exc.strerror or type(exc).__name__})."}, 500)
         restart = [
-            f.label for f in settings.FIELDS
+            f.label for f in settings.fields()
             if f.restart and before.get(f.key) != values.get(f.key)
         ] if before else []
         return _json({

@@ -1,6 +1,6 @@
 """Health checks for the control center: is a setup ready to run jobs?
 
-Each check looks at one part (settings, Claude CLI, workspace, jobs folder, jobs) and reports
+Each check looks at one part (settings, each provider's CLI, workspace, jobs folder, jobs) and reports
 ``ok``, ``warn`` or ``fail`` with a one-line summary, detail lines and, when something is wrong,
 a hint on what to do. Checks run against the settings a server would start with (a profile, or
 environment variables); nothing here starts a server, runs a job or changes a file, apart from
@@ -17,6 +17,8 @@ from typing import Any, Mapping
 
 from . import config as cfg
 from . import runner, settings
+from .providers import catalog
+from .providers.base import Provider
 from .viewer import job_dirs, summarize, _meta
 
 OK, WARN, FAIL = "ok", "warn", "fail"
@@ -24,12 +26,23 @@ _RANK = {OK: 0, WARN: 1, FAIL: 2}
 LOW_DISK_BYTES = 1_000_000_000
 RECENT = timedelta(hours=24)
 
-# Settings each check owns, so a configuration problem is reported once, on the right card.
-_AREAS = {
-    "cli": (cfg.ENV_CLAUDE_BIN, cfg.LEGACY_ENV_CLAUDE_BIN, "Claude Code CLI"),
-    "workspace": (cfg.ENV_WORKSPACE, *cfg.legacy_names(cfg.ENV_WORKSPACE)),
-    "jobs_dir": (cfg.ENV_JOBS_DIR, *cfg.legacy_names(cfg.ENV_JOBS_DIR)),
-}
+
+
+def _cli_id(provider_id: str) -> str:
+    return "cli" if provider_id == "claude" else f"cli_{provider_id}"
+
+
+def _areas() -> dict[str, tuple[str, ...]]:
+    """Settings each check owns, so a configuration problem is reported once, on the right card."""
+    areas: dict[str, tuple[str, ...]] = {
+        "cli": (cfg.ENV_CLAUDE_BIN, cfg.LEGACY_ENV_CLAUDE_BIN, "Claude Code CLI"),
+    }
+    for pid in catalog.ids():
+        if pid != "claude":
+            areas[_cli_id(pid)] = (cfg.provider_setting(pid, "BIN"), f"{catalog.display_name(pid)} CLI")
+    areas["workspace"] = (cfg.ENV_WORKSPACE, *cfg.legacy_names(cfg.ENV_WORKSPACE))
+    areas["jobs_dir"] = (cfg.ENV_JOBS_DIR, *cfg.legacy_names(cfg.ENV_JOBS_DIR))
+    return areas
 
 
 def _check(id: str, title: str, status: str, summary: str,
@@ -47,7 +60,7 @@ def _raw(env: Mapping[str, str], canonical: str) -> str | None:
 
 
 def _area(problem: str) -> str:
-    hits = [(problem.find(n), area) for area, names in _AREAS.items() for n in names if n in problem]
+    hits = [(problem.find(n), area) for area, names in _areas().items() for n in names if n in problem]
     return min(hits)[1] if hits else "settings"
 
 
@@ -55,18 +68,27 @@ def _wording(problem: str, kind: str) -> str:
     """Name profile settings by their Settings label instead of their environment variable."""
     if kind != "profile":
         return problem
-    for spec in settings.FIELDS:
+    for spec in settings.fields():
         if spec.env:
             problem = problem.replace(spec.env, spec.label)
     return problem
 
 
-def _find_cli(env: Mapping[str, str]) -> str | None:
-    raw = _raw(env, cfg.ENV_CLAUDE_BIN)
+def _find_cli(env: Mapping[str, str], provider_id: str = "claude") -> str | None:
+    raw = _raw(env, cfg.provider_setting(provider_id, "BIN"))
     if raw is None:
-        return shutil.which("claude")
+        return next((hit for hit in map(shutil.which, catalog.spec(provider_id).bin_names) if hit), None)
     path = Path(raw).expanduser()
     return str(path.resolve()) if path.is_file() else shutil.which(raw)
+
+
+def _enabled_providers(env: Mapping[str, str], config: cfg.Config | None) -> tuple[str, ...]:
+    """The providers whose CLI to check: the server's, or (settings unusable) the ones named."""
+    if config is not None:
+        return config.providers
+    raw = _raw(env, cfg.ENV_PROVIDERS) or _raw(env, cfg.ENV_PROVIDER) or "claude"
+    named = tuple(dict.fromkeys(p.strip() for p in raw.split(",") if catalog.has(p.strip())))
+    return named or ("claude",)
 
 
 def _writable(folder: Path) -> str | None:
@@ -83,7 +105,11 @@ def _policy_lines(config: cfg.Config) -> list[str]:
     def listing(values: tuple[str, ...], empty: str) -> str:
         return ", ".join(values) if values else empty
 
-    lines = [
+    lines = [] if config.providers == ("claude",) else [
+        "Providers: " + ", ".join(catalog.display_name(p) + (" (default)" if p == config.provider else "")
+                                  for p in config.providers) + ".",
+    ]
+    lines += [
         f"Permission cap: {config.max_permission_mode}; web access: {'allowed' if config.allow_web else 'off'}.",
         f"Jobs at a time: {config.max_concurrent}; timeout: {config.job_timeout_seconds} s; "
         f"finished jobs kept {config.retention_days} days.",
@@ -110,35 +136,39 @@ def _settings_check(kind: str, problems: list[str], warnings: list[str],
     return _check("settings", title, OK, "The server would start with these settings.", details)
 
 
-def _cli_check(env: Mapping[str, str], problems: list[str]) -> dict[str, Any]:
-    title = "Claude Code CLI"
-    path = _find_cli(env)
+def _cli_check(env: Mapping[str, str], problems: list[str], provider: Provider | None = None) -> dict[str, Any]:
+    provider = provider or catalog.create("claude")
+    spec = provider.spec
+    check_id, name, command = _cli_id(spec.id), spec.display_name, spec.bin_names[0]
+    title = f"{name} CLI"
+    field = settings.field_by_key().get("claude_bin" if spec.id == "claude" else f"{spec.id}_bin")
+    setup_hint = f"Install {name} and sign in, or set the {field.label if field else title} path in Settings."
+    path = _find_cli(env, spec.id)
     if problems:
-        return _check("cli", title, FAIL, problems[0], problems[1:] + ([f"Found: {path}"] if path else []),
-                      "Install Claude Code and sign in, or set the Claude CLI path in Settings.")
+        return _check(check_id, title, FAIL, problems[0], problems[1:] + ([f"Found: {path}"] if path else []),
+                      setup_hint)
     if path is None:
-        return _check("cli", title, FAIL, "Claude Code CLI not found.", [],
-                      "Install Claude Code and sign in, or set the Claude CLI path in Settings.")
-    version = runner.get_cli_version(path, timeout=15.0)
+        return _check(check_id, title, FAIL, f"{name} CLI not found.", [], setup_hint)
+    version = provider.cli_version(path, timeout=15.0)
     if version is None:
-        return _check("cli", title, FAIL, "The CLI did not answer --version.", [f"Path: {path}"],
+        return _check(check_id, title, FAIL, "The CLI did not answer --version.", [f"Path: {path}"],
                       "Run it once in a terminal to see what is wrong.")
     version = version.split(" (")[0]  # "2.1.0 (Claude Code)" -> "2.1.0"
     details = [f"Path: {path}"]
-    missing = runner.missing_cli_flags(path, timeout=20.0)
+    missing = provider.cli_missing_flags(path, timeout=20.0)
     if missing:
-        return _check("cli", title, FAIL, f"Claude Code {version} is too old for TaskWeave.",
+        return _check(check_id, title, FAIL, f"{name} {version} is too old for TaskWeave.",
                       [*details, "Missing flags: " + ", ".join(missing)],
-                      "Update Claude Code; TaskWeave needs these flags to enforce permission modes.")
-    auth = runner.get_auth_status(path, timeout=15.0)
+                      f"Update {name}; TaskWeave needs these flags to enforce permission modes.")
+    auth = provider.cli_auth_status(path, timeout=15.0)
     if auth is None:
-        return _check("cli", title, WARN, f"Claude Code {version}; sign-in could not be checked.", details,
-                      "If jobs fail with an authentication error, run claude once and sign in.")
-    if not auth["logged_in"]:
-        return _check("cli", title, FAIL, f"Claude Code {version} is not signed in.", details,
-                      "Run claude in a terminal and sign in, then check again.")
-    method = f" ({auth['method']})" if auth["method"] else ""
-    return _check("cli", title, OK, f"Claude Code {version}, signed in{method}.", details)
+        return _check(check_id, title, WARN, f"{name} {version}; sign-in could not be checked.", details,
+                      f"If jobs fail with an authentication error, run {command} once and sign in.")
+    if not auth.logged_in:
+        return _check(check_id, title, FAIL, f"{name} {version} is not signed in.", details,
+                      f"Run {command} in a terminal and sign in, then check again.")
+    method = f" ({auth.method})" if auth.method else ""
+    return _check(check_id, title, OK, f"{name} {version}, signed in{method}.", details)
 
 
 def _workspace_check(env: Mapping[str, str], problems: list[str], config: cfg.Config | None) -> dict[str, Any]:
@@ -278,7 +308,8 @@ def run_checks(env: Mapping[str, str], *, kind: str, jobs_dir: Path | None = Non
         folder = Path(raw).expanduser() if raw else None
     checks = [
         _settings_check(kind, by_area.get("settings", []), warnings, config),
-        _cli_check(env, by_area.get("cli", [])),
+        *(_cli_check(env, by_area.get(_cli_id(pid), []), catalog.create(pid))
+          for pid in _enabled_providers(env, config)),
         _workspace_check(env, by_area.get("workspace", []), config),
         _jobs_dir_check(by_area.get("jobs_dir", []), folder),
     ]

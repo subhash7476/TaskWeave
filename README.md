@@ -38,7 +38,7 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 - **The control center can change settings.** `taskweave-control` edits the settings file and runs the Claude CLI for health checks, so it listens on `127.0.0.1` only and needs a per-run token for every change and every check. Never expose it (or `taskweave-viewer`) through a tunnel.
 - **HTTP is always authenticated.** `--transport http` refuses to start without `TASKWEAVE_AUTH_TOKEN` (16+ characters). Use TLS (a tunnel or reverse proxy) for anything beyond localhost.
 - **Prompts cost money.** Every job is a real Claude session billed to the signed-in account. Even a trivial prompt costs a few cents because the CLI sends a large system prompt.
-- Secrets are redacted from logs and returned stderr. Prompts are never logged. Claude receives a scrubbed environment: `TASKWEAVE_*`, `CLAUDE_BRIDGE_*`, `MODEL_CLI_*`, `GIT_*`, cloud/provider credentials and anything named `*_KEY`, `*_TOKEN`, `*_SECRET` or `*_PASSWORD` are removed (`ANTHROPIC_*` and `CLAUDE_CODE_*` are kept; add others with `TASKWEAVE_PASS_ENV`).
+- Secrets are redacted from logs and returned stderr. Prompts are never logged. Claude receives a scrubbed environment: `TASKWEAVE_*`, `CLAUDE_BRIDGE_*`, `MODEL_CLI_*`, `GIT_*`, cloud/provider credentials and anything named `*_KEY`, `*_TOKEN`, `*_SECRET` or `*_PASSWORD` are removed (`ANTHROPIC_*` and `CLAUDE_CODE_*` are kept; add others with `TASKWEAVE_PASS_ENV`). Every other provider gets the same scrubbing, keeps only its own CLI's variables, and never sees another provider's (see [docs/providers.md](docs/providers.md)).
 - **The Claude CLI must support the restriction flags** (`--restricted`, `--strict-mcp-config`, `--permission-prompts`, ...). If it does not, jobs fail with `cli_missing_required_flags` instead of running unrestricted. Verified with CLI 2.1.286.
 
 ## Requirements
@@ -101,7 +101,8 @@ Settings come from environment variables, or from a named profile in a settings 
 |---|---|---|
 | `TASKWEAVE_WORKSPACE` | **required** | Directory Claude runs in. Must exist. |
 | `TASKWEAVE_CLAUDE_BIN` | `claude` from `PATH` | Path to the Claude CLI. |
-| `TASKWEAVE_PROVIDER` | `claude` | Provider for new jobs. Only `claude` is enabled in this release. |
+| `TASKWEAVE_PROVIDERS` | `claude` | Providers this server runs, comma-separated. Only `claude` exists in this release; see [docs/providers.md](docs/providers.md) for how further providers are configured. |
+| `TASKWEAVE_PROVIDER` | the first of `TASKWEAVE_PROVIDERS` | Provider for jobs whose client does not name one. Must be one of `TASKWEAVE_PROVIDERS`. |
 | `TASKWEAVE_JOBS_DIR` | per-user data dir (see "Where jobs are stored") | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, artifacts, ...) are stored. It **must not** be inside the workspace; startup rejects that configuration. |
 | `TASKWEAVE_MAX_CONCURRENT` | `1` | Jobs running at once. Others wait as `queued`. |
 | `TASKWEAVE_MAX_QUEUE` | `20` | Jobs allowed to wait; further submissions are rejected. |
@@ -124,6 +125,7 @@ Settings come from environment variables, or from a named profile in a settings 
 | `TASKWEAVE_DEFAULT_EFFORT` | unset (the CLI's default) | Effort level used when the client does not choose one (passed as `--effort`). |
 | `TASKWEAVE_MAX_COST_USD` | unset (no cap) | Spending cap per job in US dollars, passed to Claude as `--max-budget-usd`. |
 | `TASKWEAVE_FALLBACK_MODEL` | unset | Model to fall back to when the chosen one is overloaded (`--fallback-model`). |
+| `TASKWEAVE_<ID>_BIN`, `TASKWEAVE_<ID>_PASS_ENV`, `TASKWEAVE_<ID>_MODELS`, ... | unset | The same settings for another provider listed in `TASKWEAVE_PROVIDERS` (for example `TASKWEAVE_CODEX_BIN`). The unprefixed model settings above are Claude's. A cost cap the provider's CLI cannot enforce is refused unless `TASKWEAVE_<ID>_ALLOW_UNCAPPED=true`. See [docs/providers.md](docs/providers.md#enabling-and-configuring-providers). |
 | `TASKWEAVE_PROFILE` | unset | Settings profile to start with (same as `--profile`). |
 | `TASKWEAVE_CONFIG` | per-user `taskweave.toml` | Settings file to read profiles from (same as `--config`). |
 
@@ -199,7 +201,7 @@ The **Health** section checks one setup at a time and marks each part *OK*, *Nee
 | Check | What it looks at |
 |---|---|
 | Profile settings | Whether the server would start with these settings (the same checks as start-up), and a summary of the permission cap, limits, models and effort. |
-| Claude Code CLI | The CLI is found, answers `--version`, has the flags TaskWeave needs to enforce permission modes, and is signed in (`claude auth status`; only the signed-in state and method are shown, never the account). |
+| Claude Code CLI (one card per enabled provider) | The CLI is found, answers `--version`, has the flags TaskWeave needs to enforce permission modes, and is signed in (`claude auth status`; only the signed-in state and method are shown, never the account). |
 | Workspace | The folder exists and is not empty (Claude can only read files that are in it). |
 | Jobs folder | The folder exists (or can be created), is outside the workspace, is writable (a temporary file is created and removed) and has at least 1 GB free. |
 | Jobs | Running and queued jobs, jobs marked running whose process has gone (the server that ran them stopped; they are marked failed when it next starts), and failures in the last 24 hours. Each running or queued job has an *Open* button that shows it in Jobs. |
@@ -744,7 +746,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Layout: the code is the package `src/taskweave_mcp/`: `config.py` (settings from the environment and their validation, including the model policy), `settings.py` (settings file and profiles), `runner.py` (generic spawn, process-tree kill, output caps, the prompt wrapper), `jobs.py` (queue, persistence, watchdog, threads, model/effort policy, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract and Claude adapter), `attachments.py`, `artifacts.py`, `report_artifacts.py` (files returned inline in a report), `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `_legacy.py` (entry points for the old command names), `viewer.py` + `viewer_page.html` (session viewer and the control center page), `control.py` (control center server and settings API), `health.py` (the control center's health checks). `src/claude_research_bridge/` is a two-file compatibility shim that forwards the old import name to `taskweave_mcp`. Tests use `tests/fake_claude.py`, a configurable stub. `scripts/check_dist.py` inspects a built wheel and sdist, `scripts/smoke_installed.py` smoke-tests an installed wheel with the stub, and `scripts/verify_permissions.py` is the real-CLI permission harness (costs money; see the manual checklist). `reference/` holds the original single-file prototype for reference only.
+Layout: the code is the package `src/taskweave_mcp/`: `config.py` (settings from the environment and their validation, including the model policy), `settings.py` (settings file and profiles), `runner.py` (generic spawn, process-tree kill, output caps, the prompt wrapper), `launchers.py` (starting a CLI without a shell, including npm shims as `node <script>`), `permissions.py` (mode names, validation and the ceiling), `claude_policy.py` (Claude's flags for each mode), `jobs.py` (queue, persistence, watchdog, threads, model/effort policy, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract, the catalog of known providers, and the Claude adapter), `attachments.py`, `artifacts.py`, `report_artifacts.py` (files returned inline in a report), `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `_legacy.py` (entry points for the old command names), `viewer.py` + `viewer_page.html` (session viewer and the control center page), `control.py` (control center server and settings API), `health.py` (the control center's health checks). `src/claude_research_bridge/` is a two-file compatibility shim that forwards the old import name to `taskweave_mcp`. Tests use `tests/fake_claude.py`, a configurable stub, and a test-only second provider (`tests/echo_provider.py` with `tests/fake_echo_cli.py`) for the provider-neutral contract tests. `scripts/check_dist.py` inspects a built wheel and sdist, `scripts/smoke_installed.py` smoke-tests an installed wheel with the stub, and `scripts/verify_permissions.py` is the real-CLI permission harness (costs money; see the manual checklist). `reference/` holds the original single-file prototype for reference only.
 
 ## License
 

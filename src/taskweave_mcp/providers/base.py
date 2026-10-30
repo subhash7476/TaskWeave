@@ -12,6 +12,10 @@ from pathlib import Path
 from typing import Any, Mapping, Protocol, runtime_checkable
 
 
+# Effort levels a job may ask for; each provider supports a subset (ProviderSpec.effort_levels).
+EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+
+
 class ProviderError(Exception):
     """A provider-specific failure that should become a user-facing job error."""
 
@@ -39,6 +43,10 @@ class ProviderCapabilities:
     artifact_output: bool = False
     artifact_retrieval: bool = True
     supported_permission_modes: tuple[str, ...] = ()
+    # Job choices the adapter can pass to its CLI (see ProviderSpec).
+    effort_levels: tuple[str, ...] = ()
+    enforces_cost_cap: bool = False
+    fallback_model: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -50,7 +58,33 @@ class ProviderCapabilities:
             "artifact_output": self.artifact_output,
             "artifact_retrieval": self.artifact_retrieval,
             "supported_permission_modes": list(self.supported_permission_modes),
+            "effort_levels": list(self.effort_levels),
+            "enforces_cost_cap": self.enforces_cost_cap,
+            "fallback_model": self.fallback_model,
         }
+
+
+@dataclass(frozen=True)
+class ProviderSpec:
+    """What the server must know about a provider before any job runs: how to find its CLI,
+    which settings it reads, and what it can be asked to do. Pure data, so configuration can
+    be validated without starting anything.
+    """
+
+    id: str  # lowercase letters and digits; used in setting names (TASKWEAVE_<ID>_BIN)
+    display_name: str
+    bin_names: tuple[str, ...]  # looked up on PATH when no CLI path is configured
+    # An npm-installed CLI may be started as `node <script>` read from its .cmd shim (never
+    # through cmd.exe). False: a .cmd/.bat path is refused.
+    node_entry: bool = False
+    # Non-secret variables the CLI needs (configuration homes, endpoints). Always passed to
+    # this provider's jobs and never to another provider's. Credentials are passed only when
+    # the operator lists them in the provider's PASS_ENV setting.
+    env_keep_prefixes: tuple[str, ...] = ()
+    env_keep_names: tuple[str, ...] = ()
+    effort_levels: tuple[str, ...] = ()  # empty: the CLI has no effort setting
+    enforces_cost_cap: bool = False  # the CLI itself stops a job at the cost cap
+    fallback_model: bool = False
 
 
 @dataclass(frozen=True)
@@ -133,16 +167,36 @@ class ProviderOutput:
     raw_metadata: Mapping[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class AuthStatus:
+    """Sign-in state of a CLI. Only whether it is signed in and how; never account details."""
+
+    logged_in: bool
+    method: str | None = None
+
+
 @runtime_checkable
 class Provider(Protocol):
     id: str
     display_name: str
+    spec: ProviderSpec
 
     def descriptor(self) -> ProviderDescriptor:
         ...
 
     def status(self, config: Any) -> ProviderStatus:
         ...
+
+    # CLI probes, given the CLI path. Used by job preflight and by the control center's Health
+    # checks, which may run before a full configuration loads.
+    def cli_version(self, cli: str, timeout: float = 20.0) -> str | None:
+        """First line of `--version`, or None when the CLI does not answer."""
+
+    def cli_missing_flags(self, cli: str, timeout: float = 30.0) -> list[str]:
+        """Flags the adapter relies on that the installed CLI does not advertise."""
+
+    def cli_auth_status(self, cli: str, timeout: float = 20.0) -> AuthStatus | None:
+        """Sign-in state, or None when the CLI cannot tell."""
 
     def validate(self, request: JobRequest, config: Any) -> JobRequest:
         ...

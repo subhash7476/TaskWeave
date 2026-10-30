@@ -1,11 +1,10 @@
-"""Provider registry. Only the Claude adapter is enabled in this release."""
+"""Provider registry: adapters for the providers a server has enabled (see catalog)."""
 
 from __future__ import annotations
 
 from typing import Any, Iterable
 
 from .base import Provider, ProviderDescriptor, ProviderError, ProviderStatus
-from .claude import ClaudeProvider
 
 
 class ProviderRegistry:
@@ -40,4 +39,6 @@ class ProviderRegistry:
 
     @classmethod
     def from_config(cls, config: Any) -> "ProviderRegistry":
-        return cls([ClaudeProvider()])
+        from . import catalog  # the catalog imports the adapters, which import runner
+
+        return cls([catalog.create(provider_id) for provider_id in config.providers])

@@ -367,9 +367,9 @@ def test_provider_defaults_to_claude(env):
     assert load_config(env).provider == "claude"
 
 
-def test_unknown_provider_rejected_in_this_release(env):
-    env["TASKWEAVE_PROVIDER"] = "codex"
-    with pytest.raises(ConfigError, match="must be 'claude'"):
+def test_unknown_provider_rejected(env):
+    env["TASKWEAVE_PROVIDER"] = "nosuchcli"
+    with pytest.raises(ConfigError, match="must name a known provider"):
         load_config(env)
 
 

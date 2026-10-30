@@ -234,9 +234,9 @@ def test_provider_conflict_rejected(env):
         load_config(env)
 
 
-def test_provider_still_only_claude(env):
-    env["TASKWEAVE_PROVIDER"] = "codex"
-    with pytest.raises(ConfigError, match="TASKWEAVE_PROVIDER must be 'claude'"):
+def test_provider_must_be_a_known_one(env):
+    env["TASKWEAVE_PROVIDER"] = "nosuchcli"
+    with pytest.raises(ConfigError, match="TASKWEAVE_PROVIDER must name a known provider"):
         load_config(env)
 
 

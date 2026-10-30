@@ -25,7 +25,7 @@ import psutil
 from . import permissions, report_artifacts, runner, settings
 from .artifacts import ArtifactError, ArtifactStore
 from .attachments import AttachmentError, AttachmentStore, coerce_requests
-from .config import EFFORTS, POLICY_FIELDS, Config, valid_model_name
+from .config import EFFORTS, Config, valid_model_name
 from .providers.base import JobRequest, ProviderError, ProviderOutput
 from .providers.registry import ProviderRegistry
 from .redaction import redact, secret_values
@@ -430,6 +430,7 @@ class JobManager:
             self._save(
                 job_id, status=RUNNING, started_at=_now(), pid=proc.pid,
                 pid_create_time=runner.process_create_time(proc.pid), cli_version=version,
+                provider_version=version,
                 provider=provider.id, model=request.model,
                 available_tools=",".join(provider.available_tools(request, self.config)),
             )
@@ -836,11 +837,15 @@ class JobManager:
             validated_attachments = self.attachments.validate_inputs(attachment_requests)
         except AttachmentError as exc:
             raise JobError(str(exc)) from None
-        policy = self.policy()
-        model, effort = self._apply_policy(policy, model, effort)
         provider_id = provider or self.config.provider
         try:
             adapter = self.providers.get(provider_id)
+        except ProviderError as exc:
+            raise JobError(exc.message) from None
+        policy = self.policy(provider_id)
+        model, effort = self._apply_policy(policy, model, effort, adapter.spec)
+        max_cost = self._cost_cap(policy, adapter.spec, provider_id)
+        try:
             request = JobRequest(
                 prompt=prompt,
                 permission_mode=mode,
@@ -849,8 +854,8 @@ class JobManager:
                 provider_options=provider_options or {},
                 attachments=attachment_requests,
                 effort=effort,
-                max_cost_usd=policy["max_cost_usd"],
-                fallback_model=policy["fallback_model"],
+                max_cost_usd=max_cost,
+                fallback_model=policy["fallback_model"] if adapter.spec.fallback_model else None,
             )
             request = adapter.validate(request, self.config)
         except ProviderError as exc:
@@ -929,18 +934,36 @@ class JobManager:
                 "max_cost_usd": request.max_cost_usd,
             }
 
-    def policy(self) -> dict[str, Any]:
-        """Model policy for the next job: the settings profile as it is now, else startup values."""
-        reloaded = settings.reload_policy(self.config)
+    def policy(self, provider_id: str = "claude") -> dict[str, Any]:
+        """A provider's model policy for the next job: the settings profile as it is now, else
+        the startup values."""
+        reloaded = settings.reload_policy(self.config, provider_id=provider_id)
         if reloaded is not None:
             return reloaded
-        return {key: getattr(self.config, key) for key in POLICY_FIELDS}
+        try:
+            return self.config.settings_for(provider_id).policy()
+        except KeyError:
+            raise JobError(f"Provider {provider_id!r} is not set up on this server.") from None
+
+    def _cost_cap(self, policy: dict[str, Any], spec, provider_id: str) -> float | None:
+        """The cost cap to pass to the CLI. A cap the CLI cannot enforce is refused (fail closed)
+        unless the operator accepted uncapped jobs for this provider."""
+        cap = policy["max_cost_usd"]
+        if cap is None or spec.enforces_cost_cap:
+            return cap
+        if self.config.settings_for(provider_id).allow_uncapped:
+            return None
+        raise JobError(
+            f"A cost cap of ${cap:g} is set, but {spec.display_name} cannot enforce one. The server "
+            "operator can remove the cap or allow uncapped jobs for this provider."
+        )
 
     @staticmethod
     def _apply_policy(
-        policy: dict[str, Any], model: str | None, effort: str | None
+        policy: dict[str, Any], model: str | None, effort: str | None, spec=None,
     ) -> tuple[str | None, str | None]:
-        """The model and effort a job will use. Raises JobError for a choice outside the policy."""
+        """The model and effort a job will use. Raises JobError for a choice outside the policy
+        or one the provider's CLI does not have."""
         allowed_models = policy["models"]
         if model is None:
             # With an allow-list but no default, use the first allowed model rather than the
@@ -948,11 +971,17 @@ class JobManager:
             model = policy["default_model"] or (allowed_models[0] if allowed_models else None)
         elif allowed_models and model not in allowed_models:
             raise JobError(f"Model {model!r} is not allowed here. Allowed: {', '.join(allowed_models)}.")
+        levels = EFFORTS if spec is None else spec.effort_levels
         if effort is None:
-            return model, policy["default_effort"]
+            default = policy["default_effort"]
+            return model, default if default in levels else None
         if not isinstance(effort, str) or effort.strip().lower() not in EFFORTS:
             raise JobError(f"effort must be one of: {', '.join(EFFORTS)}.")
         effort = effort.strip().lower()
+        if effort not in levels:
+            name = spec.display_name if spec is not None else "This provider"
+            raise JobError(f"{name} has no effort setting." if not levels
+                           else f"{name} supports effort levels {', '.join(levels)} only.")
         if policy["efforts"] and effort not in policy["efforts"]:
             raise JobError(f"Effort {effort!r} is not allowed here. Allowed: {', '.join(policy['efforts'])}.")
         return model, effort
@@ -1132,15 +1161,19 @@ class JobManager:
     def list_providers(self) -> list[dict[str, Any]]:
         descriptors = {d.id: d for d in self.providers.descriptors()}
         statuses = {s.provider_id: s for s in self.providers.statuses(self.config)}
-        policy = self.policy()
-        choices = {
-            "models": list(policy["models"]), "default_model": policy["default_model"],
-            "efforts": list(policy["efforts"] or EFFORTS), "default_effort": policy["default_effort"],
-            "max_cost_usd": policy["max_cost_usd"],
-        }
+
+        def choices(provider_id: str) -> dict[str, Any]:
+            policy, spec = self.policy(provider_id), self.providers.get(provider_id).spec
+            return {
+                "models": list(policy["models"]), "default_model": policy["default_model"],
+                "efforts": list(policy["efforts"] or spec.effort_levels),
+                "default_effort": policy["default_effort"],
+                "max_cost_usd": policy["max_cost_usd"] if spec.enforces_cost_cap else None,
+            }
+
         return [
             {**descriptors[provider_id].as_dict(), "status": statuses[provider_id].as_dict(),
-             "job_choices": choices}
+             "default": provider_id == self.config.provider, "job_choices": choices(provider_id)}
             for provider_id in sorted(descriptors)
         ]
 
