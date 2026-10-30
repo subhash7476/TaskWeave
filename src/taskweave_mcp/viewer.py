@@ -1,7 +1,9 @@
 """Read-only local web viewer for job folders: browse prompts, reports, stderr and metadata.
 
-Reads both the bridge layout (metadata.json) and the original prototype layout (job.json).
-Binds to loopback only and never writes to the jobs directory.
+Jobs are grouped into threads (the turns of one client conversation) by the thread_id in
+their metadata; jobs without one are shown as single-turn threads. Reads both the bridge
+layout (metadata.json) and the original prototype layout (job.json). Binds to loopback
+only and never writes to the jobs directory.
 """
 
 from __future__ import annotations
@@ -67,10 +69,17 @@ def extract_report(stdout: str) -> tuple[str, dict[str, Any] | None]:
     return stdout, None
 
 
-def prompt_preview(prompt: str, limit: int = 160) -> str:
+def user_task(prompt: str) -> str:
+    """The client's own request. Prototype-layout prompts embed it in boundary text."""
     marker = "USER TASK:"
-    body = prompt.split(marker, 1)[1] if marker in prompt else prompt
-    for line in body.splitlines():
+    if marker not in prompt:
+        return prompt
+    body = prompt.split(marker, 1)[1]
+    return body.split("\nMANDATORY BOUNDARIES:", 1)[0].strip("\r\n")
+
+
+def prompt_preview(prompt: str, limit: int = 160) -> str:
+    for line in user_task(prompt).splitlines():
         if line.strip():
             line = line.strip()
             return line if len(line) <= limit else line[: limit - 1] + "…"
@@ -102,10 +111,41 @@ def job_dirs(jobs_dir: Path) -> list[Path]:
     return entries
 
 
+def _thread_id(meta: dict[str, Any]) -> str | None:
+    value = meta.get("thread_id")
+    return value if isinstance(value, str) and JOB_ID_RE.fullmatch(value) else None
+
+
+def _manifest_entries(job_dir: Path, name: str, key: str) -> list[dict[str, Any]]:
+    """Display fields from a job-local manifest. Never paths or content."""
+    text, truncated, _ = _read(job_dir / name)
+    if not text or truncated:
+        return []
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return []
+    items = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return []
+    out = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("filename"), str):
+            continue
+        out.append({
+            "filename": Path(item["filename"]).name or "file",
+            "media_type": str(item.get("media_type") or ""),
+            "size_bytes": item.get("size_bytes") if isinstance(item.get("size_bytes"), int) else None,
+            "kind": str(item.get("kind") or ""),
+        })
+    return out
+
+
 def summarize(job_dir: Path) -> dict[str, Any]:
     meta, meta_name = _meta(job_dir)
     prompt, _, prompt_size = _read(job_dir / "prompt.txt")
-    _, _, out_size = _read(job_dir / "stdout.txt")
+    stdout, _, out_size = _read(job_dir / "stdout.txt")
+    _, envelope = extract_report(stdout)
     _, _, err_size = _read(job_dir / "stderr.txt")
     created = meta.get("created_at")
     if not created:
@@ -113,8 +153,12 @@ def summarize(job_dir: Path) -> dict[str, Any]:
             created = datetime.fromtimestamp(job_dir.stat().st_mtime, timezone.utc).isoformat()
         except OSError:
             created = None
+    turn = meta.get("turn")
     return {
         "job_id": job_dir.name,
+        "thread_id": _thread_id(meta) or job_dir.name,
+        "grouped": _thread_id(meta) is not None,
+        "turn": turn if isinstance(turn, int) else None,
         "status": meta.get("status") or "unknown",
         "reason": meta.get("reason"),
         "created_at": created,
@@ -123,13 +167,79 @@ def summarize(job_dir: Path) -> dict[str, Any]:
         "mode": meta.get("permission_mode") or meta.get("mode"),
         "return_code": meta.get("return_code"),
         "models": _models(meta),
-        "cost_usd": _cost(meta, None),
+        "cost_usd": _cost(meta, envelope),
         "preview": prompt_preview(prompt),
         "prompt_bytes": prompt_size,
         "stdout_bytes": out_size,
         "stderr_bytes": err_size,
         "layout": meta_name,
     }
+
+
+def _matches(job_dir: Path, row: dict[str, Any], q: str) -> bool:
+    haystack = " ".join(
+        [row["job_id"], row["thread_id"], row["status"], row["preview"]]
+        + [_read(job_dir / n)[0] for n in TEXT_FILES]
+    ).lower()
+    return q in haystack
+
+
+def job_detail_data(job_dir: Path) -> dict[str, Any]:
+    meta, meta_name = _meta(job_dir)
+    files: dict[str, Any] = {}
+    for name in TEXT_FILES:
+        text, truncated, size = _read(job_dir / name)
+        if (job_dir / name).exists():
+            files[name] = {"text": text, "truncated": truncated, "size": size}
+    if meta_name:
+        raw, truncated, size = _read(job_dir / meta_name)
+        files[meta_name] = {"text": raw, "truncated": truncated, "size": size}
+    stdout = files.get("stdout.txt", {}).get("text", "")
+    report, envelope = extract_report(stdout)
+    if not report and "report.txt" in files:
+        report = files["report.txt"]["text"]
+    summary = summarize(job_dir)
+    prompt =files.get("prompt.txt", {}).get("text", "")
+    return {
+        "summary": summary, "meta": meta, "files": files, "report": report,
+        "envelope_ok": envelope is not None,
+        "prompt": prompt,
+        "user_task": user_task(prompt),
+        "attachments": _manifest_entries(job_dir, "attachments.json", "attachments"),
+        "artifacts": [
+            a for a in _manifest_entries(job_dir, "artifacts.json", "artifacts")
+            if a["kind"] != "report"
+        ],
+    }
+
+
+def group_threads(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Fold job summaries into thread summaries, newest activity first."""
+    by_thread: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_thread.setdefault(row["thread_id"], []).append(row)
+    threads = []
+    for thread_id, turns in by_thread.items():
+        turns.sort(key=_turn_order)
+        costs = [t["cost_usd"] for t in turns if t["cost_usd"] is not None]
+        threads.append({
+            "thread_id": thread_id,
+            "grouped": turns[0]["grouped"],
+            "turns": len(turns),
+            "title": turns[0]["preview"],
+            "latest_preview": turns[-1]["preview"],
+            "status": turns[-1]["status"],
+            "created_at": turns[0]["created_at"],
+            "updated_at": turns[-1]["created_at"],
+            "cost_usd": round(sum(costs), 4) if costs else None,
+            "job_ids": [t["job_id"] for t in turns],
+        })
+    threads.sort(key=lambda t: t["updated_at"] or "", reverse=True)
+    return threads
+
+
+def _turn_order(row: dict[str, Any]) -> tuple[int, str]:
+    return (row["turn"] if row["turn"] is not None else 0, row["created_at"] or "")
 
 
 def create_viewer_app(jobs_dir: Path) -> Starlette:
@@ -157,13 +267,8 @@ def create_viewer_app(jobs_dir: Path) -> Starlette:
         rows = []
         for d in job_dirs(jobs_dir):
             row = summarize(d)
-            if q:
-                haystack = " ".join(
-                    [row["job_id"], row["status"], row["preview"]]
-                    + [_read(d / n)[0].lower() for n in TEXT_FILES]
-                ).lower()
-                if q not in haystack:
-                    continue
+            if q and not _matches(d, row, q):
+                continue
             rows.append(row)
         rows.sort(key=lambda r: r["created_at"] or "", reverse=True)
         return JSONResponse({"jobs": rows, "count": len(rows), "jobs_dir": str(jobs_dir)}, headers=_headers())
@@ -177,32 +282,49 @@ def create_viewer_app(jobs_dir: Path) -> Starlette:
         d = jobs_dir / job_id
         if not d.is_dir():
             return JSONResponse({"error": "not found"}, status_code=404)
-        meta, meta_name = _meta(d)
-        files: dict[str, Any] = {}
-        for name in TEXT_FILES:
-            text, truncated, size = _read(d / name)
-            if (d / name).exists():
-                files[name] = {"text": text, "truncated": truncated, "size": size}
-        if meta_name:
-            raw, truncated, size = _read(d / meta_name)
-            files[meta_name] = {"text": raw, "truncated": truncated, "size": size}
-        stdout = files.get("stdout.txt", {}).get("text", "")
-        report, envelope = extract_report(stdout)
-        if not report and "report.txt" in files:
-            report = files["report.txt"]["text"]
-        summary = summarize(d)
-        summary["cost_usd"] = _cost(meta, envelope)
+        return JSONResponse(job_detail_data(d), headers=_headers())
+
+    async def list_threads(request: Request) -> Response:
+        if (bad := guard(request)) is not None:
+            return bad
+        q = request.query_params.get("q", "").strip().lower()
+        dirs = {d.name: d for d in job_dirs(jobs_dir)}
+        rows = [summarize(d) for d in dirs.values()]
+        threads = group_threads(rows)
+        if q:  # a thread matches when any of its turns does
+            hits = {r["job_id"] for r in rows if _matches(dirs[r["job_id"]], r, q)}
+            threads = [t for t in threads if hits.intersection(t["job_ids"])]
         return JSONResponse(
-            {"summary": summary, "meta": meta, "files": files, "report": report,
-             "envelope_ok": envelope is not None,
-             "prompt": files.get("prompt.txt", {}).get("text", "")},
+            {"threads": threads, "count": len(threads), "jobs_dir": str(jobs_dir)},
             headers=_headers(),
         )
+
+    async def thread_detail(request: Request) -> Response:
+        """Accepts a thread id, or a job id (resolved to that job's thread)."""
+        if (bad := guard(request)) is not None:
+            return bad
+        ref = request.path_params["thread_id"]
+        if not JOB_ID_RE.fullmatch(ref):
+            return JSONResponse({"error": "invalid thread id"}, status_code=400)
+        rows = [summarize(d) for d in job_dirs(jobs_dir)]
+        focus = None
+        members = [r for r in rows if r["thread_id"] == ref]
+        if not members:
+            job = next((r for r in rows if r["job_id"] == ref), None)
+            if job is None:
+                return JSONResponse({"error": "not found"}, status_code=404)
+            focus = job["job_id"]
+            members = [r for r in rows if r["thread_id"] == job["thread_id"]]
+        thread = group_threads(members)[0]
+        turns = [job_detail_data(jobs_dir / r["job_id"]) for r in sorted(members, key=_turn_order)]
+        return JSONResponse({"thread": thread, "turns": turns, "focus_job": focus}, headers=_headers())
 
     return Starlette(routes=[
         Route("/", index, methods=["GET"]),
         Route("/api/jobs", list_jobs, methods=["GET"]),
         Route("/api/jobs/{job_id}", job_detail, methods=["GET"]),
+        Route("/api/threads", list_threads, methods=["GET"]),
+        Route("/api/threads/{thread_id}", thread_detail, methods=["GET"]),
     ])
 
 

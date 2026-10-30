@@ -264,7 +264,7 @@ def test_readme_release_steps_use_private_github_releases_not_pypi():
 def test_viewer_page_uses_the_new_name():
     html = (Path(taskweave_mcp.__file__).parent / "viewer_page.html").read_text(encoding="utf-8")
     assert_no_stale_names(html, "viewer_page.html")
-    assert "TaskWeave Job Viewer" in html
+    assert "TaskWeave Session Viewer" in html
 
 
 async def test_mcp_clients_see_the_new_name_in_server_info_and_tool_text(tmp_path, workspace, fake_bin):

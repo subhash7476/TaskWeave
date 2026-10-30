@@ -3,17 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TaskWeave Job Viewer</title>
+<title>TaskWeave Session Viewer</title>
 <style>
   :root {
     --bg:#f6f7f9; --panel:#ffffff; --text:#1c2128; --muted:#6a737d; --border:#d8dde3;
     --accent:#3b6fd4; --sel:#e8effc; --code:#f0f2f5;
     --ok:#1a7f37; --bad:#cf222e; --warn:#9a6700; --run:#0969da;
+    --gpt:#0e8a6a; --gpt-bg:#eef8f4; --claude:#b65a37; --claude-bg:#fdf4ef;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg:#0f1318; --panel:#171c23; --text:#e3e8ee; --muted:#8b95a1; --border:#2b3340;
             --accent:#6c9bff; --sel:#1e2a44; --code:#1f2630;
-            --ok:#3fb950; --bad:#f85149; --warn:#d29922; --run:#58a6ff; }
+            --ok:#3fb950; --bad:#f85149; --warn:#d29922; --run:#58a6ff;
+            --gpt:#3fc29b; --gpt-bg:#14231f; --claude:#e58b66; --claude-bg:#261b16; }
   }
   * { box-sizing:border-box; }
   html,body { height:100%; margin:0; }
@@ -25,33 +27,51 @@
   button { background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit; }
   button:hover { border-color:var(--accent); }
   .layout { flex:1; display:flex; min-height:0; }
-  aside { width:380px; min-width:260px; border-right:1px solid var(--border); overflow:auto; background:var(--panel); }
-  main { flex:1; overflow:auto; padding:16px 20px 40px; min-width:0; }
-  .count { padding:8px 14px; color:var(--muted); font-size:12px; border-bottom:1px solid var(--border); position:sticky; top:0; background:var(--panel); }
-  .job { padding:10px 14px; border-bottom:1px solid var(--border); cursor:pointer; }
-  .job:hover { background:var(--bg); }
-  .job.sel { background:var(--sel); }
-  .job .top { display:flex; justify-content:space-between; gap:8px; font-size:12px; color:var(--muted); }
-  .job .pv { margin-top:3px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-word; }
-  .badge { font-size:11px; font-weight:600; padding:1px 7px; border-radius:10px; border:1px solid currentColor; text-transform:uppercase; letter-spacing:.3px; }
+  aside { width:360px; min-width:260px; border-right:1px solid var(--border); overflow:auto; background:var(--panel); }
+  main { flex:1; overflow:auto; padding:18px 24px 60px; min-width:0; min-height:0; }
+  .count { padding:8px 14px; color:var(--muted); font-size:12px; border-bottom:1px solid var(--border); position:sticky; top:0; background:var(--panel); z-index:1; }
+  .thread { padding:10px 14px; border-bottom:1px solid var(--border); cursor:pointer; }
+  .thread:hover { background:var(--bg); }
+  .thread.sel { background:var(--sel); }
+  .thread .top, .thread .bot { display:flex; justify-content:space-between; gap:8px; font-size:12px; color:var(--muted); }
+  .thread .pv { margin:3px 0; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-word; }
+  .badge { font-size:11px; font-weight:600; padding:1px 7px; border-radius:10px; border:1px solid currentColor; text-transform:uppercase; letter-spacing:.3px; white-space:nowrap; }
   .completed { color:var(--ok); } .failed,.timed_out,.failed_to_start { color:var(--bad); }
   .running,.queued { color:var(--run); } .cancelled,.unknown { color:var(--warn); }
-  .chips { display:flex; flex-wrap:wrap; gap:6px 14px; color:var(--muted); font-size:12px; margin:6px 0 14px; }
+  .chips { display:flex; flex-wrap:wrap; gap:4px 14px; color:var(--muted); font-size:12px; }
   .chips b { color:var(--text); font-weight:600; }
-  h2 { font-size:16px; margin:0; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
   .id { font-family:ui-monospace,Consolas,monospace; font-size:12px; color:var(--muted); }
-  .tabs { display:flex; gap:2px; border-bottom:1px solid var(--border); margin-bottom:14px; flex-wrap:wrap; }
-  .tab { padding:7px 14px; cursor:pointer; border:1px solid transparent; border-bottom:none; border-radius:6px 6px 0 0; color:var(--muted); }
-  .tab.on { background:var(--panel); border-color:var(--border); color:var(--text); font-weight:600; position:relative; top:1px; }
-  .tab small { color:var(--muted); font-weight:400; margin-left:4px; }
-  .block { background:var(--panel); border:1px solid var(--border); border-radius:8px; margin-bottom:16px; overflow:hidden; }
-  .block > .bh { display:flex; justify-content:space-between; align-items:center; padding:8px 12px; border-bottom:1px solid var(--border); font-weight:600; font-size:13px; gap:8px; }
-  .block > .bh .tools { display:flex; gap:6px; }
-  .block > .bh .tools button { font-size:12px; padding:2px 8px; }
-  .body { padding:12px 16px; }
+  .thead { max-width:980px; margin:0 auto 18px; }
+  .thead h2 { font-size:17px; margin:0 0 6px; word-break:break-word; }
+  .note { color:var(--warn); font-size:12px; margin-top:6px; }
+  .timeline { max-width:980px; margin:0 auto; }
+  .turnhead { display:flex; align-items:center; gap:10px; color:var(--muted); font-size:12px; margin:26px 0 10px; }
+  .turnhead::after { content:""; flex:1; border-top:1px solid var(--border); }
+  .turnhead b { color:var(--text); }
+  .msg { border:1px solid var(--border); border-left-width:4px; border-radius:8px; margin-bottom:12px; background:var(--panel); overflow:hidden; }
+  .msg.gpt { border-left-color:var(--gpt); margin-left:8%; }
+  .msg.claude { border-left-color:var(--claude); }
+  .msg.focus { box-shadow:0 0 0 2px var(--accent); }
+  .mh { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; padding:8px 12px; border-bottom:1px solid var(--border); }
+  .msg.gpt .mh { background:var(--gpt-bg); }
+  .msg.claude .mh { background:var(--claude-bg); }
+  .who { font-weight:700; font-size:13px; }
+  .msg.gpt .who { color:var(--gpt); } .msg.claude .who { color:var(--claude); }
+  .mh .tools { margin-left:auto; display:flex; gap:6px; }
+  .mh .tools button { font-size:12px; padding:2px 8px; }
+  .body { padding:12px 16px; word-break:break-word; }
+  .placeholder { color:var(--muted); font-style:italic; }
   pre.raw { margin:0; padding:12px 16px; white-space:pre-wrap; word-break:break-word; font:12.5px/1.55 ui-monospace,Consolas,monospace; }
+  .files { display:flex; flex-wrap:wrap; gap:6px; padding:0 16px 12px; }
+  .file { font-size:12px; border:1px solid var(--border); border-radius:6px; padding:2px 8px; background:var(--bg); }
+  .file small { color:var(--muted); margin-left:4px; }
+  details { border-top:1px solid var(--border); }
+  details > summary { cursor:pointer; padding:7px 14px; color:var(--muted); font-size:12px; user-select:none; }
+  details[open] > summary { border-bottom:1px solid var(--border); }
+  details.err > summary { color:var(--bad); }
   .md h1,.md h2,.md h3,.md h4 { margin:1em 0 .4em; line-height:1.3; }
   .md h1 { font-size:1.35em; } .md h2 { font-size:1.2em; } .md h3 { font-size:1.05em; }
+  .md > :first-child { margin-top:0; }
   .md p { margin:.5em 0; } .md ul,.md ol { margin:.4em 0 .4em 1.4em; padding:0; }
   .md code { background:var(--code); padding:1px 5px; border-radius:4px; font:12.5px ui-monospace,Consolas,monospace; }
   .md pre { background:var(--code); padding:10px 12px; border-radius:6px; overflow:auto; }
@@ -61,27 +81,31 @@
   .md blockquote { margin:.5em 0; padding-left:12px; border-left:3px solid var(--border); color:var(--muted); }
   .md hr { border:none; border-top:1px solid var(--border); }
   .empty { color:var(--muted); padding:60px 20px; text-align:center; }
-  .note { color:var(--warn); font-size:12px; padding:6px 12px; }
-  kbd { background:var(--code); border:1px solid var(--border); border-radius:4px; padding:0 5px; font-size:11px; }
-  @media (max-width:800px) { .layout{flex-direction:column;} aside{width:100%;max-height:40vh;} }
+  .trunc { color:var(--warn); font-size:12px; padding:6px 16px 0; }
+  @media (max-width:800px) {
+    .layout{flex-direction:column;} aside{width:100%;max-height:38vh;border-right:none;border-bottom:1px solid var(--border);}
+    main{padding:14px 16px 40px;} .msg.gpt{margin-left:0;}
+  }
 </style>
 </head>
 <body>
 <header>
-  <h1>TaskWeave Job Viewer</h1>
-  <input id="q" type="search" placeholder="Search prompts, reports, stderr, job id…  (press / to focus)">
+  <h1>TaskWeave Sessions</h1>
+  <input id="q" type="search" placeholder="Search prompts, reports, stderr, ids…  (press / to focus)">
   <label><input id="auto" type="checkbox" checked> auto-refresh</label>
   <button id="refresh">Refresh</button>
 </header>
 <div class="layout">
   <aside id="list"></aside>
-  <main id="detail"><div class="empty">Select a job on the left.</div></main>
+  <main id="detail"><div class="empty">Select a thread on the left.</div></main>
 </div>
 
 <script>
 "use strict";
 const $ = (s, el=document) => el.querySelector(s);
-let jobs = [], listData = {count:0, jobs:[], jobs_dir:""}, selected = null, tab = "conv", detail = null, rendered = {prompt:false, report:true};
+let listData = {count:0, threads:[], jobs_dir:""}, selected = null, focusJob = null, thread = null;
+const raw = new Set();      // "<job_id>:<gpt|claude>" shown as raw text instead of formatted
+const opened = new Set();   // "<job_id>:<section>" <details> left open across refreshes
 
 function el(tag, props={}, ...kids) {
   const e = document.createElement(tag);
@@ -93,11 +117,13 @@ function el(tag, props={}, ...kids) {
   return e;
 }
 const fmtTime = iso => { if (!iso) return "—"; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString(); };
-const fmtBytes = n => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" : (n/1048576).toFixed(1) + " MB";
+const fmtBytes = n => n == null ? "" : n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1) + " KB" : (n/1048576).toFixed(1) + " MB";
+const fmtCost = c => c != null ? "$" + c.toFixed(3) : null;
 function fmtDur(a, b) {
-  if (!a || !b) return "—"; const s = (new Date(b) - new Date(a)) / 1000; if (isNaN(s)) return "—";
+  if (!a || !b) return null; const s = (new Date(b) - new Date(a)) / 1000; if (isNaN(s)) return null;
   return s < 60 ? s.toFixed(0) + "s" : Math.floor(s/60) + "m " + Math.round(s%60) + "s";
 }
+const chip = (k, v) => v == null || v === "" ? null : el("span", {}, k ? k + " " : "", el("b", {text: String(v)}));
 
 /* ---- tiny, safe markdown renderer: everything is escaped first, no raw HTML or links ---- */
 const esc = s => s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
@@ -138,91 +164,139 @@ function markdown(src) {
   return out.join("\n");
 }
 
-/* ---- list ---- */
+/* ---- thread list ---- */
 async function loadList() {
   const q = $("#q").value.trim();
-  const r = await fetch("/api/jobs" + (q ? "?q=" + encodeURIComponent(q) : ""));
-  listData = await r.json(); jobs = listData.jobs; renderList(listData);
+  const r = await fetch("/api/threads" + (q ? "?q=" + encodeURIComponent(q) : ""));
+  listData = await r.json(); renderList();
 }
-function renderList(data) {
-  const box = $("#list"); box.replaceChildren(el("div", {class:"count", text: `${data.count} job${data.count===1?"":"s"} — ${data.jobs_dir}`}));
-  for (const j of jobs) {
-    const cost = j.cost_usd != null ? " · $" + j.cost_usd.toFixed(2) : "";
-    box.append(el("div", {class: "job" + (j.job_id === selected ? " sel" : ""), onclick: () => select(j.job_id)},
-      el("div", {class:"top"}, el("span", {class:"badge " + j.status, text: j.status}), el("span", {text: fmtTime(j.created_at) + cost})),
-      el("div", {class:"pv", text: j.preview || "(no prompt)"}),
-      el("div", {class:"id", text: j.job_id.slice(0, 8)})));
+function renderList() {
+  const box = $("#list"), n = listData.count;
+  box.replaceChildren(el("div", {class:"count", text: `${n} thread${n===1?"":"s"} — ${listData.jobs_dir}`}));
+  for (const t of listData.threads) {
+    const isSel = selected && (t.thread_id === selected || t.job_ids.includes(selected));
+    const meta = [t.turns + (t.turns === 1 ? " turn" : " turns"), fmtCost(t.cost_usd)].filter(Boolean).join(" · ");
+    box.append(el("div", {class: "thread" + (isSel ? " sel" : ""), onclick: () => select(t.thread_id)},
+      el("div", {class:"top"}, el("span", {class:"badge " + t.status, text: t.status}), el("span", {text: fmtTime(t.updated_at)})),
+      el("div", {class:"pv", text: t.title || "(no prompt)"}),
+      el("div", {class:"bot"}, el("span", {text: meta}), el("span", {class:"id", text: t.thread_id.slice(0, 8)}))));
   }
-  if (!jobs.length) box.append(el("div", {class:"empty", text:"No matching jobs."}));
+  if (!listData.threads.length) box.append(el("div", {class:"empty", text:"No matching threads."}));
 }
 
-/* ---- detail ---- */
+/* ---- thread detail ---- */
 async function select(id) {
-  selected = id; location.hash = id; renderList(listData);
-  await loadDetail();
+  selected = id; focusJob = null; location.hash = id; renderList();
+  $("#detail").scrollTop = 0;
+  await loadThread(true);
 }
-async function loadDetail() {
+async function loadThread(scrollToFocus) {
   if (!selected) return;
-  const r = await fetch("/api/jobs/" + selected);
-  if (!r.ok) { $("#detail").replaceChildren(el("div", {class:"empty", text:"Job not found."})); return; }
-  detail = await r.json(); renderDetail();
+  const want = selected;
+  const r = await fetch("/api/threads/" + want);
+  const data = r.ok ? await r.json() : null;
+  if (want !== selected) return;  // a slower response for a thread no longer shown
+  if (!data) { thread = null; $("#detail").replaceChildren(el("div", {class:"empty", text:"Thread not found."})); return; }
+  thread = data;
+  if (thread.focus_job) focusJob = thread.focus_job;
+  const main = $("#detail"), keep = main.scrollTop;
+  renderThread();
+  const target = focusJob && document.getElementById("job-" + focusJob);
+  if (scrollToFocus && target) target.scrollIntoView({block: "start"}); else main.scrollTop = keep;
 }
 function copyBtn(getText) {
   const b = el("button", {text:"Copy"});
   b.addEventListener("click", async () => { try { await navigator.clipboard.writeText(getText()); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1200); } catch { b.textContent = "Failed"; } });
   return b;
 }
-function textBlock(title, text, key, truncated, size) {
-  const body = el("div");
-  const draw = () => {
-    body.replaceChildren();
-    if (!text) { body.append(el("div", {class:"body", text:"(empty)"})); return; }
-    if (rendered[key]) body.append(Object.assign(el("div", {class:"body md"}), {innerHTML: markdown(text)}));
-    else body.append(el("pre", {class:"raw", text}));
-  };
-  const toggle = key ? el("button", {text: rendered[key] ? "Show raw" : "Show formatted", onclick: () => { rendered[key] = !rendered[key]; toggle.textContent = rendered[key] ? "Show raw" : "Show formatted"; draw(); }}) : null;
-  draw();
-  const wrap = el("div", {class:"block"},
-    el("div", {class:"bh"}, el("span", {text: title}), el("span", {class:"tools"}, toggle, copyBtn(() => text))));
-  if (truncated) wrap.append(el("div", {class:"note", text:`Showing the first part only (file is ${fmtBytes(size)}).`}));
-  wrap.append(body); return wrap;
+function textBody(key, text, placeholder) {
+  if (!text) return el("div", {class:"body placeholder", text: placeholder});
+  if (raw.has(key)) return el("pre", {class:"raw", text});
+  return Object.assign(el("div", {class:"body md"}), {innerHTML: markdown(text)});
 }
-function renderDetail() {
-  const d = detail, s = d.summary, root = $("#detail");
+function rawToggle(key, text) {
+  if (!text) return null;
+  return el("button", {text: raw.has(key) ? "Formatted" : "Raw", onclick: () => { raw.has(key) ? raw.delete(key) : raw.add(key); const m = $("#detail"), y = m.scrollTop; renderThread(); m.scrollTop = y; }});
+}
+function fold(key, label, content, cls) {
+  const d = el("details", cls ? {class: cls} : {}, el("summary", {text: label}), content);
+  if (opened.has(key)) d.open = true;
+  d.addEventListener("toggle", () => d.open ? opened.add(key) : opened.delete(key));
+  return d;
+}
+function fileChips(items, label) {
+  return el("div", {class:"files"}, el("span", {class:"id", text: label}),
+    ...items.map(f => el("span", {class:"file", title: f.media_type}, f.filename, el("small", {text: fmtBytes(f.size_bytes)}))));
+}
+function prettyJson(text) { try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; } }
+
+function renderTurn(t, index) {
+  const s = t.summary, id = s.job_id, turnNo = s.turn || index + 1;
+  const wrap = el("section", {id: "job-" + id});
+  wrap.append(el("div", {class:"turnhead"}, el("b", {text: "Turn " + turnNo}), el("span", {text: fmtTime(s.created_at)})));
+
+  // ChatGPT (client) -> Claude
+  const gptKey = id + ":gpt", ask = t.user_task || "";
+  const gpt = el("div", {class:"msg gpt" + (focusJob === id ? " focus" : "")},
+    el("div", {class:"mh"}, el("span", {class:"who", text:"ChatGPT → Claude"}),
+      el("span", {class:"chips"}, chip("mode", s.mode)),
+      el("span", {class:"tools"}, rawToggle(gptKey, ask), ask ? copyBtn(() => ask) : null)),
+    textBody(gptKey, ask, "(no prompt recorded)"));
+  if (t.files["prompt.txt"]?.truncated) gpt.append(el("div", {class:"trunc", text:`Showing the first part only (prompt is ${fmtBytes(t.files["prompt.txt"].size)}).`}));
+  if (t.attachments.length) gpt.append(fileChips(t.attachments, "Attachments:"));
+  wrap.append(gpt);
+
+  // Claude reply
+  const busy = s.status === "running" || s.status === "queued";
+  const claudeKey = id + ":claude", report = t.report || "";
+  const placeholder = busy ? (s.status === "queued" ? "Waiting in the queue…" : "Claude is working on this…")
+    : "No report" + (s.reason ? ` (${s.reason})` : "") + ".";
+  const claude = el("div", {class:"msg claude"},
+    el("div", {class:"mh"}, el("span", {class:"who", text:"Claude"}), el("span", {class:"badge " + s.status, text: s.status}),
+      el("span", {class:"chips"}, chip("", fmtDur(s.started_at, s.finished_at)), chip("", s.models.join(", ")),
+        chip("", fmtCost(s.cost_usd)), s.return_code != null && s.return_code !== 0 ? chip("exit", s.return_code) : null,
+        s.reason && !busy ? chip("reason", s.reason) : null),
+      el("span", {class:"tools"}, rawToggle(claudeKey, report), report ? copyBtn(() => report) : null)),
+    textBody(claudeKey, report, placeholder));
+  if (!t.envelope_ok && report && !busy) claude.append(el("div", {class:"trunc", text:"Shown from raw output: the provider's result envelope was missing or unreadable."}));
+  if (t.artifacts.length) claude.append(fileChips(t.artifacts, "Artifacts:"));
+  const stderr = t.files["stderr.txt"]?.text;
+  if (stderr) claude.append(fold(id + ":stderr", `stderr (${fmtBytes(t.files["stderr.txt"].size)})`, el("pre", {class:"raw", text: stderr}), "err"));
+  const metaName = Object.keys(t.files).find(n => n === "metadata.json" || n === "job.json");
+  const det = el("div");
+  det.append(el("div", {class:"body chips"}, chip("job", id), chip("thread", s.thread_id), chip("started", fmtTime(s.started_at)), chip("finished", fmtTime(s.finished_at))));
+  if (t.prompt && t.prompt !== ask) det.append(el("div", {class:"body id", text:"Full prompt file:"}), el("pre", {class:"raw", text: t.prompt}));
+  if (metaName) det.append(el("div", {class:"body id", text: metaName + ":"}), el("pre", {class:"raw", text: prettyJson(t.files[metaName].text)}));
+  claude.append(fold(id + ":details", "Job details", det));
+  wrap.append(claude);
+  return wrap;
+}
+function renderThread() {
+  const th = thread.thread, root = $("#detail");
   root.replaceChildren();
-  const metaName = Object.keys(d.files).find(n => n === "metadata.json" || n === "job.json");
-  root.append(el("h2", {}, el("span", {class:"badge " + s.status, text: s.status}), "Job ", el("span", {class:"id", text: s.job_id})));
-  const chip = (k, v) => el("span", {}, k + ": ", el("b", {text: v}));
-  root.append(el("div", {class:"chips"},
-    chip("started", fmtTime(s.started_at || s.created_at)), chip("duration", fmtDur(s.started_at, s.finished_at)),
-    chip("exit code", s.return_code == null ? "—" : String(s.return_code)), chip("mode", s.mode || "—"),
-    chip("model", s.models.join(", ") || "—"), chip("cost", s.cost_usd != null ? "$" + s.cost_usd.toFixed(3) : "—"),
-    s.reason ? chip("reason", s.reason) : null));
-  const tabs = [["conv","Conversation"]];
-  for (const n of ["prompt.txt","stdout.txt","stderr.txt"]) tabs.push([n, n, d.files[n] ? fmtBytes(d.files[n].size) : "missing"]);
-  if (metaName) tabs.push([metaName, metaName, fmtBytes(d.files[metaName].size)]);
-  const bar = el("div", {class:"tabs"});
-  for (const [id, label, sub] of tabs) bar.append(el("div", {class:"tab" + (tab === id ? " on" : ""), onclick: () => { tab = id; renderDetail(); }}, label, sub ? el("small", {text: sub}) : null));
-  root.append(bar);
-  if (tab === "conv") {
-    root.append(textBlock("Prompt", d.prompt, "prompt", d.files["prompt.txt"]?.truncated, d.files["prompt.txt"]?.size));
-    const rep = textBlock("Report" + (d.envelope_ok ? "" : "  — raw output"), d.report, "report", d.files["stdout.txt"]?.truncated, d.files["stdout.txt"]?.size);
-    root.append(rep);
-    if (d.files["stderr.txt"]?.text) root.append(textBlock("stderr", d.files["stderr.txt"].text, null));
-  } else {
-    const f = d.files[tab]; if (!f) { root.append(el("div", {class:"empty", text:"File not present."})); return; }
-    let text = f.text; if (tab.endsWith(".json")) { try { text = JSON.stringify(JSON.parse(f.text), null, 2); } catch {} }
-    root.append(textBlock(tab, text, null, f.truncated, f.size));
-  }
+  const head = el("div", {class:"thead"},
+    el("h2", {text: th.title || "(no prompt)"}),
+    el("div", {class:"chips"}, chip("thread", th.thread_id.slice(0, 8)), chip("turns", th.turns),
+      chip("started", fmtTime(th.created_at)), chip("last turn", fmtTime(th.updated_at)), chip("total cost", fmtCost(th.cost_usd))));
+  if (!th.grouped) head.append(el("div", {class:"note", text:"Single job with no thread_id (started before threads existed, or by an older client)."}));
+  root.append(head);
+  const tl = el("div", {class:"timeline"});
+  thread.turns.forEach((t, i) => tl.append(renderTurn(t, i)));
+  root.append(tl);
 }
 
 /* ---- wiring ---- */
 let timer; $("#q").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(loadList, 250); });
-$("#refresh").addEventListener("click", () => { loadList(); loadDetail(); });
+$("#refresh").addEventListener("click", () => { loadList(); loadThread(false); });
 document.addEventListener("keydown", e => { if (e.key === "/" && document.activeElement !== $("#q")) { e.preventDefault(); $("#q").focus(); } });
-setInterval(() => { if ($("#auto").checked && !document.hidden) { loadList(); if (detail && ["running","queued"].includes(detail.summary.status)) loadDetail(); } }, 4000);
-window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (/^[0-9a-f]{32}$/.test(h) && h !== selected) select(h); });
-loadList().then(() => { const h = location.hash.slice(1); if (/^[0-9a-f]{32}$/.test(h)) select(h); else if (jobs.length) select(jobs[0].job_id); });
+setInterval(() => {
+  if (!$("#auto").checked || document.hidden) return;
+  loadList();
+  if (thread && thread.turns.some(t => ["running","queued"].includes(t.summary.status))) loadThread(false);
+}, 4000);
+const hashId = () => { const h = location.hash.slice(1); return /^[0-9a-f]{32}$/.test(h) ? h : null; };
+window.addEventListener("hashchange", () => { const h = hashId(); if (h && h !== selected) select(h); });
+loadList().then(() => { const h = hashId(); if (h) select(h); else if (listData.threads.length) select(listData.threads[0].thread_id); });
 </script>
 </body>
 </html>

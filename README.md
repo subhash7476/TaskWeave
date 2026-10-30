@@ -14,11 +14,11 @@ Long tasks are handled as background jobs, so every tool call returns in seconds
 
 | Tool | Purpose |
 |---|---|
-| `start_research_job(prompt)` | Queue a job and return a `job_id` immediately. |
+| `start_research_job(prompt)` | Queue a job and return a `job_id` and `thread_id` immediately. Pass `thread_id` to add a follow-up turn to the same thread. |
 | `check_research_job(job_id)` | Status: `queued`, `running`, `completed`, `failed`, `timed_out`, `cancelled`. |
 | `get_research_result(job_id)` | Final report, stderr, return code and metadata. Works after failure or timeout. |
 | `cancel_research_job(job_id)` | Cancel a queued or running job (the whole process tree is killed). Finished jobs are left unchanged. |
-| `list_research_jobs()` | Known jobs, newest first, with status and timestamps. |
+| `list_research_jobs()` | Known jobs, newest first, with status, thread and timestamps. Pass `thread_id` to list one thread. |
 | `list_job_artifacts(job_id)` | Artifact metadata for the report and generated files. No file content. |
 | `get_job_artifact(job_id, artifact_id)` | Small text/base64 artifact content; larger files return `too_large`. |
 | `list_providers()` | Configured providers and only the capabilities implemented in this release. |
@@ -531,16 +531,22 @@ The general [Troubleshooting](#troubleshooting) and [Job lifecycle and restarts]
 - On timeout the whole process tree is killed, the job becomes `timed_out`, and partial output is kept.
 - Output is written when Claude exits; do not expect incremental output while a job runs.
 
-## Job viewer (read-only web UI)
+## Threads
 
-Every job folder holds `prompt.txt`, `stdout.txt`, `stderr.txt`, `metadata.json`, `artifacts.json`, and optionally generated files under `artifacts/`. To read the core files without opening each folder:
+Every job belongs to a **thread**: the turns of one client conversation. `start_research_job` returns a `thread_id`; a client that passes it back on the next call adds that job to the same thread as the next turn (`turn` 2, 3, …). Omit it to start a new thread. An unknown or malformed `thread_id` is rejected before a job is created. The `thread_id` and `turn` are stored in `metadata.json` and returned by `check_research_job`, `get_research_result` and `list_research_jobs`.
+
+A thread only groups jobs for review. Each job still starts a fresh Claude session that does not remember earlier turns, so a follow-up prompt must carry the context it needs. MCP clients do not tell the server which conversation a call came from, so grouping relies on the client passing `thread_id` back; the tool description asks it to.
+
+## Session viewer (read-only web UI)
+
+Every job folder holds `prompt.txt`, `stdout.txt`, `stderr.txt`, `metadata.json`, `artifacts.json`, and optionally generated files under `artifacts/`. To read them as conversations without opening each folder:
 
 ```bash
 taskweave-viewer                       # uses TASKWEAVE_JOBS_DIR or the default jobs dir
 taskweave-viewer --jobs-dir /path/to/jobs --port 8765
 ```
 
-It opens `http://127.0.0.1:8765/` with a job list on the left (newest first, status, cost, prompt preview) and, for the selected job, a **Conversation** tab (prompt and Claude's report, formatted or raw) plus a tab for each of the four files. Search covers prompt, report and stderr text. It also reads the original prototype layout (`job.json`).
+It opens `http://127.0.0.1:8765/` with a thread list on the left (latest activity first, status of the latest turn, turn count, total cost, first prompt). The selected thread is shown as a timeline: for each turn, the client's request (**ChatGPT → Claude**, with its permission mode and any attachment names) followed by **Claude**'s reply (status, duration, model, cost, the report formatted or raw, and any artifact names). stderr and the job's `metadata.json` are folded under each reply. Jobs without a `thread_id` (from older releases or the original prototype layout, `job.json`) appear as single-turn threads. Search covers job and thread IDs, prompt, report and stderr text, and a link ending in `#<job_id>` opens that job's thread scrolled to the turn.
 
 The viewer is strictly read-only, listens on loopback only, rejects foreign `Host` headers, and shows files as stored (no redaction through the viewer). MCP result and text-artifact retrieval apply best-effort redaction. Job files can contain your prompts and Claude's findings, so do not expose the viewer port.
 

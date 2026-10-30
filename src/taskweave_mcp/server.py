@@ -40,11 +40,18 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         model: str | None = None,
         provider_options: dict[str, Any] | None = None,
         attachments: list[dict[str, Any]] | None = None,
+        thread_id: str | None = None,
     ) -> str:
         """Start a long-running research job in the background.
 
         Returns a job_id immediately (it never waits for the provider). Then poll
         check_research_job(job_id) and fetch the report with get_research_result(job_id).
+
+        Every job belongs to a thread, which groups the turns of one conversation for
+        review. Omit thread_id to start a new thread; to add a follow-up turn, pass the
+        thread_id returned by an earlier job in the same conversation. A thread is for
+        grouping only: each job starts a fresh provider session that does not remember
+        earlier turns, so include any context the follow-up needs in the prompt.
 
         permission_mode is fixed for the job and enforced by the server, not by the prompt:
         "read_only" (default): read, list and search files only.
@@ -64,8 +71,12 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                 prompt, permission_mode,
                 provider=provider, model=model,
                 provider_options=provider_options, attachments=attachments,
+                thread_id=thread_id,
             )
-            job["next"] = "Poll check_research_job(job_id), then call get_research_result(job_id)."
+            job["next"] = (
+                "Poll check_research_job(job_id), then call get_research_result(job_id). "
+                "Pass this thread_id with follow-up jobs in the same conversation."
+            )
             return job
 
         return _respond(run)
@@ -86,9 +97,12 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         return _respond(lambda: manager.cancel(job_id))
 
     @mcp.tool()
-    def list_research_jobs() -> str:
-        """List known jobs (newest first) with their status and timestamps."""
-        return _respond(lambda: {"jobs": manager.list_jobs()})
+    def list_research_jobs(thread_id: str | None = None) -> str:
+        """List known jobs (newest first) with their status, thread and timestamps.
+
+        Pass thread_id to list only the turns of one thread.
+        """
+        return _respond(lambda: {"jobs": manager.list_jobs(thread_id)})
 
     @mcp.tool()
     def list_job_artifacts(job_id: str) -> str:
