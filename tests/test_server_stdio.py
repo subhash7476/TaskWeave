@@ -204,6 +204,60 @@ async def test_artifact_and_provider_tools_over_mcp(tmp_path, workspace, fake_bi
             assert "BRIDGE_JOB_OK" in content["content"]
 
 
+async def test_server_info_reports_taskweave_version(tmp_path, workspace, fake_bin):
+    # Regression: FastMCP 1.x reported the MCP SDK's version (e.g. 1.30.0) as serverInfo.version.
+    from taskweave_mcp import __version__
+
+    params = server_params(tmp_path, workspace, fake_bin)
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            init = await session.initialize()
+    assert init.serverInfo.name == "TaskWeave"
+    assert init.serverInfo.version == __version__
+
+
+async def test_finished_job_is_readable_from_a_new_server_process(tmp_path, workspace, fake_bin):
+    # One session runs the job start-to-finish (the supported pattern: keep one server process
+    # for start, poll and result). A later, separate process must still serve the finished
+    # result from disk and must not rewrite it as server_restarted.
+    params = server_params(tmp_path, workspace, fake_bin)
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            job_id = (await call(session, "start_research_job", prompt="x"))["job_id"]
+            for _ in range(200):
+                status = await call(session, "check_research_job", job_id=job_id)
+                if status["status"] not in ("queued", "running"):
+                    break
+                await asyncio.sleep(0.1)
+            assert status["status"] == "completed"
+
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            result = await call(session, "get_research_result", job_id=job_id)
+            listed = (await call(session, "list_research_jobs"))["jobs"]
+    assert result["status"] == "completed" and result["reason"] is None
+    assert result["report"] == "BRIDGE_JOB_OK" and result["return_code"] == 0
+    assert [j["job_id"] for j in listed] == [job_id]
+
+
+def test_uncreatable_jobs_dir_fails_with_a_clear_message(tmp_path, workspace, fake_bin):
+    import subprocess
+
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x")
+    env = dict(os.environ, TASKWEAVE_WORKSPACE=str(workspace), TASKWEAVE_CLAUDE_BIN=fake_bin,
+               TASKWEAVE_JOBS_DIR=str(blocker / "jobs"))
+    proc = subprocess.run([sys.executable, "-m", "taskweave_mcp"], env=env,
+                          capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    assert proc.returncode == 2
+    assert proc.stdout == ""  # stdout is reserved for MCP traffic
+    assert "Cannot create or read the jobs directory" in proc.stderr
+    assert "TASKWEAVE_JOBS_DIR" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
 def test_missing_workspace_fails_fast(tmp_path, fake_bin):
     import subprocess
 

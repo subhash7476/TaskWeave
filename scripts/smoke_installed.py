@@ -136,7 +136,7 @@ async def call(session, name: str, **args):
     return json.loads((await session.call_tool(name, args)).content[0].text)
 
 
-def check_mcp(fake_claude: Path) -> None:
+def check_mcp(fake_claude: Path, version: str) -> None:
     with tempfile.TemporaryDirectory(prefix="taskweave-smoke-") as tmp:
         tmp_path = Path(tmp)
         (tmp_path / "workspace").mkdir()
@@ -146,6 +146,7 @@ def check_mcp(fake_claude: Path) -> None:
 
         async def job_round_trip(session, init):
             results["name"] = init.serverInfo.name
+            results["version"] = init.serverInfo.version
             results["tools"] = {t.name for t in (await session.list_tools()).tools}
             job = await call(session, "start_research_job", prompt="smoke test")
             status = {}
@@ -170,6 +171,8 @@ def check_mcp(fake_claude: Path) -> None:
             check("MCP sessions ran", False, f"{type(exc).__name__}: {exc}")
             return
         check("MCP server reports the name TaskWeave", results.get("name") == "TaskWeave", str(results.get("name")))
+        check("MCP server reports the TaskWeave version, not the MCP SDK version",
+              results.get("version") == version, str(results.get("version")))
         check("MCP server lists the eight tools", results.get("tools") == TOOLS, str(results.get("tools")))
         check("a job runs to completion through the installed command", results.get("status") == "completed",
               str(results.get("status")))
@@ -194,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Python {sys.version.split()[0]} at {sys.executable}")
     check_installation(taskweave_mcp.__version__)
     check_commands(taskweave_mcp.__version__)
-    check_mcp(args.fake_claude.resolve())
+    check_mcp(args.fake_claude.resolve(), taskweave_mcp.__version__)
     print(f"\n{'FAILED' if failures else 'OK'}: {len(failures)} failing check(s)")
     return 1 if failures else 0
 

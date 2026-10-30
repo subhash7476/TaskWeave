@@ -51,7 +51,16 @@ def main(argv: list[str] | None = None) -> int:
                 "Listening on non-loopback host %s. Put TLS (a tunnel or reverse proxy) in front of it.",
                 args.host)
 
-    manager = JobManager(config)
+    try:
+        manager = JobManager(config)
+    except OSError as exc:
+        print(
+            f"Cannot create or read the jobs directory {config.jobs_dir} "
+            f"({exc.strerror or type(exc).__name__}). Make sure its parent is a folder you can "
+            "write to, or set TASKWEAVE_JOBS_DIR to one.",
+            file=sys.stderr,
+        )
+        return 2
     try:
         if args.transport == "http":
             server = create_server(

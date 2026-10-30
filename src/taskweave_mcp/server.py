@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from mcp.server.fastmcp import FastMCP
 
+from . import __version__
 from .jobs import JobError, JobManager
 
 log = logging.getLogger("taskweave_mcp.server")
@@ -27,6 +28,9 @@ def _respond(fn: Callable[[], Any]) -> str:
 
 def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
     mcp = FastMCP("TaskWeave", **fastmcp_kwargs)
+    # FastMCP 1.x has no version argument; without this, initialize reports the MCP SDK's
+    # own version (e.g. 1.30.0) as serverInfo.version, which looks like TaskWeave's.
+    mcp._mcp_server.version = __version__
 
     @mcp.tool()
     def start_research_job(
