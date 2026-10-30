@@ -160,17 +160,15 @@ def test_readme_code_blocks_use_only_the_new_names():
 
 
 def test_readme_install_and_run_commands():
-    # The package is not on a public index yet: install from a wheel, and say so up front.
+    # Proprietary and distributed privately: install a wheel from a GitHub Release, never a public index.
     install = README.split("## Install", 1)[1].split("\n## ", 1)[0]
-    assert "not published on PyPI" in install
+    assert "It is not on PyPI or any other public package index" in install
+    assert 'gh release download v0.1.0 --repo subhash7476/TaskWeave --pattern "*.whl"' in install
     assert "-m pip install C:\\path\\to\\taskweave_mcp-" in install
     assert "-m pip install /path/to/taskweave_mcp-" in install
     assert "uvx --from . taskweave --help" in install
-    assert "uvx taskweave-mcp --help" in install and "pip install taskweave-mcp" in install
-    assert install.index("not published on PyPI") < install.index("uvx taskweave-mcp --help")
     for command in ("taskweave --transport http", "taskweave-viewer --jobs-dir", "taskweave --transport stdio"):
         assert command in README, command
-    assert "uvx taskweave-mcp --version" in README  # post-publish check in the release steps
 
 
 def test_readme_claude_desktop_snippet_is_valid_and_current():
@@ -232,8 +230,14 @@ def test_every_file_path_the_readme_mentions_exists():
     assert not missing, f"README mentions files that do not exist: {missing}"
 
 
-def test_readme_documents_the_pypi_yank_procedure():
-    assert "yank" in README.lower() and "re-upload" in README
+def test_readme_release_steps_use_private_github_releases_not_pypi():
+    section = README.split("## Releasing (maintainer)", 1)[1].split("\n## ", 1)[0]
+    assert "private GitHub Releases" in section and "not** published to PyPI" in section
+    assert "gh release create vX.Y.Z" in section and "--verify-tag" in section
+    assert "git push origin vX.Y.Z" in section  # push only the release tag, never --tags
+    assert "If a release turns out to be bad" in section
+    for publish_step in ("twine upload", "testpypi", "pypi.org"):
+        assert publish_step not in README.lower(), publish_step
 
 
 def test_viewer_page_uses_the_new_name():

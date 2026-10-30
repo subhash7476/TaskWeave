@@ -2,7 +2,7 @@
 
 > **Status note.** This file is the original build brief that guided the implementation. The code has since moved on in a few places; where this file and the code differ, `README.md` and `docs/permission-modes.md` are authoritative. Main differences: `CLAUDE_BRIDGE_ALLOW_EDITS` was replaced by three per-job permission modes (`read_only`, `read_write`, `full_repository`) with an operator ceiling `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`; there are eight
 tools (including `cancel_research_job`, `list_research_jobs`, `list_job_artifacts`,
-`get_job_artifact`, and `list_providers`); and CLI 2.1.286 now accepts `--tools ""`. The product name is TaskWeave; the package, module and environment-variable names are still `claude-research-bridge` / `claude_research_bridge` / `CLAUDE_BRIDGE_*`.
+`get_job_artifact`, and `list_providers`); and CLI 2.1.286 now accepts `--tools ""`. The product name is TaskWeave; the package, module and settings are now `taskweave-mcp` / `taskweave_mcp` / `TASKWEAVE_*` (the old `claude-research-bridge` names remain as deprecated aliases). TaskWeave is proprietary and is released as **private GitHub Releases** with the wheel attached, never to PyPI; the `uvx` / `pip install` / "document the PyPI publish steps" goals below are superseded by the README's Install and Releasing sections.
 
 ## What this project is
 
