@@ -112,7 +112,7 @@ claude-research-bridge/
 ## Out of scope
 
 - The OpenAI tunnel client and its configuration. That is the user's own infrastructure, with their own tunnel ID and runtime key. The package must work without it (stdio, or HTTP behind any tunnel/reverse proxy). Document tunnel use as an example only.
-- Shipping any credential, tunnel ID, key, or personal path. Grep the repo for `D:\`, `tunnel_`, `CONTROL_PLANE`, and `C:\Users` before every commit; none may appear anywhere in the repository except in documents that quote these search patterns (this file, `docs/prototype-notes.md`) and the CI hygiene check. `reference/` was scrubbed of personal paths before the first publication.
+- Shipping any credential, tunnel ID, key, or personal path. Grep the repo for `D:\`, `C:\Users`, real tunnel IDs (`tunnel_` followed by 32 hex characters) and OpenAI-style keys (`sk-proj-...`, `sk-svcacct-...`, `sk-admin-...`, or legacy `sk-` plus 40+ alphanumerics) before every commit (the CI hygiene check runs the same pattern); none may appear anywhere in the repository except in documents that quote these search patterns (this file, `docs/prototype-notes.md`) and the CI hygiene check. Setting names such as `tunnel_id` and `CONTROL_PLANE_API_KEY` may appear in setup docs, always with placeholders, never with real values. `reference/` was scrubbed of personal paths before the first publication.
 
 ## Working agreements
 
