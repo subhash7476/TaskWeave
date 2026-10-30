@@ -780,12 +780,15 @@ class JobManager:
         model: str | None = None,
         provider_options: dict[str, Any] | None = None,
         attachments: list[dict[str, Any]] | None = None,
+        thread_id: str | None = None,
     ) -> dict[str, Any]:
         try:  # validated before anything is created or launched
             mode = permissions.parse_mode(permission_mode)
             permissions.check_allowed(mode, self.config.max_permission_mode)
         except permissions.ModeError as exc:
             raise JobError(str(exc)) from None
+        if thread_id is not None and not valid_job_id(thread_id):
+            raise JobError("Invalid thread ID format.")
         if not isinstance(prompt, str) or not prompt.strip():
             raise JobError("Prompt must not be empty.")
         if len(prompt) > self.config.max_prompt_chars:
@@ -826,6 +829,15 @@ class JobManager:
                 self.cleanup(force_make_room=True)
                 if len(self._jobs) >= self.config.max_jobs:
                     raise JobError("Too many retained jobs; none can be removed yet. Try again later.")
+            # A thread groups the turns of one client conversation. It is bookkeeping only:
+            # each job still runs in a fresh provider session.
+            if thread_id is None:
+                thread_id, turn = uuid.uuid4().hex, 1
+            else:
+                turns = [m.get("turn") for m in self._jobs.values() if m.get("thread_id") == thread_id]
+                if not turns:
+                    raise JobError("Unknown thread ID. Omit thread_id to start a new thread.")
+                turn = max((t for t in turns if isinstance(t, int)), default=len(turns)) + 1
             job_id = uuid.uuid4().hex
             try:
                 self.job_dir(job_id).mkdir(parents=True, exist_ok=False)
@@ -846,6 +858,7 @@ class JobManager:
                 raise
             self._jobs[job_id] = {
                 "job_id": job_id, "status": QUEUED, "created_at": _now(),
+                "thread_id": thread_id, "turn": turn,
                 "permission_mode": mode,
                 "prompt_chars": len(prompt), "return_code": None,
                 "timeout_seconds": self.config.job_timeout_seconds,
@@ -863,6 +876,8 @@ class JobManager:
             self._dispatch()
             return {
                 "job_id": job_id,
+                "thread_id": thread_id,
+                "turn": turn,
                 "status": self._jobs[job_id]["status"],
                 "permission_mode": mode,
                 "provider": provider_id,
@@ -892,6 +907,7 @@ class JobManager:
                 position = list(self._queue).index(job_id) + 1
         return {
             "job_id": job_id, "status": meta["status"], "reason": meta.get("reason"),
+            "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
             "permission_mode": meta.get("permission_mode"), "queue_position": position,
             "provider": self._job_provider(meta), "model": self._job_model(meta),
             "created_at": meta.get("created_at"),
@@ -973,6 +989,7 @@ class JobManager:
             artifacts = []
         return {
             "job_id": job_id, "status": status, "reason": meta.get("reason"),
+            "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
             "permission_mode": meta.get("permission_mode"),
             "provider": provider_id, "model": self._job_model(meta),
             "return_code": meta.get("return_code"), "report": report, "truncated": truncated,
@@ -993,10 +1010,16 @@ class JobManager:
             "metadata": meta,
         }
 
-    def list_jobs(self) -> list[dict[str, Any]]:
+    def list_jobs(self, thread_id: str | None = None) -> list[dict[str, Any]]:
+        if thread_id is not None and not valid_job_id(thread_id):
+            raise JobError("Invalid thread ID format.")
         with self._lock:
             items = sorted(self._jobs.values(), key=lambda m: m.get("created_at", ""), reverse=True)
-            return [{"job_id": m["job_id"], "status": m["status"], "permission_mode": m.get("permission_mode"),
+            if thread_id is not None:
+                items = [m for m in items if m.get("thread_id") == thread_id]
+            return [{"job_id": m["job_id"], "status": m["status"],
+                     "thread_id": m.get("thread_id"), "turn": m.get("turn"),
+                     "permission_mode": m.get("permission_mode"),
                      "provider": self._job_provider(m), "model": self._job_model(m),
                      "created_at": m.get("created_at"), "finished_at": m.get("finished_at")} for m in items]
 

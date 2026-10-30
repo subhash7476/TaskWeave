@@ -198,6 +198,62 @@ def test_cancel_running_and_queued(make_config, managers, monkeypatch):
     assert m.get_status(b)["status"] == "cancelled"
 
 
+# ---------------------------------------------------------------- threads
+
+def test_follow_up_jobs_join_the_thread(make_config, managers):
+    cfg = make_config()
+    m = managers(cfg)
+    first = m.submit("first")
+    assert first["turn"] == 1 and len(first["thread_id"]) == 32
+    assert first["thread_id"] != first["job_id"]
+    second = m.submit("second", thread_id=first["thread_id"])
+    assert second["thread_id"] == first["thread_id"] and second["turn"] == 2
+    other = m.submit("unrelated")
+    assert other["thread_id"] != first["thread_id"] and other["turn"] == 1
+    disk = meta_on_disk(cfg, second["job_id"])
+    assert disk["thread_id"] == first["thread_id"] and disk["turn"] == 2
+    st = m.get_status(second["job_id"])
+    assert st["thread_id"] == first["thread_id"] and st["turn"] == 2
+    listed = m.list_jobs(first["thread_id"])
+    assert [j["job_id"] for j in listed] == [second["job_id"], first["job_id"]]
+    assert {j["thread_id"] for j in m.list_jobs()} == {first["thread_id"], other["thread_id"]}
+    wait_status(m, second["job_id"], "completed")
+    assert m.get_result(second["job_id"])["thread_id"] == first["thread_id"]
+
+
+@pytest.mark.parametrize("bad", ["../x", "A" * 32, "a" * 31, "", 5])
+def test_invalid_thread_id_rejected_before_a_job_exists(make_config, managers, bad):
+    cfg = make_config()
+    m = managers(cfg)
+    with pytest.raises(JobError, match="Invalid thread ID"):
+        m.submit("x", thread_id=bad)
+    with pytest.raises(JobError, match="Invalid thread ID"):
+        m.list_jobs(bad)
+    assert m.list_jobs() == [] and not any(cfg.jobs_dir.iterdir())
+
+
+def test_unknown_thread_id_rejected(make_config, managers):
+    cfg = make_config()
+    m = managers(cfg)
+    job = m.submit("x")
+    with pytest.raises(JobError, match="Unknown thread ID"):
+        m.submit("y", thread_id="e" * 32)
+    with pytest.raises(JobError, match="Unknown thread ID"):
+        m.submit("y", thread_id=job["job_id"])  # a job id is not a thread id
+    assert [j["job_id"] for j in m.list_jobs()] == [job["job_id"]]
+
+
+def test_thread_continues_after_restart(make_config, managers):
+    cfg = make_config()
+    m1 = managers(cfg)
+    first = m1.submit("first")
+    wait_status(m1, first["job_id"], "completed")
+    m1.close()
+    m2 = managers(cfg)
+    second = m2.submit("second", thread_id=first["thread_id"])
+    assert second["turn"] == 2
+
+
 # ---------------------------------------------------------------- persistence / restart
 
 def test_completed_job_survives_restart(make_config, managers):

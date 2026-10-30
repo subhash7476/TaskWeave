@@ -6,6 +6,9 @@ from taskweave_mcp import viewer
 
 PROTO_ID = "a" * 32
 BRIDGE_ID = "b" * 32
+THREAD_ID = "f" * 32
+TURN1_ID = "1" * 32
+TURN2_ID = "2" * 32
 ENVELOPE = {"type": "result", "result": "# Report\n\nAll **good**.", "session_id": "s1",
             "modelUsage": {"m": {"costUSD": 0.25}}}
 
@@ -32,6 +35,28 @@ def jobs_dir(tmp_path):
         "created_at": "2026-01-03T10:00:00+00:00"}), encoding="utf-8")
     (d / "not-a-job").mkdir()
     (d / ("c" * 32)).mkdir()  # job-shaped dir with no files at all
+    for job_id, turn, prompt, report in (
+        (TURN1_ID, 1, "First question about the API", "First answer"),
+        (TURN2_ID, 2, "Follow-up on rate limits", "Second answer"),
+    ):
+        t = d / job_id
+        t.mkdir()
+        (t / "prompt.txt").write_text(prompt, encoding="utf-8")
+        (t / "stdout.txt").write_text(json.dumps(dict(ENVELOPE, result=report, total_cost_usd=0.25)), encoding="utf-8")
+        (t / "stderr.txt").write_text("", encoding="utf-8")
+        (t / "report.txt").write_text(report, encoding="utf-8")
+        (t / "metadata.json").write_text(json.dumps({
+            "job_id": job_id, "thread_id": THREAD_ID, "turn": turn,
+            "status": "completed" if turn == 1 else "running",
+            "created_at": f"2026-01-0{3 + turn}T10:00:00+00:00"}), encoding="utf-8")
+    (d / TURN2_ID / "attachments.json").write_text(json.dumps({"job_id": TURN2_ID, "attachments": [
+        {"filename": "limits.csv", "media_type": "text/csv", "size_bytes": 42, "stored_name": "x.csv"}]}),
+        encoding="utf-8")
+    (d / TURN2_ID / "artifacts.json").write_text(json.dumps({"job_id": TURN2_ID, "artifacts": [
+        {"filename": "report.txt", "kind": "report", "media_type": "text/plain", "size_bytes": 13,
+         "relative_path": "report.txt"},
+        {"filename": "artifacts/charts/rate.png", "kind": "image", "media_type": "image/png",
+         "size_bytes": 2048, "relative_path": "artifacts/charts/rate.png"}]}), encoding="utf-8")
     return d
 
 
@@ -44,7 +69,7 @@ def client(jobs_dir):
 
 def test_page_served(client):
     r = client.get("/")
-    assert r.status_code == 200 and "TaskWeave Job Viewer" in r.text
+    assert r.status_code == 200 and "TaskWeave Session Viewer" in r.text
     assert "default-src 'none'" in r.headers["content-security-policy"]
 
 
@@ -117,10 +142,71 @@ def test_large_file_is_truncated(jobs_dir, client):
     assert f["truncated"] is True and len(f["text"]) == viewer.MAX_FILE_BYTES
 
 
+def test_threads_group_turns_and_keep_legacy_jobs_separate(client):
+    data = client.get("/api/threads").json()
+    by_id = {t["thread_id"]: t for t in data["threads"]}
+    order = [t["thread_id"] for t in data["threads"]]
+    assert order.index(THREAD_ID) < order.index(BRIDGE_ID) < order.index(PROTO_ID)  # newest activity first
+    t = by_id[THREAD_ID]
+    assert t["grouped"] is True and t["turns"] == 2 and t["job_ids"] == [TURN1_ID, TURN2_ID]
+    assert t["title"] == "First question about the API" and t["latest_preview"] == "Follow-up on rate limits"
+    assert t["status"] == "running" and t["cost_usd"] == 0.5
+    # jobs without a thread_id are single-turn threads keyed by their job id
+    assert by_id[PROTO_ID]["grouped"] is False and by_id[PROTO_ID]["turns"] == 1
+    assert by_id[BRIDGE_ID]["job_ids"] == [BRIDGE_ID]
+    assert data["count"] == 4  # proto, bridge, the empty job dir, and the two-turn thread
+
+
+def test_thread_detail_orders_turns_and_lists_files(client):
+    d = client.get(f"/api/threads/{THREAD_ID}").json()
+    assert d["focus_job"] is None
+    assert [t["summary"]["job_id"] for t in d["turns"]] == [TURN1_ID, TURN2_ID]
+    first, second = d["turns"]
+    assert first["user_task"] == "First question about the API" and first["report"] == "First answer"
+    assert second["summary"]["turn"] == 2 and second["report"] == "Second answer"
+    assert second["attachments"] == [
+        {"filename": "limits.csv", "media_type": "text/csv", "size_bytes": 42, "kind": ""}]
+    # the report itself is not repeated as an artifact, and no storage paths are exposed
+    assert [a["filename"] for a in second["artifacts"]] == ["rate.png"]
+    assert "relative_path" not in json.dumps(d) and "stored_name" not in json.dumps(d)
+
+
+def test_thread_detail_resolves_a_job_id_to_its_thread(client):
+    d = client.get(f"/api/threads/{TURN2_ID}").json()
+    assert d["thread"]["thread_id"] == THREAD_ID and d["focus_job"] == TURN2_ID
+    assert len(d["turns"]) == 2
+    legacy = client.get(f"/api/threads/{PROTO_ID}").json()
+    assert legacy["thread"]["thread_id"] == PROTO_ID and legacy["turns"][0]["user_task"] == "Audit the docs folder"
+
+
+def test_thread_search_matches_any_turn(client):
+    hits = client.get("/api/threads", params={"q": "rate limits"}).json()["threads"]
+    assert [t["thread_id"] for t in hits] == [THREAD_ID]
+    assert client.get("/api/threads", params={"q": "nothing-matches-this"}).json()["count"] == 0
+
+
+@pytest.mark.parametrize("bad", ["..", "%2e%2e", "A" * 32, "a" * 31, "g" * 32])
+def test_invalid_thread_ids_rejected(client, bad):
+    assert client.get(f"/api/threads/{bad}").status_code in (400, 404)
+
+
+def test_unknown_thread_is_404(client):
+    assert client.get(f"/api/threads/{'d' * 32}").status_code == 404
+
+
+def test_malformed_manifests_are_ignored(jobs_dir, client):
+    (jobs_dir / TURN2_ID / "attachments.json").write_text("{not json", encoding="utf-8")
+    (jobs_dir / TURN2_ID / "artifacts.json").write_text(json.dumps({"artifacts": "nope"}), encoding="utf-8")
+    second = client.get(f"/api/threads/{THREAD_ID}").json()["turns"][1]
+    assert second["attachments"] == [] and second["artifacts"] == []
+
+
 def test_viewer_never_writes(jobs_dir, client):
     before = sorted((p.relative_to(jobs_dir), p.stat().st_mtime_ns) for p in jobs_dir.rglob("*"))
     client.get("/api/jobs")
     client.get(f"/api/jobs/{PROTO_ID}")
+    client.get("/api/threads", params={"q": "x"})
+    client.get(f"/api/threads/{THREAD_ID}")
     after = sorted((p.relative_to(jobs_dir), p.stat().st_mtime_ns) for p in jobs_dir.rglob("*"))
     assert before == after
 
@@ -133,3 +219,5 @@ def test_prompt_preview_helpers():
     assert viewer.prompt_preview("a\n\nUSER TASK:\n\n  hello world  \nmore") == "hello world"
     assert viewer.prompt_preview("x" * 300).endswith("…") and len(viewer.prompt_preview("x" * 300)) == 160
     assert viewer.prompt_preview("") == ""
+    assert viewer.user_task("a\n\nUSER TASK:\nline one\nline two\n\nMANDATORY BOUNDARIES:\n- x") == "line one\nline two"
+    assert viewer.user_task("plain request") == "plain request"
