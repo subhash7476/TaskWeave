@@ -48,7 +48,13 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 
 ## Install
 
-**TaskWeave is not published on PyPI or any other public package index.** `pip install taskweave-mcp` and `uvx taskweave-mcp` do not work yet. Install it from a wheel file (`taskweave_mcp-<version>-py3-none-any.whl`) that you were given or built yourself, into a virtual environment of its own.
+**TaskWeave is distributed privately, as files attached to releases of its private GitHub repository. It is not on PyPI or any other public package index**, so `pip install taskweave-mcp` and `uvx taskweave-mcp` do not work. Install the wheel file (`taskweave_mcp-<version>-py3-none-any.whl`) into a virtual environment of its own.
+
+Get the wheel from the repository's *Releases* page (you need access to the repository), or with the GitHub CLI after `gh auth login`:
+
+```bash
+gh release download v0.1.0 --repo subhash7476/TaskWeave --pattern "*.whl"
+```
 
 Windows (PowerShell; the folder is an example, use any folder you like):
 
@@ -68,9 +74,7 @@ python3 -m venv ~/taskweave/venv
 
 `--version` prints `taskweave 0.1.0`. This installs the commands `taskweave` (also available as `taskweave-mcp`) and `taskweave-viewer`.
 
-To build the wheel from a checkout: `python -m pip install build`, then `python -m build` (the wheel lands in `dist/`). To run straight from a checkout without building: `uvx --from . taskweave --help`.
-
-After a release is published on PyPI (not yet), `uvx taskweave-mcp --help` and `pip install taskweave-mcp` will also work.
+To build the wheel from a checkout instead: `python -m pip install build`, then `python -m build` (the wheel lands in `dist/`). To run straight from a checkout without building: `uvx --from . taskweave --help`.
 
 ## Upgrading from claude-research-bridge
 
@@ -570,11 +574,15 @@ TaskWeave is proprietary. No license is granted. See `LICENSE`.
 
 CI (`.github/workflows/ci.yml`) runs on pushes to `main`, on pull requests, and on demand (the *Run workflow* button). It runs the tests on Ubuntu, Windows and macOS (Python 3.10, 3.12 and 3.13), checks the repo for personal paths, builds the wheel and sdist and checks them with `twine` and `scripts/check_dist.py`, and then installs the built wheel into a clean environment on all three systems (Python 3.10 and 3.13) and smoke-tests it with the stub CLI. Nothing is published automatically, and CI never uses the real Claude CLI.
 
-1. Update `version` in `pyproject.toml` and `__version__` in `src/taskweave_mcp/__init__.py` (they must match; `scripts/check_dist.py` checks this).
-2. Run the **manual end-to-end checklist** above against a real, signed-in CLI.
-3. Confirm CI is green on the release commit.
+Releases are **private GitHub Releases** of this private repository, with the wheel and sdist attached. TaskWeave is proprietary and is **not** published to PyPI: PyPI is public, a wheel contains the full source, and PyPI never allows a version number to be reused. Merging to `main` is not a release; a release happens only through the steps below.
+
+1. Update `version` in `pyproject.toml` and `__version__` in `src/taskweave_mcp/__init__.py` (they must match; `scripts/check_dist.py` checks this). Merge that change to `main` through a pull request.
+2. Run the **manual end-to-end checklist** above against a real, signed-in CLI, including `python scripts/verify_permissions.py` and the ChatGPT tunnel check (item 10), on a build of the release commit.
+3. Confirm CI is green on the release commit on `main`.
 4. Build and check the archives from a clean copy of the release commit (not your working folder):
    ```bash
+   git clone --branch main https://github.com/subhash7476/TaskWeave.git taskweave-release
+   cd taskweave-release
    python -m pip install build twine
    python -m build
    python -m twine check dist/*
@@ -584,10 +592,11 @@ CI (`.github/workflows/ci.yml`) runs on pushes to `main`, on pull requests, and 
    ```bash
    python /path/to/checkout/scripts/smoke_installed.py --fake-claude /path/to/checkout/tests/fake_claude.py
    ```
-6. Optionally test on TestPyPI first: `python -m twine upload --repository testpypi dist/*`, then `pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ taskweave-mcp`.
-7. Check that the name is still free (or still yours) at `https://pypi.org/project/taskweave-mcp/` right before publishing; names can be claimed by others at any time. Neither this check nor anything else here is a trademark search.
-8. Publish to PyPI with an API token (or Trusted Publishing): `python -m twine upload dist/*`.
-9. Tag the release: `git tag vX.Y.Z && git push --tags`.
-10. In a fresh environment, verify `uvx taskweave-mcp --version`.
+6. Tag the release commit and push only that tag: `git tag -a vX.Y.Z -m "TaskWeave X.Y.Z"`, then `git push origin vX.Y.Z`.
+7. Create the GitHub Release from that tag with both archives attached:
+   ```bash
+   gh release create vX.Y.Z dist/taskweave_mcp-X.Y.Z-py3-none-any.whl dist/taskweave_mcp-X.Y.Z.tar.gz --repo subhash7476/TaskWeave --title "TaskWeave X.Y.Z" --notes-file release-notes.md --verify-tag
+   ```
+8. In a fresh virtual environment, download the wheel from the release (`gh release download vX.Y.Z --repo subhash7476/TaskWeave --pattern "*.whl"`), install it, and check that `taskweave --version` prints `taskweave X.Y.Z`.
 
-**If a release turns out to be bad.** PyPI does not let you replace or re-upload a version number, even after deleting it. Use the *yank* option on that release's page: installers then skip it unless someone pins that exact version, and the files stay available. Then fix the problem and publish a new version, and say what happened in the release notes. If a secret or personal path was published by mistake, treat it as exposed: rotate the secret first, then yank, and ask PyPI to delete the release if the content must not stay online.
+**If a release turns out to be bad.** Do not change the files of a published release in place: people may already have installed them, and a version number should always mean the same files. Mark the release as a pre-release or edit its notes to say what is wrong and which version to use instead, fix the problem, and publish a new version. Deleting a GitHub Release does not delete its tag; if you remove one, delete the tag as well (`git push origin --delete vX.Y.Z`) and do not reuse that version number. If a secret or personal path was released by mistake, treat it as exposed: rotate the secret first, then delete the release assets, and remember that everyone with access to the repository may already have downloaded them.
