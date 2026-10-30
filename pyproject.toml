@@ -21,6 +21,7 @@ dependencies = [
     "platformdirs>=4",
     "psutil>=5.9",
     "starlette>=0.27,<2",
+    "tomli>=2; python_version < '3.11'",
     "uvicorn>=0.31.1,<1",
 ]
 
@@ -36,6 +37,7 @@ Issues = "https://github.com/subhash7476/TaskWeave/issues"
 taskweave = "taskweave_mcp.__main__:main"
 taskweave-mcp = "taskweave_mcp.__main__:main"
 taskweave-viewer = "taskweave_mcp.viewer:main"
+taskweave-control = "taskweave_mcp.control:main"
 # Deprecated names from before the rename; each prints a one-line notice on stderr, then runs the real command.
 claude-research-bridge = "taskweave_mcp._legacy:main"
 claude-research-bridge-viewer = "taskweave_mcp._legacy:viewer_main"

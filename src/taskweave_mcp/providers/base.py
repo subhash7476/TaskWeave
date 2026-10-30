@@ -103,6 +103,9 @@ class JobRequest:
     model: str | None = None
     provider_options: Mapping[str, Any] = field(default_factory=dict)
     attachments: tuple[AttachmentRequest, ...] = ()
+    effort: str | None = None  # one of config.EFFORTS; None: the CLI's default
+    max_cost_usd: float | None = None
+    fallback_model: str | None = None
 
 
 @dataclass(frozen=True)

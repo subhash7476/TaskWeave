@@ -16,7 +16,7 @@ import threading
 import webbrowser
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -200,6 +200,7 @@ def summarize(job_dir: Path) -> dict[str, Any]:
         "mode": meta.get("permission_mode") or meta.get("mode"),
         "return_code": meta.get("return_code"),
         "models": _models(meta),
+        "effort": meta.get("effort") if isinstance(meta.get("effort"), str) else None,
         "cost_usd": _cost(meta, envelope),
         "preview": prompt_preview(prompt),
         "prompt_bytes": prompt_size,
@@ -276,27 +277,47 @@ def _turn_order(row: dict[str, Any]) -> tuple[int, str]:
     return (row["turn"] if row["turn"] is not None else 0, row["created_at"] or "")
 
 
-def create_viewer_app(jobs_dir: Path) -> Starlette:
-    jobs_dir = Path(jobs_dir)
+def is_local_host(request: Request) -> bool:
+    host = request.headers.get("host", "")
+    name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+    return name.lower() in _ALLOWED_HOSTS
 
-    def host_ok(request: Request) -> bool:
-        host = request.headers.get("host", "")
-        name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
-        return name.lower() in _ALLOWED_HOSTS
+
+def create_viewer_app(
+    jobs_dir: Path | None,
+    *,
+    jobs_dir_for: Callable[[Request], Path | None] | None = None,
+    extra_routes: list[Route] | None = None,
+    boot: dict[str, Any] | None = None,
+) -> Starlette:
+    """The read-only jobs viewer. The control center adds routes and picks the jobs folder per request."""
+    default_dir = Path(jobs_dir) if jobs_dir is not None else None
+    resolve = jobs_dir_for or (lambda request: default_dir)
+    page_boot = json.dumps(boot or {"mode": "viewer"}).replace("<", "\\u003c")
+
+    def folder(request: Request) -> Path | Response:
+        path = resolve(request)
+        if path is None:
+            return JSONResponse({"error": "no jobs folder"}, status_code=404)
+        return path
 
     def guard(request: Request) -> Response | None:
-        if not host_ok(request):  # blocks DNS-rebinding style access
+        if not is_local_host(request):  # blocks DNS-rebinding style access
             return JSONResponse({"error": "forbidden host"}, status_code=403)
         return None
 
     async def index(request: Request) -> Response:
         if (bad := guard(request)) is not None:
             return bad
-        return HTMLResponse(PAGE.read_text(encoding="utf-8"), headers=_headers())
+        page = PAGE.read_text(encoding="utf-8").replace("/*TASKWEAVE_BOOT*/", f"window.TASKWEAVE = {page_boot};")
+        return HTMLResponse(page, headers=_headers())
 
     async def list_jobs(request: Request) -> Response:
         if (bad := guard(request)) is not None:
             return bad
+        jobs_dir = folder(request)
+        if isinstance(jobs_dir, Response):
+            return jobs_dir
         q = request.query_params.get("q", "").strip().lower()
         rows = []
         for d in job_dirs(jobs_dir):
@@ -310,6 +331,9 @@ def create_viewer_app(jobs_dir: Path) -> Starlette:
     async def job_detail(request: Request) -> Response:
         if (bad := guard(request)) is not None:
             return bad
+        jobs_dir = folder(request)
+        if isinstance(jobs_dir, Response):
+            return jobs_dir
         job_id = request.path_params["job_id"]
         if not JOB_ID_RE.fullmatch(job_id):
             return JSONResponse({"error": "invalid job id"}, status_code=400)
@@ -321,6 +345,9 @@ def create_viewer_app(jobs_dir: Path) -> Starlette:
     async def job_artifact(request: Request) -> Response:
         if (bad := guard(request)) is not None:
             return bad
+        jobs_dir = folder(request)
+        if isinstance(jobs_dir, Response):
+            return jobs_dir
         job_id, artifact_id = request.path_params["job_id"], request.path_params["artifact_id"]
         if not JOB_ID_RE.fullmatch(job_id) or not ARTIFACT_ID_RE.fullmatch(artifact_id):
             return JSONResponse({"error": "invalid id"}, status_code=400)
@@ -333,6 +360,9 @@ def create_viewer_app(jobs_dir: Path) -> Starlette:
     async def list_threads(request: Request) -> Response:
         if (bad := guard(request)) is not None:
             return bad
+        jobs_dir = folder(request)
+        if isinstance(jobs_dir, Response):
+            return jobs_dir
         q = request.query_params.get("q", "").strip().lower()
         dirs = {d.name: d for d in job_dirs(jobs_dir)}
         rows = [summarize(d) for d in dirs.values()]
@@ -349,6 +379,9 @@ def create_viewer_app(jobs_dir: Path) -> Starlette:
         """Accepts a thread id, or a job id (resolved to that job's thread)."""
         if (bad := guard(request)) is not None:
             return bad
+        jobs_dir = folder(request)
+        if isinstance(jobs_dir, Response):
+            return jobs_dir
         ref = request.path_params["thread_id"]
         if not JOB_ID_RE.fullmatch(ref):
             return JSONResponse({"error": "invalid thread id"}, status_code=400)
@@ -372,6 +405,7 @@ def create_viewer_app(jobs_dir: Path) -> Starlette:
         Route("/api/jobs/{job_id}/artifacts/{artifact_id}", job_artifact, methods=["GET"]),
         Route("/api/threads", list_threads, methods=["GET"]),
         Route("/api/threads/{thread_id}", thread_detail, methods=["GET"]),
+        *(extra_routes or []),
     ])
 
 

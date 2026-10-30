@@ -31,6 +31,7 @@ SCRIPTS = {
     "taskweave": "taskweave_mcp.__main__:main",
     "taskweave-mcp": "taskweave_mcp.__main__:main",
     "taskweave-viewer": "taskweave_mcp.viewer:main",
+    "taskweave-control": "taskweave_mcp.control:main",
     "claude-research-bridge": "taskweave_mcp._legacy:main",
     "claude-research-bridge-viewer": "taskweave_mcp._legacy:viewer_main",
 }
@@ -87,7 +88,7 @@ def check_installation(version: str) -> None:
         check("distribution metadata says taskweave-mcp at the package version", dist.version == version,
               dist.version)
         declared = {ep.name: f"{ep.value}" for ep in dist.entry_points if ep.group == "console_scripts"}
-        check("the five console scripts are declared", declared == SCRIPTS, str(declared))
+        check("the six console scripts are declared", declared == SCRIPTS, str(declared))
     page = Path(taskweave_mcp.__file__).parent / "viewer_page.html"
     check("the viewer page was installed and is titled TaskWeave",
           page.is_file() and "TaskWeave Session Viewer" in page.read_text(encoding="utf-8"))
@@ -104,6 +105,9 @@ def check_commands(version: str) -> None:
         proc = run(name, "--version")
         check(f"{name} --version", proc.returncode == 0 and proc.stdout == f"taskweave {version}\n"
               and proc.stderr == "", f"{proc.returncode} {proc.stdout!r} {proc.stderr!r}")
+    proc = run("taskweave-control", "--help")
+    check("taskweave-control --help", proc.returncode == 0 and proc.stdout.startswith("usage: taskweave-control")
+          and proc.stderr == "", f"{proc.returncode} {proc.stderr!r}")
     proc = run("taskweave-viewer", "--help")
     check("taskweave-viewer --help", proc.returncode == 0 and proc.stdout.startswith("usage: taskweave-viewer")
           and proc.stderr == "", f"{proc.returncode} {proc.stderr!r}")
