@@ -48,14 +48,29 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 
 ## Install
 
-```bash
-uvx taskweave-mcp --help      # run without installing
-pip install taskweave-mcp     # or install
+**TaskWeave is not published on PyPI or any other public package index.** `pip install taskweave-mcp` and `uvx taskweave-mcp` do not work yet. Install it from a wheel file (`taskweave_mcp-<version>-py3-none-any.whl`) that you were given or built yourself, into a virtual environment of its own.
+
+Windows (PowerShell; the folder is an example, use any folder you like):
+
+```powershell
+py -3.12 -m venv C:\TaskWeave\venv
+C:\TaskWeave\venv\Scripts\python.exe -m pip install C:\path\to\taskweave_mcp-0.1.0-py3-none-any.whl
+C:\TaskWeave\venv\Scripts\taskweave.exe --version
 ```
 
-This installs the commands `taskweave` (also available as `taskweave-mcp`) and `taskweave-viewer`.
+macOS / Linux:
 
-> Until the first release is published, run from a checkout: `uvx --from . taskweave --help`.
+```bash
+python3 -m venv ~/taskweave/venv
+~/taskweave/venv/bin/python -m pip install /path/to/taskweave_mcp-0.1.0-py3-none-any.whl
+~/taskweave/venv/bin/taskweave --version
+```
+
+`--version` prints `taskweave 0.1.0`. This installs the commands `taskweave` (also available as `taskweave-mcp`) and `taskweave-viewer`.
+
+To build the wheel from a checkout: `python -m pip install build`, then `python -m build` (the wheel lands in `dist/`). To run straight from a checkout without building: `uvx --from . taskweave --help`.
+
+After a release is published on PyPI (not yet), `uvx taskweave-mcp --help` and `pip install taskweave-mcp` will also work.
 
 ## Upgrading from claude-research-bridge
 
@@ -63,13 +78,13 @@ TaskWeave was previously known as `claude-research-bridge`, and some local setup
 
 | Before | Now |
 |---|---|
-| the earlier install name, `uvx claude-research-bridge` or `pip install claude-research-bridge` | `uvx taskweave-mcp` / `pip install taskweave-mcp` |
+| the earlier install name, `uvx claude-research-bridge` or `pip install claude-research-bridge` | the `taskweave-mcp` wheel (see [Install](#install)) |
 | command `claude-research-bridge` | `taskweave` (or `taskweave-mcp`) |
 | command `claude-research-bridge-viewer` | `taskweave-viewer` |
 | `python -m claude_research_bridge`, `import claude_research_bridge` | `python -m taskweave_mcp`, `import taskweave_mcp` (the old names still work; importing the old module name raises a `DeprecationWarning`) |
 | settings `CLAUDE_BRIDGE_*`, `CLAUDE_BIN`, `MODEL_CLI_*` | `TASKWEAVE_*` (see [Configuration](#configuration)) |
 | job folder `claude-research-bridge` | new installs use `taskweave`; an existing folder is kept (see "Where jobs are stored") |
-| MCP client config entry | use any name you like for the entry; update its command to `uvx taskweave-mcp` (the server reports its name as "TaskWeave") |
+| MCP client config entry | use any name you like for the entry; point its command at the installed `taskweave` command (the server reports its name as "TaskWeave" and its own version) |
 
 Update your MCP client configuration and scripts when convenient. The deprecated names will be removed in a later release, which will be announced in the release notes first.
 
@@ -169,8 +184,8 @@ Add to `claude_desktop_config.json`:
 {
   "mcpServers": {
     "taskweave": {
-      "command": "uvx",
-      "args": ["taskweave-mcp"],
+      "command": "/absolute/path/to/venv/bin/taskweave",
+      "args": ["--transport", "stdio"],
       "env": {
         "TASKWEAVE_WORKSPACE": "/absolute/path/to/workspace",
         "TASKWEAVE_CLAUDE_BIN": "/absolute/path/to/claude"
@@ -180,7 +195,7 @@ Add to `claude_desktop_config.json`:
 }
 ```
 
-Setting `TASKWEAVE_CLAUDE_BIN` explicitly is recommended because desktop apps often start with a smaller `PATH` than your shell.
+`command` is the `taskweave` command from your [install](#install) (on Windows, `C:\\TaskWeave\\venv\\Scripts\\taskweave.exe`, with doubled backslashes inside JSON). Setting `TASKWEAVE_CLAUDE_BIN` explicitly is recommended because desktop apps often start with a smaller `PATH` than your shell.
 
 ## Use remotely (HTTP behind a tunnel)
 
@@ -199,6 +214,251 @@ Safe exposure checklist:
 5. Rotate the token if it may have leaked. Binding to a non-loopback host is allowed (with a token), but prefer the loopback-plus-tunnel setup.
 
 The bridge does not include or configure any tunnel. Any tunnel client or reverse proxy that forwards HTTPS to `http://127.0.0.1:8080/mcp` works; treat tunnel IDs and keys as your own secrets and never commit them.
+
+## Connect TaskWeave to ChatGPT using the OpenAI tunnel client (Windows)
+
+This connects ChatGPT to TaskWeave on your own Windows PC without opening an inbound port:
+
+```text
+ChatGPT ──► OpenAI ◄── tunnel-client (on your PC, outbound HTTPS only) ──stdio──► taskweave ──► claude.exe
+```
+
+The OpenAI tunnel client starts TaskWeave itself and talks to it over **stdio**, so you do not need `--transport http` or `TASKWEAVE_AUTH_TOKEN` for this setup. There are two separate pieces, and you need both:
+
+1. **The tunnel runtime on your PC** (`tunnel-client run`). A healthy tunnel does **not** create anything in ChatGPT by itself.
+2. **A custom MCP connector in ChatGPT** that uses that tunnel. You create it once, by hand, while the tunnel is running.
+
+These steps were tested on Windows 11 with tunnel-client 0.0.17. OpenAI's pages and ChatGPT's menu labels change over time, so when they differ from this guide, follow the official documentation: [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) and the [openai/tunnel-client](https://github.com/openai/tunnel-client) repository. `tunnel-client.exe help quickstart` and `tunnel-client.exe help troubleshooting` print the current links and commands for the version you have.
+
+### Prerequisites
+
+- **TaskWeave** installed in its own virtual environment (see [Install](#install)). This guide uses `C:\TaskWeave\venv`.
+- **Claude Code** installed and signed in, as the native `claude.exe` (not a `.cmd` shim). `claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."` prints `BRIDGE_JOB_OK`.
+- **The OpenAI tunnel client**: `tunnel-client.exe` from the [openai/tunnel-client releases](https://github.com/openai/tunnel-client), kept in the same folder as the `cloudflared.exe` that ships with it.
+- **On the OpenAI Platform (organization settings):** a tunnel, whose **tunnel ID** you can see in Tunnels management, and a **runtime API key** for the tunnel client. Running the tunnel client and selecting the tunnel in ChatGPT need the *Tunnels Read + Use* permissions; creating or editing a tunnel needs *Tunnels Read + Manage*. An organization owner or RBAC administrator grants these. A new role can take up to 30 minutes to take effect.
+- **In ChatGPT:** a plan and workspace in which you are allowed to add custom MCP servers. Which plans offer this, and whether a workspace admin has to allow it, is decided by OpenAI and your admin; check the official guide. The tunnel must be associated with that ChatGPT workspace, not only with a Platform organization.
+- **A dedicated folder for the first test.** This guide uses:
+
+  ```text
+  C:\TaskWeave\
+    venv\                    TaskWeave's virtual environment (from Install)
+    taskweave-stdio.cmd      the launcher (Step 2)
+    workspace\               a DISPOSABLE folder Claude may read; create it now
+    jobs\                    job folders; created on first start
+    taskweave-stderr.log     TaskWeave's warnings and errors; created on first start
+  ```
+
+  Put one harmless file in it, for example `C:\TaskWeave\workspace\readme.txt` containing `hello from the disposable workspace`. Do not point the first test at a real project.
+
+### Step 1: Verify TaskWeave locally
+
+```powershell
+C:\TaskWeave\venv\Scripts\taskweave.exe --version
+C:\TaskWeave\venv\Scripts\taskweave.exe --help
+```
+
+**Success:** `taskweave 0.1.0`, and the help lists `--transport {stdio,http}`.
+
+Now run one MCP handshake over stdio by hand. Paste this into the same PowerShell window; it sends `initialize` and `tools/list` and prints what TaskWeave writes to stdout:
+
+```powershell
+$env:TASKWEAVE_WORKSPACE = "C:\TaskWeave\workspace"
+$env:TASKWEAVE_JOBS_DIR = "C:\TaskWeave\jobs"
+$mcpCheck = @(
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}',
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+)
+$out = $mcpCheck | C:\TaskWeave\venv\Scripts\taskweave.exe --transport stdio
+$out.Count
+($out[0] | ConvertFrom-Json).result.serverInfo
+($out[1] | ConvertFrom-Json).result.tools.name
+Remove-Item Env:TASKWEAVE_WORKSPACE, Env:TASKWEAVE_JOBS_DIR
+```
+
+**Success:** `2` (exactly two lines on stdout), `name TaskWeave` with `version 0.1.0`, and the eight tool names. TaskWeave writes **only MCP messages to stdout**; its warnings and errors go to stderr, so they appear in the console here but are not part of `$out`. If `$out` holds anything other than JSON lines, the MCP client will fail to parse it.
+
+**If it fails:** a configuration problem prints `Invalid TaskWeave configuration:` with every problem listed (for example a missing workspace or `claude.exe` not found) and exits with code 2. Fix those first. Nothing in the later steps can work until this one does.
+
+### Step 2: Create the launcher
+
+The tunnel client starts exactly one command and TaskWeave reads its settings from environment variables, so a small `.cmd` file sets them in one place. Copy [`examples/windows/taskweave-stdio.cmd`](examples/windows/taskweave-stdio.cmd) to `C:\TaskWeave\taskweave-stdio.cmd`. It contains:
+
+```bat
+@echo off
+rem TaskWeave stdio launcher for MCP clients that start a command (such as the OpenAI tunnel client).
+rem Print NOTHING to stdout in this file: stdout carries the MCP protocol.
+rem Copy this file into the folder that holds your TaskWeave venv, then adapt the values below.
+setlocal
+set "ROOT=%~dp0"
+
+rem The only folder Claude works in. It must already exist. Use a disposable folder for the first test.
+set "TASKWEAVE_WORKSPACE=%ROOT%workspace"
+rem Job folders (prompts, reports, metadata). Created if missing. Must not be inside the workspace.
+set "TASKWEAVE_JOBS_DIR=%ROOT%jobs"
+rem Uncomment and set when claude.exe is not on the PATH this launcher sees. Use the native claude.exe, not a .cmd shim.
+rem set "TASKWEAVE_CLAUDE_BIN=C:\path\to\claude.exe"
+rem Highest mode any caller may request: read_only, read_write or full_repository. Start with read_only.
+set "TASKWEAVE_MAX_PERMISSION_MODE=read_only"
+set "TASKWEAVE_MAX_CONCURRENT=1"
+set "TASKWEAVE_JOB_TIMEOUT_SECONDS=1800"
+
+rem Startup errors and warnings (stderr) are appended to a log file next to this launcher.
+"%ROOT%venv\Scripts\taskweave.exe" --transport stdio 2>>"%ROOT%taskweave-stderr.log"
+exit /b %ERRORLEVEL%
+```
+
+- `%~dp0` is the launcher's own folder, so the paths stay correct wherever you put `C:\TaskWeave`. Adapt the folder names and values to your setup; none of them are required defaults.
+- **Keep `TASKWEAVE_MAX_PERMISSION_MODE=read_only` for the first run.** It is the most any ChatGPT user of this connector can request (see [Permission modes](#permission-modes)).
+- `@echo off` and the absence of any `echo` matter: anything the launcher prints to stdout corrupts the MCP stream.
+- stderr goes to `taskweave-stderr.log`, because the tunnel client may not show it anywhere you will look.
+- TaskWeave reads these settings only when it starts. After you edit the launcher, restart the tunnel client.
+
+Run the Step 1 check again through the launcher, exactly the way the tunnel client will start it (note the forward slashes):
+
+```powershell
+$out = $mcpCheck | cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd
+$out.Count
+```
+
+**Success:** `2`, as in Step 1. **If it prints `0`:** read `C:\TaskWeave\taskweave-stderr.log`. **If it prints more than `2`:** something in the launcher is echoing to stdout.
+
+### Step 3: Configure and validate the tunnel
+
+**3a. Provide the runtime API key without writing it into a file.** The profile refers to the key by environment variable name only. In the PowerShell window you will run the tunnel client from:
+
+```powershell
+$env:CONTROL_PLANE_API_KEY = Read-Host -MaskInput "Runtime API key"   # PowerShell 7; in Windows PowerShell 5.1 drop -MaskInput
+```
+
+This lasts only for that window. Use the runtime key, never an admin key. The tunnel client also accepts `file:C:/path/to/key.txt` instead of `env:...` if you prefer a file that only your account can read. Never put a literal key in a profile, a launcher, a script you share or a repository.
+
+**3b. Create the profile.** Use the stdio sample and your tunnel ID:
+
+```powershell
+cd C:\path\to\tunnel-client
+.\tunnel-client.exe init --sample sample_mcp_stdio_local --profile taskweave --tunnel-id <your-tunnel-id> --mcp-command "cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd"
+```
+
+`init` prints where it saved the profile (on Windows, under `%APPDATA%\tunnel-client\`). The relevant parts look like this, with your own tunnel ID:
+
+```yaml
+config_version: 1
+control_plane:
+  base_url: "https://api.openai.com"
+  tunnel_id: "tunnel_<your-tunnel-id>"
+  api_key: "env:CONTROL_PLANE_API_KEY"
+health:
+  listen_addr: "127.0.0.1:8080"
+admin_ui:
+  open_browser: false
+log:
+  level: info
+  format: json
+mcp:
+  commands:
+    - channel: main
+      command: "cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd"
+```
+
+**Windows paths in `command`: use forward slashes.** The tunnel client splits `command` the way a Unix shell does, where `\` is an escape character, so `C:\TaskWeave\taskweave-stdio.cmd` reaches Windows as `C:TaskWeavetaskweave-stdio.cmd` and fails with *"is not recognized as an internal or external command"*. `C:/TaskWeave/taskweave-stdio.cmd` works. For a path with spaces, put double quotes around the path inside the command, for example `--mcp-command 'cmd.exe /d /c "C:/My Tools/TaskWeave/taskweave-stdio.cmd"'` (in PowerShell). `cmd.exe /d` skips any AutoRun commands configured for `cmd.exe`, which could otherwise print to stdout. One launcher is enough; a second wrapper `.cmd` that `call`s the first one is not needed.
+
+The health listener `127.0.0.1:8080` belongs to the tunnel client (it has nothing to do with TaskWeave's own HTTP port, which this setup does not use). Keep it on `127.0.0.1`: do not change it to `:8080` or `0.0.0.0`, and do not enable remote UI access. If port 8080 is already in use, pick another loopback port.
+
+**3c. Optional: dry-run the command through the tunnel client, offline.** `tunnel-client dev proxy` runs an in-memory control plane on your PC, so it needs no key, no tunnel ID and no network. It starts TaskWeave with the same command-splitting rules as the real tunnel:
+
+```powershell
+.\tunnel-client.exe dev proxy --mcp-command "cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd" --print-json --duration 60s
+```
+
+It prints JSON with an `mcp_url`. In a second PowerShell window:
+
+```powershell
+'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}' | Set-Content -NoNewline init.json
+curl.exe -s -X POST "<mcp_url from the JSON>" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" --data-binary "@init.json"
+```
+
+**Success:** a JSON reply containing `"serverInfo":{"name":"TaskWeave","version":"0.1.0"}`. A `502 Bad Gateway`, or a log line saying `stdio MCP command failed`, means the command could not start: check the slashes, the launcher path and `taskweave-stderr.log`.
+
+**3d. Validate the profile:**
+
+```powershell
+.\tunnel-client.exe doctor --profile taskweave --explain
+```
+
+**Success:** every check passes. `--explain` says why a failed check matters and what to change. Typical failures: the key variable is not set in this window, the tunnel ID is wrong, or the key's owner lacks *Tunnels Read + Use*.
+
+**3e. Start the tunnel and check its health.** Keep this window open for as long as ChatGPT should reach TaskWeave:
+
+```powershell
+.\tunnel-client.exe run --profile taskweave
+```
+
+From another window:
+
+```powershell
+curl.exe -fsS http://127.0.0.1:8080/healthz                  # liveness: the tunnel client process is up
+curl.exe -fsS http://127.0.0.1:8080/readyz                   # readiness: startup checks have passed
+curl.exe -fsS "http://127.0.0.1:8080/health?details=true"    # MCP, polling and queue details
+.\tunnel-client.exe health --port 8080
+```
+
+**Success:** `/healthz` and `/readyz` both return HTTP 200. The local admin UI at `http://127.0.0.1:8080/ui` shows status, channel routing and logs. With a stdio command the tunnel can report ready before ChatGPT has made its first call; that is normal.
+
+**If it is not ready:** look at the `run` window and the admin UI, export the recent (redacted) logs with `curl.exe -fsSJO "http://127.0.0.1:8080/api/logs/export?minutes=30"`, and read `C:\TaskWeave\taskweave-stderr.log`. **If TaskWeave exits, the tunnel client shuts itself down** (its log says `stdio MCP command failed; requesting tunnel-client shutdown`); the reason is in `taskweave-stderr.log`, usually a configuration error from Step 1.
+
+### Step 4: Create the ChatGPT connector
+
+Do this while `tunnel-client run` is running and `/readyz` returns 200. Follow the current [official steps](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels); at the time of writing they are:
+
+1. Open ChatGPT's connector settings (`https://chatgpt.com/#settings/Connectors`; the section may be named Connectors, Apps or Plugins).
+2. Add a custom MCP server (connector).
+3. Under **Connection**, choose **Tunnel**, then select your tunnel from the list or paste its tunnel ID.
+4. TaskWeave over stdio does not use OAuth, so no MCP authentication needs to be configured for it.
+5. Read the risk warning, confirm it, and create the connector.
+
+**Success:** the connector shows the eight TaskWeave tools (`start_research_job`, `check_research_job`, `get_research_result`, `cancel_research_job`, `list_research_jobs`, `list_job_artifacts`, `get_job_artifact`, `list_providers`).
+
+The tunnel ID identifies your tunnel. It is not a credential: using the tunnel needs the runtime key and organization permissions. Still, treat it as private configuration and do not publish it. The runtime API key **is** a secret.
+
+| Problem | What to check |
+|---|---|
+| No option to add a custom MCP server | Your plan or workspace does not allow custom MCP connectors, or an admin has not enabled them. Ask your workspace admin; see the official guide for which plans support it. |
+| Your tunnel is not in the list | The tunnel is associated with the wrong ChatGPT workspace (a tunnel tied only to a personal Platform organization does not appear in a business workspace; add the workspace in Platform tunnel settings). You lack *Tunnels Use*. You selected a different Platform organization. Role changes can take up to 30 minutes. |
+| "Tunnels access required" | Confirm the Platform organization, then ask an owner or RBAC administrator for the role. |
+| Discovery fails, or no tools appear | `tunnel-client run` has stopped, or `/readyz` is not 200. Rerun `doctor --profile taskweave --explain`. Check `taskweave-stderr.log`. |
+| Old or missing tools after an upgrade | Refresh or reconnect the connector in ChatGPT so it reloads the tool list. |
+
+### Step 5: Run a safe end-to-end test
+
+Ask ChatGPT, in plain words, to use the TaskWeave tools. For example:
+
+1. **Tools are there.** "List the TaskWeave tools you can use." All eight appear.
+2. **Start a read-only job.** "Use TaskWeave `start_research_job` with the prompt: *Read readme.txt in the workspace and summarize it in one sentence. Do not modify anything.*" It returns a `job_id` within seconds, with `permission_mode: read_only`.
+3. **Poll.** "Check that job until it is no longer queued or running." It ends `completed`. Each call returns quickly; the job runs in the background.
+4. **Get the result.** "Get the result of that job." Expect `status: completed`, `return_code: 0`, a report that summarizes the file, `report_persisted: true` and `artifacts_finalized: true`. On disk, `C:\TaskWeave\jobs\<job_id>\` holds `metadata.json`, `prompt.txt`, `stdout.txt`, `stderr.txt`, `report.txt` and `artifacts.json`.
+5. **Cancel.** Start another read-only job with a longer task (for example "*Read every file in the workspace and write a detailed report*"), then immediately ask ChatGPT to cancel it. Expect `status: cancelled`, `reason: cancelled_by_user`, `termination_pending: false`, and a persisted report. If the job finished before the cancel arrived, it stays `completed`; that is not an error.
+6. **Write access (optional, test instance only).** Only on a disposable instance, and only if you deliberately want to test writes: set `TASKWEAVE_MAX_PERMISSION_MODE=read_write` in the launcher and restart the tunnel client. Ask for a job with `permission_mode: "read_write"` that creates `taskweave-write-smoke-test.txt` containing one known line, then a `read_only` job that reads it back. Afterwards set the ceiling back to `read_only` and restart the tunnel client again.
+7. **What the modes mean.** A job asks for a mode (`permission_mode`, default `read_only`); the operator's launcher sets the **ceiling** (`TASKWEAVE_MAX_PERMISSION_MODE`). A request above the ceiling is rejected before any job is created, with `permission_mode 'read_write' is not permitted on this server (maximum: 'read_only')`. That is the control working, not a fault. Raising the ceiling lets **every** user of the connector request that mode. `read_write` means Claude may create and edit files inside the workspace. It does not mean shell access, deleting, renaming or moving files, or access outside the workspace, and it is not an OS sandbox (see the Security section at the top of this README).
+
+**Keep one server process for a job's whole life.** The tunnel client starts TaskWeave once and keeps it running, so polls from later ChatGPT messages reach the same server. If you script your own tests, keep one MCP session open for start, polling and result. A test that starts a fresh server for every call can kill the job it just started: the MCP Python SDK's stdio client, for example, ends the server's whole process tree on Windows when its session closes. The next server then correctly reports that job as `failed` with reason `server_restarted`. Restarting the tunnel client itself does not do this: in testing, a job that was running when the tunnel client stopped kept running and was re-attached by the next TaskWeave process.
+
+### Troubleshooting by layer (Windows and ChatGPT)
+
+Work from the top down and do not move on until a layer works.
+
+| Layer | How to check | Success looks like | If it fails |
+|---|---|---|---|
+| 1. Claude CLI and sign-in | `claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."` and `where claude` | `BRIDGE_JOB_OK`; `where` lists a `claude.exe` | Sign in again, or install the native CLI. Set `TASKWEAVE_CLAUDE_BIN` to `claude.exe` if only a `.cmd` shim is on `PATH`. |
+| 2. TaskWeave MCP startup | Step 1 handshake | 2 JSON lines, `TaskWeave` `0.1.0`, eight tools | Fix every item under `Invalid TaskWeave configuration:` (exit code 2). |
+| 3. Launcher and stdout/stderr | Step 2 handshake through `cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd` | The same 2 lines | `0` lines: read `taskweave-stderr.log`. More lines: something echoes to stdout. |
+| 4. Tunnel: profile, key, health, logs | `doctor --profile taskweave --explain`, then `run`, `/healthz`, `/readyz`, `/ui` | All checks pass; both endpoints return 200 | Key variable unset in this window, wrong tunnel ID, missing *Tunnels Read + Use*, backslashes in `command`, port 8080 in use. If the tunnel client stops by itself, read `taskweave-stderr.log`. |
+| 5. ChatGPT connector | Step 4 | Connector created; eight tools listed | Plan or workspace permissions, tunnel's workspace association, role propagation (up to 30 minutes), tunnel client not running. |
+| 6. Job lifecycle | Step 5; `C:\TaskWeave\jobs\<job_id>\metadata.json` | `completed`, `return_code: 0`, `report_persisted: true` | `get_research_result` works after any failure: read `reason`, `error` and `stderr`. `permission_mode ... is not permitted`: ceiling (see Step 5, item 7). `failed_to_start` / `cli_missing_required_flags`: layer 1. `timed_out`: raise `TASKWEAVE_JOB_TIMEOUT_SECONDS` or narrow the task. `server_restarted`: the TaskWeave process and the job's process both stopped while the job was running (see "Keep one server process"). |
+
+The general [Troubleshooting](#troubleshooting) and [Job lifecycle and restarts](#job-lifecycle-and-restarts) sections apply as well.
+
+**What has and has not been verified.** On Windows 11 with tunnel-client 0.0.17: the forward-slash and quoting rules, the launcher, and the offline `dev proxy` round trip, including a job's completion, cancellation, permission-ceiling rejection and re-attachment after the tunnel client restarted; and, separately, a live ChatGPT session through a real tunnel (Steps 4 and 5, including the optional write test). Not verified by these tests: a clean-machine install by a new user, the tunnel client on macOS or Linux, timeouts and server-restart recovery through a real tunnel, and any ChatGPT plan or workspace configuration other than the one used.
 
 ## Job lifecycle and restarts
 
@@ -256,7 +516,7 @@ The automated suite uses a stub and never calls the real CLI. Before each releas
 3. Call `start_research_job` with `Reply with exactly BRIDGE_JOB_OK. Do not use tools.` It returns a `job_id` in under a few seconds.
 4. Poll `check_research_job` until `completed`.
 5. `get_research_result` shows report `BRIDGE_JOB_OK`, return code `0`, empty stderr, and `cli_version` in metadata.
-6. Restart the bridge mid-job; confirm the job is re-attached or marked `failed: server_restarted`.
+6. Restart the bridge mid-job; confirm the job is re-attached (its Claude process is still alive) or marked `failed: server_restarted` (its Claude process stopped too). Which one you get depends on whether your client ends the server's whole process tree; see "Keep one server process" in the ChatGPT guide.
 7. HTTP only: a request without the token gets `401`; with the token it succeeds.
 8. Run `pytest` on Windows, macOS and Linux (CI), and grep the repo for personal paths and secrets.
 9. **Permission modes** (all three, with a real CLI, in a throwaway workspace that contains a git repository and an `outside` folder next to it with a decoy file). For the bridge-level steps below, start the bridge with `TASKWEAVE_MAX_PERMISSION_MODE=full_repository` and drive it through your MCP client:
@@ -266,13 +526,14 @@ The automated suite uses a stub and never calls the real CLI. Before each releas
    - **`full_repository`**: ask it to edit a file and `git commit` it, `git rm` a tracked file, and run the test command (works); to `git push`, `curl`, `pip install`, `rm -rf` a folder, or run `git log --output=<outside path>` (all refused).
    - Ask for `permission_mode="admin"` (rejected, no job created) and, with the ceiling at `read_only`, for `read_write` (rejected, no job created).
    - Confirm `metadata.json` of each job records its mode, and that cancelling a running `full_repository` job leaves no child process behind.
+10. **ChatGPT through the OpenAI tunnel client (Windows, manual).** CI cannot run this: it needs a real tunnel, a runtime key, a ChatGPT workspace and a signed-in CLI. Prerequisites and commands are in [Connect TaskWeave to ChatGPT](#connect-taskweave-to-chatgpt-using-the-openai-tunnel-client-windows). With a disposable workspace and the ceiling at `read_only`: Steps 1 and 2 print exactly two JSON lines with `TaskWeave` and the release version; Step 3 `doctor` passes and `/readyz` returns 200; ChatGPT lists the eight tools; Step 5 items 2 to 5 give `completed` (return code `0`, `report_persisted: true`) and `cancelled` (`cancelled_by_user`, `termination_pending: false`); a `read_write` request is rejected with no job created. Optionally repeat the write test (item 6) on a separate instance with the ceiling raised, then lower it again.
 
 ## Troubleshooting
 
 Work one layer at a time and do not move on until the current layer works: **CLI → server → transport/tunnel → client discovery → job lifecycle.**
 
 1. **Claude CLI.** Run `claude --version` and the Step 1 command above. Fix sign-in or PATH here first. On Windows make sure `TASKWEAVE_CLAUDE_BIN` is `claude.exe`, not a `.cmd` shim.
-2. **Server.** Run `taskweave --transport stdio` with your env vars. Configuration errors list every problem at once (missing workspace, missing CLI, bad numbers). For HTTP, a missing or short token stops startup.
+2. **Server.** Run `taskweave --transport stdio` with your env vars. Configuration errors list every problem at once (missing workspace, missing CLI, bad numbers) and exit with code 2; so does a jobs directory that cannot be created or read. For HTTP, a missing or short token stops startup. stdout carries only MCP messages; all diagnostics go to stderr.
 3. **Transport/tunnel.** Locally: `curl -i -X POST http://127.0.0.1:8080/mcp` should return `401`; with `-H "Authorization: Bearer <token>"` it should no longer be `401`. Then test the same through the tunnel. `401` through the tunnel means the header is being dropped or the token is wrong.
 4. **Client discovery.** The client should list exactly eight tools (`start_research_job`, `check_research_job`, `get_research_result`, `cancel_research_job`, `list_research_jobs`, `list_job_artifacts`, `get_job_artifact`, `list_providers`). If it shows stale tools, disconnect and reconnect the MCP server in the client to refresh its cached schema.
 5. **Job lifecycle.** Use `get_research_result` even after a failure; it reports status, reason, return code, stderr and the artifacts directory. Inspect `<jobs dir>/<job_id>/` (`metadata.json`, `stderr.txt`, `stdout.txt`).

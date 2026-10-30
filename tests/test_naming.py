@@ -160,19 +160,53 @@ def test_readme_code_blocks_use_only_the_new_names():
 
 
 def test_readme_install_and_run_commands():
-    assert "uvx taskweave-mcp --help" in README and "pip install taskweave-mcp" in README
-    assert "uvx --from . taskweave --help" in README
+    # The package is not on a public index yet: install from a wheel, and say so up front.
+    install = README.split("## Install", 1)[1].split("\n## ", 1)[0]
+    assert "not published on PyPI" in install
+    assert "-m pip install C:\\path\\to\\taskweave_mcp-" in install
+    assert "-m pip install /path/to/taskweave_mcp-" in install
+    assert "uvx --from . taskweave --help" in install
+    assert "uvx taskweave-mcp --help" in install and "pip install taskweave-mcp" in install
+    assert install.index("not published on PyPI") < install.index("uvx taskweave-mcp --help")
     for command in ("taskweave --transport http", "taskweave-viewer --jobs-dir", "taskweave --transport stdio"):
         assert command in README, command
-    assert "uvx taskweave-mcp --version" in README
+    assert "uvx taskweave-mcp --version" in README  # post-publish check in the release steps
 
 
 def test_readme_claude_desktop_snippet_is_valid_and_current():
     block = next(b for h, b in readme_code_blocks() if '"mcpServers"' in b)
     config = json.loads(block)
     (name, server), = config["mcpServers"].items()
-    assert name == "taskweave" and server["command"] == "uvx" and server["args"] == ["taskweave-mcp"]
+    assert name == "taskweave" and server["command"].endswith("/taskweave")
+    assert server["args"] == ["--transport", "stdio"]
     assert all(key.startswith("TASKWEAVE_") for key in server["env"])
+
+
+def test_windows_launcher_template_matches_the_readme():
+    path = ROOT / "examples" / "windows" / "taskweave-stdio.cmd"
+    raw = path.read_bytes()
+    assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")  # batch files need CRLF
+    text = raw.decode("ascii").replace("\r\n", "\n")
+    lines = text.splitlines()
+    assert lines[0] == "@echo off"
+    # stdout carries the MCP protocol: the launcher must never print to it.
+    assert not any(re.match(r"\s*echo\b", line, re.I) for line in lines[1:])
+    assert '"%ROOT%venv\\Scripts\\taskweave.exe" --transport stdio 2>>' in text
+    assert 'set "TASKWEAVE_MAX_PERMISSION_MODE=read_only"' in text
+    block = next(b for h, b in readme_code_blocks() if b.startswith("@echo off"))
+    assert block == text.rstrip("\n")
+
+
+def test_readme_tunnel_profile_uses_forward_slashes_and_no_literal_secrets():
+    section = README.split("## Connect TaskWeave to ChatGPT", 1)[1].split("\n## ", 1)[0]
+    profile = next(b for h, b in readme_code_blocks() if "mcp:\n  commands:" in b)
+    assert 'api_key: "env:CONTROL_PLANE_API_KEY"' in profile
+    assert 'tunnel_id: "tunnel_<your-tunnel-id>"' in profile
+    assert 'command: "cmd.exe /d /c C:/TaskWeave/taskweave-stdio.cmd"' in profile
+    assert 'listen_addr: "127.0.0.1:' in profile
+    assert "\\" not in profile
+    assert not re.search(r"tunnel_[0-9a-f]{32}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}", README)
+    assert "does **not** create anything in ChatGPT" in section
 
 
 def test_readme_has_an_upgrading_section_covering_every_old_name():
