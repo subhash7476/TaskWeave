@@ -204,6 +204,8 @@ def summarize(job_dir: Path) -> dict[str, Any]:
         "return_code": meta.get("return_code"),
         "models": _models(meta),
         "effort": meta.get("effort") if isinstance(meta.get("effort"), str) else None,
+        "data_dirs": [d for d in meta.get("data_dirs") or [] if isinstance(d, str)]
+        if isinstance(meta.get("data_dirs"), list) else [],
         "cost_usd": _cost(meta, envelope),
         "preview": prompt_preview(prompt),
         "prompt_bytes": prompt_size,

@@ -55,7 +55,7 @@ class SettingsError(Exception):
 class Field:
     key: str
     label: str
-    kind: str  # path | text | int | number | bool | choice | list | choices
+    kind: str  # path | paths | text | int | number | bool | choice | list | choices
     env: str | None
     restart: bool  # True: the server must be restarted for a change to apply
     help: str
@@ -70,12 +70,15 @@ class Field:
 
 FIELDS: tuple[Field, ...] = (
     Field("root", "Root folder", "path", None, True,
-          "Base folder. A relative workspace or jobs folder is resolved against it."),
+          "Base folder. A relative workspace, jobs folder or data folder is resolved against it."),
     Field("workspace", "Workspace", "path", cfg.ENV_WORKSPACE, True,
           "The folder the coding agent works in. Prompts cannot change it."),
     Field("jobs_dir", "Jobs folder", "path", cfg.ENV_JOBS_DIR, True,
           "Where job folders, reports and returned files are saved. Must not be inside the workspace. "
           "Empty: the per-user default."),
+    Field("data_dirs", "Read-only data folders", "paths", cfg.ENV_DATA_DIRS, True,
+          "Folders that read-only jobs may also read, one per line. Never added to read_write or "
+          "full_repository jobs. Must not overlap the jobs folder."),
     Field("claude_bin", "Claude CLI", "path", cfg.ENV_CLAUDE_BIN, True,
           "Path to the claude executable. Empty: found on PATH."),
     Field("max_permission_mode", "Permission cap", "choice", cfg.ENV_MAX_PERMISSION_MODE, True,
@@ -206,6 +209,15 @@ def _check_value(spec: Field, value: Any) -> tuple[Any, str | None]:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None, "must be a number"
         return float(value), None
+    if spec.kind == "paths":
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            return None, "must be a list of folders"
+        items = [v.strip() for v in value if v.strip()]
+        if any(ord(ch) < 32 for v in items for ch in v):
+            return None, "must not contain control characters"
+        if any(os.pathsep in v for v in items):
+            return None, f"must not contain {os.pathsep!r} in a folder name"
+        return (list(dict.fromkeys(items)) or None), None
     if spec.kind in ("list", "choices"):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             return None, "must be a list of text values"
@@ -285,6 +297,8 @@ def profile_env(values: Mapping[str, Any]) -> dict[str, str]:
             continue
         if spec.key in ("workspace", "jobs_dir"):
             env[spec.env] = _resolve(value, root)
+        elif spec.kind == "paths":
+            env[spec.env] = os.pathsep.join(_resolve(v, root) for v in value)
         elif spec.kind == "bool":
             env[spec.env] = "true" if value else "false"
         elif spec.kind in ("list", "choices"):

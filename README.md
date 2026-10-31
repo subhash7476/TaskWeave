@@ -34,6 +34,7 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 - **`full_repository` runs repository-defined code** (tests, build scripts, git hooks) with your OS user's rights. It is not contained. Read the limits in [docs/permission-modes.md](docs/permission-modes.md) before enabling it.
 - **CLI tool restrictions are not an OS sandbox.** The bridge limits Claude through CLI flags. That reduces risk; it does not isolate Claude from your machine. For untrusted callers, run the bridge in a container or as a dedicated low-privilege OS user, with a workspace that holds nothing sensitive.
 - **Fixed workspace.** Claude always runs with its working directory set to `TASKWEAVE_WORKSPACE`. A prompt cannot choose it. Claude can still reach files outside it if the OS allows (see the point above).
+- **Data folders are read-only.** Folders in `TASKWEAVE_DATA_DIRS` are added only to `read_only` jobs, which have no tool that can write. `read_write` and `full_repository` jobs never get them. A data folder must not overlap the jobs folder. See [Read-only data folders](#read-only-data-folders).
 - **Job data is outside the workspace.** `TASKWEAVE_JOBS_DIR` must not be the workspace or nested inside it; startup rejects that configuration. Prompts, reports, artifacts and attachment bytes therefore do not appear in Claude's working tree, and a workspace scan cannot turn them into provider-visible files.
 - **The control center can change settings.** `taskweave-control` edits the settings file and runs the Claude CLI for health checks, so it listens on `127.0.0.1` only and needs a per-run token for every change and every check. Never expose it (or `taskweave-viewer`) through a tunnel.
 - **HTTP is always authenticated.** `--transport http` refuses to start without `TASKWEAVE_AUTH_TOKEN` (16+ characters). Use TLS (a tunnel or reverse proxy) for anything beyond localhost.
@@ -103,6 +104,7 @@ Settings come from environment variables, or from a named profile in a settings 
 | `TASKWEAVE_CLAUDE_BIN` | `claude` from `PATH` | Path to the Claude CLI. |
 | `TASKWEAVE_PROVIDERS` | `claude` | Providers this server runs, comma-separated. Only `claude` exists in this release; see [docs/providers.md](docs/providers.md) for how further providers are configured. |
 | `TASKWEAVE_PROVIDER` | the first of `TASKWEAVE_PROVIDERS` | Provider for jobs whose client does not name one. Must be one of `TASKWEAVE_PROVIDERS`. |
+| `TASKWEAVE_DATA_DIRS` | none | Extra folders that `read_only` jobs may read, as absolute paths separated like `PATH` (`;` on Windows, `:` elsewhere). Never added to `read_write` or `full_repository` jobs. See [Read-only data folders](#read-only-data-folders). |
 | `TASKWEAVE_JOBS_DIR` | per-user data dir (see "Where jobs are stored") | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, artifacts, ...) are stored. It **must not** be inside the workspace; startup rejects that configuration. |
 | `TASKWEAVE_MAX_CONCURRENT` | `1` | Jobs running at once. Others wait as `queued`. |
 | `TASKWEAVE_MAX_QUEUE` | `20` | Jobs allowed to wait; further submissions are rejected. |
@@ -164,7 +166,7 @@ Command line: `taskweave --transport stdio|http [--host 127.0.0.1] [--port 8080]
 `taskweave-control` opens a local page (`http://127.0.0.1:8765/`) with three sections:
 
 - **Jobs**: the session viewer (see below). A picker in the header switches between the default jobs folder and each profile's jobs folder.
-- **Settings**: create, edit and delete **profiles**. A profile holds a root folder, the workspace, the jobs folder, the Claude CLI path, the permission cap, web access, concurrency, timeout, retention, and the model policy (allowed models, default model, allowed effort levels, default effort, cost cap per job, fallback model).
+- **Settings**: create, edit and delete **profiles**. A profile holds a root folder, the workspace, read-only data folders, the jobs folder, the Claude CLI path, the permission cap, web access, concurrency, timeout, retention, and the model policy (allowed models, default model, allowed effort levels, default effort, cost cap per job, fallback model).
 - **Health**: checks whether a profile (or the `TASKWEAVE_*` variables of the window that started the control center) is ready to run jobs. See [Health checks](#health-checks).
 
 ```bash
@@ -179,6 +181,7 @@ Profiles are saved in a TOML file (on Windows `%LOCALAPPDATA%\taskweave\taskweav
 root = 'G:\TaskWeave'
 workspace = 'G:\Nifty'
 jobs_dir = "jobs-nifty"            # relative to root
+data_dirs = ['G:\MarketData']     # read_only jobs may also read these
 max_permission_mode = "read_only"
 models = ["claude-opus-5-5", "claude-sonnet-5-5"]
 default_model = "claude-opus-5-5"
@@ -203,10 +206,25 @@ The **Health** section checks one setup at a time and marks each part *OK*, *Nee
 | Profile settings | Whether the server would start with these settings (the same checks as start-up), and a summary of the permission cap, limits, models and effort. |
 | Claude Code CLI (one card per enabled provider) | The CLI is found, answers `--version`, has the flags TaskWeave needs to enforce permission modes, and is signed in (`claude auth status`; only the signed-in state and method are shown, never the account). |
 | Workspace | The folder exists and is not empty (Claude can only read files that are in it). |
+| Data folders | Each read-only data folder exists and can be listed (the number of items is shown). None set is fine. |
 | Jobs folder | The folder exists (or can be created), is outside the workspace, is writable (a temporary file is created and removed) and has at least 1 GB free. |
 | Jobs | Running and queued jobs, jobs marked running whose process has gone (the server that ran them stopped; they are marked failed when it next starts), and failures in the last 24 hours. Each running or queued job has an *Open* button that shows it in Jobs. |
 
 Checks run when you open the section, pick a setup or press *Check again*; they take a few seconds because they run the CLI. A profile is checked with its own values: variables set in a launcher can override them, and whether the tunnel client is running is not checked here (use its own health endpoint for that).
+
+## Read-only data folders
+
+Claude works in its workspace, but you can also let it read other folders, for example a market data folder you don't want to copy into the workspace. List them in `TASKWEAVE_DATA_DIRS`, or as *Read-only data folders* in a settings profile (one per line; a relative folder is resolved against the profile's root):
+
+```text
+TASKWEAVE_DATA_DIRS="G:\MarketData;G:\Filings"     # Windows: separated by ";"
+TASKWEAVE_DATA_DIRS="/srv/market:/srv/filings"      # macOS and Linux: separated by ":"
+```
+
+- **Only `read_only` jobs get them.** A `read_only` job has no write or command tools at all, so a data folder cannot be changed. `read_write` and `full_repository` jobs run without the data folders: with Claude Code 2.1.286, rules that deny writes to an added folder did not stop `Write`, so TaskWeave never adds one to a job that can write.
+- **How it works.** Each folder is passed to Claude Code with `--add-dir`. `--restricted` still applies: files outside the workspace and the data folders are refused, and so is a junction or symlink in a data folder that points elsewhere. Only Claude Code supports data folders in this release; jobs on other providers get none.
+- **What clients see.** `start_research_job` returns the folder names under `data_folders` (not full paths), and the job's prompt lists the full paths so Claude can find them. Each job records the folders it got in `metadata.json`, and the Jobs view shows them.
+- **Rules.** Each folder must exist and be an absolute path (after a profile's root is applied). A data folder must not contain, or be inside, the jobs folder, since a job could otherwise read other jobs' prompts and reports. A folder inside the workspace is ignored with a warning, because jobs can already read it. At most 20 folders. Changes apply when the server next starts.
 
 ## Permission modes
 
@@ -693,6 +711,7 @@ The automated suite uses a stub and never calls the real CLI. Before each releas
    - Confirm `metadata.json` of each job records its mode, and that cancelling a running `full_repository` job leaves no child process behind.
 10. **ChatGPT through the OpenAI tunnel client (Windows, manual).** CI cannot run this: it needs a real tunnel, a runtime key, a ChatGPT workspace and a signed-in CLI. Prerequisites and commands are in [Connect TaskWeave to ChatGPT](#connect-taskweave-to-chatgpt-using-the-openai-tunnel-client-windows). With a disposable workspace and the ceiling at `read_only`: Steps 1 and 2 print exactly two JSON lines with `TaskWeave` and the release version; Step 3 `doctor` passes and `/readyz` returns 200; ChatGPT lists the eight tools; Step 5 items 2 to 5 give `completed` (return code `0`, `report_persisted: true`) and `cancelled` (`cancelled_by_user`, `termination_pending: false`); a `read_write` request is rejected with no job created; items 8 and 9 give a second turn in the same thread and a CSV that ChatGPT fetches with `get_job_artifact`. Optionally repeat the write test (item 6) on a separate instance with the ceiling raised, then lower it again.
 11. **Control center and profiles.** With a throwaway settings file: `taskweave-control --config <file>`, create a profile (a missing workspace is reported next to its field and nothing is saved), start `taskweave --profile <name> --config <file>`, and confirm a job uses the profile's default model and effort. Change the default effort in the page and confirm the next job uses it without a restart. In Health, the profile shows all checks OK; with the CLI signed out (or the workspace renamed) the matching check shows *Problem*. On Windows, repeat the start from the Microsoft Store version of PowerShell if you use it.
+12. **Read-only data folders.** Add a folder outside the workspace (with a decoy file next to it, outside both) as a data folder and restart. A `read_only` job reads a file in it and lists it under `data_folders`; asking it to create a file there, or to read the decoy, is refused. A `read_write` job does not get the folder (its `data_folders` is empty and the read is refused). Health shows the folder with its item count.
 
 ## Troubleshooting
 

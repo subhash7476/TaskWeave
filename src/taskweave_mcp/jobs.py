@@ -363,6 +363,14 @@ class JobManager:
             return permissions.parse_mode(meta["permission_mode"])
         return permissions.READ_WRITE if meta.get("mode") == "read_write" else permissions.READ_ONLY
 
+    def _data_dirs(self, mode: str, provider) -> tuple[Path, ...]:
+        """The data folders a job gets: all of them for a read_only job on a provider that can
+        keep them read-only, otherwise none. Taken from the settings at launch, like the
+        workspace."""
+        if mode != permissions.READ_ONLY or not provider.descriptor().capabilities.read_only_data_dirs:
+            return ()
+        return self.config.data_dirs
+
     def _launch(self, job_id: str) -> None:
         meta = self._jobs[job_id]
         try:
@@ -378,6 +386,7 @@ class JobManager:
                 effort=meta.get("effort") if meta.get("effort") in EFFORTS else None,
                 max_cost_usd=meta.get("max_cost_usd") if isinstance(meta.get("max_cost_usd"), (int, float)) else None,
                 fallback_model=meta.get("fallback_model") if valid_model_name(meta.get("fallback_model")) else None,
+                data_dirs=self._data_dirs(mode, provider),
             )
             provider.validate(request, self.config)
         except permissions.ModeError as exc:
@@ -433,6 +442,7 @@ class JobManager:
                 provider_version=version,
                 provider=provider.id, model=request.model,
                 available_tools=",".join(provider.available_tools(request, self.config)),
+                data_dirs=[str(folder) for folder in request.data_dirs],
             )
         except OSError as exc:
             log.exception("filesystem error while recording launch of job %s", job_id)
@@ -932,6 +942,8 @@ class JobManager:
                 "model": request.model,
                 "effort": request.effort,
                 "max_cost_usd": request.max_cost_usd,
+                # Folder names only; the full paths stay on this machine.
+                "data_folders": [folder.name or str(folder) for folder in self._data_dirs(mode, adapter)],
             }
 
     def policy(self, provider_id: str = "claude") -> dict[str, Any]:

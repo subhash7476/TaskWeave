@@ -322,7 +322,7 @@ def test_health_checks_every_enabled_providers_cli(env, echo):
     env.update(TASKWEAVE_PROVIDERS="claude,echo")
     report = health.run_checks(env, kind="environment")
     checks = {c["id"]: c for c in report["checks"]}
-    assert list(checks) == ["settings", "cli", "cli_echo", "workspace", "jobs_dir", "jobs"]
+    assert list(checks) == ["settings", "cli", "cli_echo", "workspace", "data_dirs", "jobs_dir", "jobs"]
     assert checks["cli_echo"]["title"] == "Echo CLI CLI"
     assert checks["cli_echo"]["summary"] == "Echo CLI 1.2.3, signed in (api-key)."
     assert "Providers: Claude Code (default), Echo CLI." in checks["settings"]["details"]
