@@ -1,25 +1,23 @@
 name: CI
 
-# One Ubuntu job validates every pull request into main. Windows is tested locally (Python 3.12 on
-# every pull request update, 3.10 and 3.13 before merge) and macOS by hand before releases; see
-# "Releasing (maintainer)" in README.md. There is no run on pushes to main: the pull request run
-# already tests the merge result, and a run on main can still be started by hand (Run workflow).
+# One Ubuntu job that runs only when started by hand (Run workflow, on the branch to check), to
+# save GitHub Actions minutes: never on pull requests or pushes. Windows is tested locally (Python
+# 3.12 on every pull request update, 3.10 and 3.13 before merge) and macOS by a manually started
+# Azure Pipelines run; see "Releasing (maintainer)" in README.md.
 on:
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new commit on a pull request cancels the run for the commit it replaces.
+# Starting it again on the same branch cancels the run already in progress there.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   validate:
-    name: PR validation (ubuntu-latest, py3.10 and py3.13)
+    name: Linux validation (ubuntu-latest, py3.10 and py3.13)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

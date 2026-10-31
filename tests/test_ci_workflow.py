@@ -1,15 +1,15 @@
 """Structural guards for .github/workflows/ci.yml.
 
 CI itself can only be proven by running it, so these tests catch the mistakes that are visible in
-the file: a second runner or an operating-system matrix creeping back, a run on pushes to main, a
-lost cancellation of superseded runs, a dropped Python version, a smoke test that would run inside
-the checkout, a step that points at a script that no longer exists. They read the file as text on
-purpose: PyYAML is not a dependency of this project.
+the file: a second runner or an operating-system matrix creeping back, an automatic trigger that
+would spend minutes on every pull request or push, a dropped Python version, a smoke test that would
+run inside the checkout, a step that points at a script that no longer exists. They read the file as
+text on purpose: PyYAML is not a dependency of this project.
 
-The design they hold the workflow to: one Ubuntu job on every pull request into main (and by hand)
-that checks hygiene, builds and checks the archives, runs the tests on Python 3.10 and 3.13 and
-smoke-tests the installed wheel on both. Windows is tested locally and macOS by hand before
-releases (README, "Releasing (maintainer)"), so neither belongs in this workflow.
+The design they hold the workflow to: one Ubuntu job, started only by hand, that checks hygiene,
+builds and checks the archives, runs the tests on Python 3.10 and 3.13 and smoke-tests the installed
+wheel on both. Windows is tested locally and macOS by a manually started Azure Pipelines run
+(README, "Releasing (maintainer)"), so neither belongs in this workflow.
 """
 
 import os
@@ -61,17 +61,18 @@ def test_one_job_on_one_ubuntu_runner():
         assert gone not in CODE.lower(), gone
 
 
-def test_runs_on_pull_requests_into_main_and_by_hand_never_on_push():
-    assert re.search(r"^on:\n  pull_request:\n    branches: \[main\]\n  workflow_dispatch:\n\n", HEADER, re.M)
-    for trigger in ("push", "pull_request_target", "schedule", "workflow_run", "release"):
-        assert not re.search(rf"^  {trigger}:", HEADER, re.M), trigger
+def test_runs_only_when_started_by_hand():
+    assert re.search(r"^on:\n  workflow_dispatch:\n\n", HEADER, re.M)
+    assert re.findall(r"^  (\w+):", HEADER.split("\non:\n", 1)[1].split("\n\n", 1)[0], re.M) == ["workflow_dispatch"]
+    for trigger in ("push", "pull_request", "pull_request_target", "schedule", "workflow_run", "release"):
+        assert not re.search(rf"^\s*{trigger}:", CODE, re.M), trigger
 
 
-def test_a_new_pull_request_commit_cancels_the_run_it_replaces():
+def test_starting_it_again_cancels_the_run_in_progress_on_that_branch():
     match = re.search(r"^concurrency:\n  group: (.+)\n  cancel-in-progress: (.+)$", HEADER, re.M)
     assert match, "concurrency block not found"
-    assert "github.event.pull_request.number" in match.group(1)
-    assert match.group(2) in ("true", "${{ github.event_name == 'pull_request' }}")
+    assert match.group(1) == "ci-${{ github.ref }}"
+    assert match.group(2) == "true"
 
 
 def test_the_workflow_token_is_read_only():
@@ -234,12 +235,14 @@ def test_plain_file_hygiene():
 def test_readme_describes_what_ci_does():
     section = README.split("## Releasing (maintainer)", 1)[1]
     for phrase in ("Run workflow", "scripts/check_dist.py", "clean environment", "Python 3.10 and 3.13",
-                   "one Ubuntu job", "not on pushes to `main`", "Windows", "macOS"):
+                   "one Ubuntu job", "only when started by hand", "Windows", "macOS"):
         assert phrase in section, phrase
 
 
-def test_docs_no_longer_promise_the_old_matrix():
+def test_docs_no_longer_promise_automatic_github_runs():
     for text in (README, CLAUDE_MD):
         assert "Windows/macOS/Linux matrix in GitHub Actions" not in text
         assert "runs on pushes to `main`" not in text
         assert "Run `pytest` on Windows, macOS and Linux (CI)" not in text
+        assert "on every pull request into `main`" not in text
+        assert "pull request CI" not in text
