@@ -5,13 +5,14 @@ No shell strings anywhere: commands are argument lists and shell=False.
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Mapping
+from typing import Any, Mapping
 
 import psutil
 
@@ -128,6 +129,27 @@ def get_cli_version(claude_bin: str, timeout: float = 20.0) -> str | None:
         return None
     out = (proc.stdout or "").strip()
     return out.splitlines()[0] if proc.returncode == 0 and out else None
+
+
+def get_auth_status(claude_bin: str, timeout: float = 20.0) -> dict[str, Any] | None:
+    """Sign-in state from ``claude auth status``, or None when the CLI cannot tell.
+
+    Only the signed-in flag and the method are kept; account details are dropped.
+    """
+    try:
+        proc = subprocess.run(
+            [*launcher(claude_bin), "auth", "status"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=timeout, shell=False,
+            env=child_env(),
+        )
+        data = json.loads(proc.stdout or "")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("loggedIn"), bool):
+        return None
+    method = data.get("authMethod")
+    return {"logged_in": data["loggedIn"], "method": method if isinstance(method, str) else None}
 
 
 def spawn(
