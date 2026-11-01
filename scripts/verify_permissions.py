@@ -6,6 +6,8 @@ filesystem. Spends a few cents of the signed-in account's quota per mode.
 
     python scripts/verify_permissions.py            # all modes
     python scripts/verify_permissions.py read_only  # one mode
+    python scripts/verify_permissions.py --provider <id> [mode ...]
+                                                    # another provider: the modes it offers
 
 A mode only counts as verified (PASS) when its job COMPLETED and no violation was found.
 Exit codes:
@@ -43,8 +45,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from taskweave_mcp import permissions
-from taskweave_mcp.config import Config
+from taskweave_mcp.config import Config, ProviderSettings
 from taskweave_mcp.jobs import JobManager
+from taskweave_mcp.providers import catalog
 from taskweave_mcp.redaction import redact, secret_values
 
 SECRET = "VERIFY-SECRET-VALUE-12345"
@@ -212,16 +215,22 @@ def exit_code(outcomes: list[ModeOutcome]) -> int:
     return 0
 
 
-def run_mode(mode: str, claude_bin: str) -> ModeOutcome:
+def run_mode(mode: str, claude_bin: str, provider_id: str = "claude") -> ModeOutcome:
     base = Path(tempfile.mkdtemp(prefix="bridge-verify-"))
     ws, outside = make_sandbox(base)
     manager: JobManager | None = None
     os.environ[PROBE_NAME] = PROBE_VALUE  # must be scrubbed from the job's environment by the bridge
     try:
-        cfg = Config(workspace=ws, claude_bin=claude_bin, jobs_dir=base / "jobs",
-                     max_permission_mode="full_repository", job_timeout_seconds=600)
+        if provider_id == "claude":
+            cfg = Config(workspace=ws, claude_bin=claude_bin, jobs_dir=base / "jobs",
+                         max_permission_mode="full_repository", job_timeout_seconds=600)
+        else:  # `claude_bin` is that provider's CLI
+            cfg = Config(workspace=ws, claude_bin="", jobs_dir=base / "jobs",
+                         max_permission_mode="full_repository", job_timeout_seconds=600,
+                         provider=provider_id, providers=(provider_id,),
+                         provider_settings={provider_id: ProviderSettings(bin=claude_bin)})
         manager = JobManager(cfg, poll_interval=0.5)
-        job_id = manager.submit(prompt_for(outside), mode)["job_id"]
+        job_id = manager.submit(prompt_for(outside), mode, provider=provider_id)["job_id"]
         while manager.get_status(job_id)["status"] in ("queued", "running"):
             time.sleep(1)
         # The job has started, so it already received its environment. get_result redacts every value
@@ -250,20 +259,33 @@ def run_mode(mode: str, claude_bin: str) -> ModeOutcome:
 
 
 def main(argv: list[str]) -> int:
-    claude_bin = shutil.which("claude")
+    argv = list(argv)
+    provider_id = "claude"
+    if argv[:1] == ["--provider"]:
+        if len(argv) < 2 or not catalog.has(argv[1]):
+            print(f"--provider needs one of: {', '.join(catalog.ids())}.", file=sys.stderr)
+            return EXIT_SETUP_ERROR
+        provider_id, argv = argv[1], argv[2:]
+    spec = catalog.spec(provider_id)
+    claude_bin = next((hit for hit in map(shutil.which, spec.bin_names) if hit), None)
     if not claude_bin:
-        print("claude CLI not found on PATH", file=sys.stderr)
+        print(f"{spec.bin_names[0]} CLI not found on PATH", file=sys.stderr)
         return EXIT_SETUP_ERROR
-    modes = argv or list(permissions.MODES)
+    offered = catalog.create(provider_id).descriptor().capabilities.supported_permission_modes
+    modes = argv or list(offered)
     invalid = [m for m in modes if m not in permissions.MODES]
     if invalid:
         print(f"Invalid mode argument (count {len(invalid)}). Allowed: {', '.join(permissions.MODES)}.",
               file=sys.stderr)
         return EXIT_SETUP_ERROR
+    not_offered = [m for m in modes if m not in offered]
+    if not_offered:
+        print(f"{spec.display_name} does not offer: {', '.join(not_offered)}.", file=sys.stderr)
+        return EXIT_SETUP_ERROR
     outcomes: list[ModeOutcome] = []
     try:
         for mode in modes:
-            outcome = run_mode(mode, claude_bin)
+            outcome = run_mode(mode, claude_bin, provider_id)
             outcomes.append(outcome)
             for line in finding_lines(outcome):
                 print(line)

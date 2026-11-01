@@ -25,6 +25,7 @@ from starlette.routing import Route
 
 from .config import ENV_JOBS_DIR, ConfigError, jobs_dir_override, resolve_default_jobs_dir
 from .pathing import is_link_like, is_safe_regular_file
+from .providers import catalog
 
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -198,6 +199,8 @@ def summarize(job_dir: Path) -> dict[str, Any]:
         "started_at": meta.get("started_at"),
         "finished_at": meta.get("finished_at"),
         "mode": meta.get("permission_mode") or meta.get("mode"),
+        "provider": meta.get("provider") or "claude",
+        "provider_name": catalog.display_name(meta.get("provider") or "claude"),
         "return_code": meta.get("return_code"),
         "models": _models(meta),
         "effort": meta.get("effort") if isinstance(meta.get("effort"), str) else None,

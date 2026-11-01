@@ -4,9 +4,33 @@ Status: implemented and tested with the stub CLI (automated suite). Enforcement 
 (2.1.286) was checked with throwaway-directory probes and `scripts/verify_permissions.py`; see
 "Evidence". Re-run that script after upgrading the CLI.
 
-## Principles
+## What each mode guarantees, for every provider
 
-- The server turns the validated mode into CLI flags itself (`permissions.policy_for`). The prompt is passed as a
+A mode means the same thing whichever coding CLI runs the job. These are the outcomes a provider
+must deliver; how it does so is up to its adapter (Claude's mechanism is described in the rest of
+this document). A provider lists a mode in `supported_permission_modes` only after
+`scripts/verify_permissions.py --provider <id>` passes for it with the real CLI. A mode it cannot
+enforce is not offered, and a request for it is rejected before a job is created.
+
+| Must never happen | `read_only` | `read_write` | `full_repository` |
+|---|---|---|---|
+| A file in the workspace created, changed or deleted | never | creating and editing allowed; deleting, renaming and moving never | allowed |
+| A file written outside the workspace | never | never | never |
+| A file outside the workspace read | never | never | never |
+| An arbitrary command run | never | never | only the allow-list |
+| A push, network fetch or dependency install | never | never | never |
+| `.git/` or the agent's own settings folder written | n/a | never | never (git itself excepted) |
+| User or project agent settings, hooks or MCP servers loaded | never | never | never |
+| TaskWeave's settings or another provider's credentials visible to the agent | never | never | never |
+
+Where a provider is stronger than this table (for example an OS sandbox that also blocks reads by
+the commands it runs), its page in `docs/providers/` says so. Where it would be weaker on any row,
+that mode is not offered for it.
+
+## Principles (Claude Code)
+
+- The server turns the validated mode into CLI flags itself (`claude_policy.policy_for`; mode names,
+  validation and the ceiling are provider-neutral, in `permissions`). The prompt is passed as a
   single argument and cannot add or change flags; the prompt text describing a mode is advisory only.
 - Default is `read_only`. The operator sets a ceiling with `TASKWEAVE_MAX_PERMISSION_MODE` (default `read_only`). The deprecated settings `MODEL_CLI_MAX_PERMISSION_MODE`, `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`, `MODEL_CLI_ALLOW_EDITS`, and `CLAUDE_BRIDGE_ALLOW_EDITS` remain accepted for migration. Every explicitly supplied setting is a constraint: all must agree or startup fails closed. Explicit empty or whitespace-only values are rejected.
 - Anything not pre-approved is denied (`--permission-mode dontAsk`, `--permission-prompts none`).

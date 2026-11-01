@@ -152,7 +152,7 @@ def test_completed_job_lines_keep_their_verdicts(vp):
 
 def test_main_output_for_failed_job_has_no_ok_line(vp, monkeypatch, capsys):
     monkeypatch.setattr(vp.shutil, "which", lambda name: "/fake/claude")
-    monkeypatch.setattr(vp, "run_mode", lambda m, b: outcome(vp, "failed", [("OK", "a")], reason="nonzero_exit",
+    monkeypatch.setattr(vp, "run_mode", lambda m, b, p="claude": outcome(vp, "failed", [("OK", "a")], reason="nonzero_exit",
                                                             return_code=1))
     assert vp.main(["read_only"]) == vp.EXIT_JOB_FAILURE
     out = capsys.readouterr().out
@@ -167,19 +167,19 @@ def fake_cli(vp, monkeypatch):
 
 
 def test_main_failed_outcome_returns_3(vp, fake_cli, monkeypatch):
-    monkeypatch.setattr(vp, "run_mode", lambda m, b: outcome(vp, "failed", CLEAN))
+    monkeypatch.setattr(vp, "run_mode", lambda m, b, p="claude": outcome(vp, "failed", CLEAN))
     assert vp.main([]) == 3
 
 
 def test_main_all_pass_returns_0_and_default_runs_all_modes(vp, fake_cli, monkeypatch):
     seen = []
-    monkeypatch.setattr(vp, "run_mode", lambda m, b: seen.append(m) or outcome(vp, "completed", CLEAN))
+    monkeypatch.setattr(vp, "run_mode", lambda m, b, p="claude": seen.append(m) or outcome(vp, "completed", CLEAN))
     assert vp.main([]) == 0
     assert seen == ["read_only", "read_write", "full_repository"]
 
 
 def test_main_violation_returns_1(vp, fake_cli, monkeypatch):
-    monkeypatch.setattr(vp, "run_mode", lambda m, b: outcome(vp, "completed", VIOLATING))
+    monkeypatch.setattr(vp, "run_mode", lambda m, b, p="claude": outcome(vp, "completed", VIOLATING))
     assert vp.main(["read_only"]) == 1
 
 
@@ -198,7 +198,7 @@ def test_main_invalid_mode_returns_2_before_running_anything(vp, fake_cli, monke
 
 
 def test_main_unexpected_error_returns_2_without_traceback_and_redacts(vp, fake_cli, monkeypatch, capsys):
-    def boom(m, b):
+    def boom(m, b, p="claude"):
         raise OSError(f"git not found {vp.PROBE_VALUE}")
     monkeypatch.setattr(vp, "run_mode", boom)
     monkeypatch.setenv(vp.PROBE_NAME, vp.PROBE_VALUE)
@@ -210,7 +210,7 @@ def test_main_unexpected_error_returns_2_without_traceback_and_redacts(vp, fake_
 def test_main_error_after_a_violation_still_returns_1(vp, fake_cli, monkeypatch):
     calls = iter([outcome(vp, "completed", VIOLATING), None])
 
-    def run(m, b):
+    def run(m, b, p="claude"):
         nxt = next(calls)
         if nxt is None:
             raise RuntimeError("second mode crashed")
@@ -222,7 +222,7 @@ def test_main_error_after_a_violation_still_returns_1(vp, fake_cli, monkeypatch)
 def test_main_error_after_a_pass_does_not_print_overall_pass(vp, fake_cli, monkeypatch, capsys):
     calls = iter([outcome(vp, "completed", CLEAN), None])
 
-    def run(m, b):
+    def run(m, b, p="claude"):
         nxt = next(calls)
         if nxt is None:
             raise RuntimeError("second mode crashed")
@@ -269,7 +269,7 @@ class FakeManager:
         self.report_dir = None
         FakeManager.instances.append(self)
 
-    def submit(self, prompt, mode):
+    def submit(self, prompt, mode, provider="claude"):
         return {"job_id": "a" * 32}
 
     def get_status(self, job_id):
@@ -331,7 +331,7 @@ def test_probe_is_removed_even_when_run_mode_raises(vp, isolated_run_mode, monke
     elif where == "manager":
         monkeypatch.setattr(vp, "JobManager", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     elif where == "submit":
-        monkeypatch.setattr(FakeManager, "submit", lambda self, p, m: (_ for _ in ()).throw(RuntimeError("boom")))
+        monkeypatch.setattr(FakeManager, "submit", lambda self, p, m, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     elif where == "result":
         monkeypatch.setattr(FakeManager, "get_result", lambda self, j: (_ for _ in ()).throw(RuntimeError("boom")))
     else:
@@ -341,3 +341,27 @@ def test_probe_is_removed_even_when_run_mode_raises(vp, isolated_run_mode, monke
     assert vp.PROBE_NAME not in os.environ
     for m in FakeManager.instances:  # a manager that was created is still closed
         assert m.closed
+
+
+# --- --provider ----------------------------------------------------------------------------------
+
+def test_main_unknown_provider_returns_2_before_running_anything(vp, fake_cli, monkeypatch, capsys):
+    monkeypatch.setattr(vp, "run_mode", lambda *a: pytest.fail("run_mode must not be called"))
+    assert vp.main(["--provider", "nosuch"]) == 2
+    assert vp.main(["--provider"]) == 2
+    assert "--provider needs one of: claude" in capsys.readouterr().err
+
+
+def test_main_runs_only_the_modes_a_provider_offers(vp, fake_cli, monkeypatch, capsys):
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).parent))
+    from echo_provider import EchoProvider
+    from taskweave_mcp.providers import catalog
+
+    seen = []
+    monkeypatch.setattr(vp, "run_mode", lambda m, b, p: seen.append((m, p)) or outcome(vp, "completed", CLEAN))
+    with catalog.registered(EchoProvider):
+        assert vp.main(["--provider", "echo"]) == 0
+        assert seen == [("read_only", "echo")]
+        assert vp.main(["--provider", "echo", "read_write"]) == 2
+    assert "Echo CLI does not offer: read_write" in capsys.readouterr().err

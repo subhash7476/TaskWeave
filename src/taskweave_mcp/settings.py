@@ -29,6 +29,7 @@ from platformdirs import user_config_dir
 
 from . import config as cfg
 from .permissions import MODES
+from .providers import catalog
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -59,17 +60,19 @@ class Field:
     restart: bool  # True: the server must be restarted for a change to apply
     help: str
     options: tuple[str, ...] = ()
+    provider: str | None = None  # set for a provider's own settings (shown in its own group)
 
     def as_dict(self) -> dict[str, Any]:
         return {"key": self.key, "label": self.label, "kind": self.kind, "restart": self.restart,
-                "help": self.help, "options": list(self.options), "env": self.env}
+                "help": self.help, "options": list(self.options), "env": self.env,
+                "provider": self.provider}
 
 
 FIELDS: tuple[Field, ...] = (
     Field("root", "Root folder", "path", None, True,
           "Base folder. A relative workspace or jobs folder is resolved against it."),
     Field("workspace", "Workspace", "path", cfg.ENV_WORKSPACE, True,
-          "The folder Claude works in. Prompts cannot change it."),
+          "The folder the coding agent works in. Prompts cannot change it."),
     Field("jobs_dir", "Jobs folder", "path", cfg.ENV_JOBS_DIR, True,
           "Where job folders, reports and returned files are saved. Must not be inside the workspace. "
           "Empty: the per-user default."),
@@ -78,7 +81,7 @@ FIELDS: tuple[Field, ...] = (
     Field("max_permission_mode", "Permission cap", "choice", cfg.ENV_MAX_PERMISSION_MODE, True,
           "The highest permission mode a job may ask for.", MODES),
     Field("allow_web", "Allow web access", "bool", cfg.ENV_ALLOW_WEB, True,
-          "Let Claude use web search and fetch."),
+          "Let the coding agent use web search and fetch."),
     Field("max_concurrent", "Jobs at a time", "int", cfg.ENV_MAX_CONCURRENT, True,
           "How many jobs run at once; the rest wait in the queue."),
     Field("job_timeout_seconds", "Timeout (seconds)", "int", cfg.ENV_TIMEOUT, True,
@@ -98,7 +101,61 @@ FIELDS: tuple[Field, ...] = (
     Field("fallback_model", "Fallback model", "text", cfg.ENV_FALLBACK_MODEL, False,
           "Used if the chosen model is overloaded or unavailable."),
 )
-FIELD_BY_KEY = {f.key: f for f in FIELDS}
+# Settings above that belong to Claude; every other provider gets its own set (provider_fields).
+CLAUDE_FIELD_KEYS = ("claude_bin", "models", "default_model", "efforts", "default_effort",
+                     "max_cost_usd", "fallback_model")
+
+
+def provider_fields(provider_id: str) -> tuple[Field, ...]:
+    """The settings of one provider other than Claude: its CLI path and model policy."""
+    spec = catalog.spec(provider_id)
+    name = spec.display_name
+    env = lambda suffix: cfg.provider_setting(provider_id, suffix)  # noqa: E731
+    out = [
+        Field(f"{provider_id}_bin", f"{name} CLI", "path", env("BIN"), True,
+              f"Path to the {name} CLI. Empty: found on PATH.", provider=provider_id),
+        Field(f"{provider_id}_models", "Allowed models", "list", env("MODELS"), False,
+              "Models a client may choose per job. Empty: any model.", provider=provider_id),
+        Field(f"{provider_id}_default_model", "Default model", "text", env("DEFAULT_MODEL"), False,
+              f"Used when the client does not choose. Empty: the {name} CLI's default.", provider=provider_id),
+    ]
+    if spec.effort_levels:
+        out += [
+            Field(f"{provider_id}_efforts", "Allowed effort levels", "choices", env("EFFORTS"), False,
+                  "Effort levels a client may choose per job. None ticked: any level.", spec.effort_levels,
+                  provider=provider_id),
+            Field(f"{provider_id}_default_effort", "Default effort", "choice", env("DEFAULT_EFFORT"), False,
+                  f"Used when the client does not choose. Empty: the {name} CLI's default.", spec.effort_levels,
+                  provider=provider_id),
+        ]
+    if spec.enforces_cost_cap:
+        out.append(Field(f"{provider_id}_max_cost_usd", "Cost cap per job (USD)", "number", env("MAX_COST_USD"),
+                         False, f"{name} stops a job that would spend more than this. Empty: no cap.",
+                         provider=provider_id))
+    if spec.fallback_model:
+        out.append(Field(f"{provider_id}_fallback_model", "Fallback model", "text", env("FALLBACK_MODEL"), False,
+                         "Used if the chosen model is overloaded or unavailable.", provider=provider_id))
+    return tuple(out)
+
+
+def fields() -> tuple[Field, ...]:
+    """Every profile setting: the common ones and Claude's, which providers run, then each other
+    provider's own settings. Built from the provider catalog as it is now."""
+    ids = catalog.ids()
+    choice = (
+        Field("providers", "Providers", "choices", cfg.ENV_PROVIDERS, True,
+              "Coding CLIs this server runs. None ticked: Claude Code only.", ids),
+        Field("provider", "Default provider", "choice", cfg.ENV_PROVIDER, True,
+              "Used when a client does not name a provider. Empty: the first ticked one.", ids),
+    )
+    return FIELDS + choice + tuple(f for pid in ids if pid != "claude" for f in provider_fields(pid))
+
+
+def field_by_key() -> dict[str, Field]:
+    return {f.key: f for f in fields()}
+
+
+FIELD_BY_KEY = {f.key: f for f in FIELDS}  # the common and Claude settings only; see field_by_key()
 MODEL_SUGGESTIONS = (
     ("claude-opus-5-5", "Claude Opus 5.5"),
     ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
@@ -168,8 +225,9 @@ def normalize_profile(raw: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str,
     """(values with unset fields dropped, {field: problem})."""
     values: dict[str, Any] = {}
     errors: dict[str, str] = {}
+    known = field_by_key()
     for key, value in raw.items():
-        spec = FIELD_BY_KEY.get(key)
+        spec = known.get(key)
         if spec is None:
             errors[key] = f"{key} is not a known setting"
             continue
@@ -221,7 +279,7 @@ def profile_env(values: Mapping[str, Any]) -> dict[str, str]:
     """The TASKWEAVE_* settings a profile stands for."""
     env: dict[str, str] = {}
     root = values.get("root")
-    for spec in FIELDS:
+    for spec in fields():
         value = values.get(spec.key)
         if spec.env is None or value is None:
             continue
@@ -255,7 +313,7 @@ def validate_profile(values: Mapping[str, Any]) -> dict[str, str]:
         errors: dict[str, str] = {}
         for problem in exc.problems:
             # A message can name several settings; it is about the one it starts with.
-            named = [f for f in FIELDS if f.env and f.env in problem]
+            named = [f for f in fields() if f.env and f.env in problem]
             spec = min(named, key=lambda f: problem.index(f.env)) if named else None
             key = spec.key if spec else "_general"
             message = problem.replace(spec.env, spec.label) if spec else problem
@@ -269,8 +327,10 @@ def jobs_dir_for(values: Mapping[str, Any]) -> Path | None:
     return Path(_resolve(raw, values.get("root"))) if raw else None
 
 
-def reload_policy(config: cfg.Config, env: Mapping[str, str] | None = None) -> dict[str, Any] | None:
-    """The current model policy from the server's profile, or None to keep the startup values.
+def reload_policy(config: cfg.Config, env: Mapping[str, str] | None = None,
+                  provider_id: str = "claude") -> dict[str, Any] | None:
+    """A provider's current model policy from the server's profile, or None to keep the startup
+    values.
 
     Lets a change to models, effort or the cost cap apply to the next job without a restart.
     A broken or missing file never stops jobs: the last good values stay in force.
@@ -284,7 +344,7 @@ def reload_policy(config: cfg.Config, env: Mapping[str, str] | None = None) -> d
         log.warning("keeping the startup model settings: %s", exc)
         return None
     problems: list[str] = []
-    policy = cfg.parse_policy(merged, problems, [])
+    policy = cfg.parse_policy(merged, problems, [], provider_id)
     if problems:
         log.warning("keeping the startup model settings: %s", " ".join(problems))
         return None
@@ -314,7 +374,7 @@ def dump(profiles: Mapping[str, Mapping[str, Any]]) -> str:
     parts = [HEADER]
     for name in sorted(profiles):
         parts.append(f"\n[profiles.{name}]\n")
-        for spec in FIELDS:
+        for spec in fields():
             if spec.key in profiles[name]:
                 parts.append(f"{spec.key} = {_toml_value(profiles[name][spec.key])}\n")
     return "".join(parts)

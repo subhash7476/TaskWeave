@@ -321,10 +321,11 @@ function renderTurn(t, index) {
   const wrap = el("section", {id: "job-" + id});
   wrap.append(el("div", {class:"turnhead"}, el("b", {text: "Turn " + turnNo}), el("span", {text: fmtTime(s.created_at)})));
 
-  // ChatGPT (client) -> Claude
+  // ChatGPT (client) -> the provider that ran the job
+  const agent = s.provider_name || "Claude Code";
   const gptKey = id + ":gpt", ask = t.user_task || "";
   const gpt = el("div", {class:"msg gpt" + (focusJob === id ? " focus" : "")},
-    el("div", {class:"mh"}, el("span", {class:"who", text:"ChatGPT → Claude"}),
+    el("div", {class:"mh"}, el("span", {class:"who", text:"ChatGPT → " + agent}),
       el("span", {class:"chips"}, chip("mode", s.mode)),
       el("span", {class:"tools"}, rawToggle(gptKey, ask), ask ? copyBtn(() => ask) : null)),
     textBody(gptKey, ask, "(no prompt recorded)"));
@@ -332,13 +333,13 @@ function renderTurn(t, index) {
   if (t.attachments.length) gpt.append(fileChips(t.attachments, "Attachments:"));
   wrap.append(gpt);
 
-  // Claude reply
+  // The agent's reply
   const busy = s.status === "running" || s.status === "queued";
   const claudeKey = id + ":claude", report = t.report || "";
-  const placeholder = busy ? (s.status === "queued" ? "Waiting in the queue…" : "Claude is working on this…")
+  const placeholder = busy ? (s.status === "queued" ? "Waiting in the queue…" : agent + " is working on this…")
     : "No report" + (s.reason ? ` (${s.reason})` : "") + ".";
   const claude = el("div", {class:"msg claude"},
-    el("div", {class:"mh"}, el("span", {class:"who", text:"Claude"}), el("span", {class:"badge " + s.status, text: s.status}),
+    el("div", {class:"mh"}, el("span", {class:"who", text: agent}), el("span", {class:"badge " + s.status, text: s.status}),
       el("span", {class:"chips"}, chip("", fmtDur(s.started_at, s.finished_at)), chip("", s.models.join(", ")), chip("effort", s.effort),
         chip("", fmtCost(s.cost_usd)), s.return_code != null && s.return_code !== 0 ? chip("exit", s.return_code) : null,
         s.reason && !busy ? chip("reason", s.reason) : null),
@@ -376,13 +377,15 @@ let settingsData = null, editing = null, draft = {}, fieldErrors = {}, notice = 
 const GROUPS = [
   ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "jobs_dir", "claude_bin"]],
   ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days"]],
-  ["Models and effort", "Applies to the next job, no restart", ["models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model"]],
+  ["Providers", "Needs a restart of the tunnel client", ["providers", "provider"]],
+  ["Claude Code: models and effort", "Applies to the next job, no restart", ["models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model"]],
 ];
 const LABELS = {read_only: "Read only", read_write: "Read and write", full_repository: "Full repository",
                 low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max"};
 async function loadSettings() {
   const r = await fetch("/api/settings");
   settingsData = await r.json();
+  for (const p of settingsData.providers || []) LABELS[p.id] = p.name;
   fillFolderPicker();
 }
 function fillFolderPicker() {
@@ -428,12 +431,13 @@ function field(spec) {
       return el("label", {}, box, LABELS[o] || o);
     }));
   } else if (spec.kind === "list") {
-    const known = settingsData.model_suggestions.map(m => m.id), chosen = new Set(value || []);
+    const suggestions = spec.provider ? [] : settingsData.model_suggestions;  // the suggestions are Claude models
+    const known = suggestions.map(m => m.id), chosen = new Set(value || []);
     const others = el("input", {type:"text", placeholder:"Other model names, comma-separated"});
     others.value = (value || []).filter(m => !known.includes(m)).join(", ");
     const sync = () => set([...known.filter(m => chosen.has(m)), ...others.value.split(",").map(s => s.trim()).filter(Boolean)]);
     others.addEventListener("input", sync);
-    input = el("div", {}, el("div", {class:"checks"}, ...settingsData.model_suggestions.map(m => {
+    input = el("div", {}, el("div", {class:"checks"}, ...suggestions.map(m => {
       const box = el("input", {type:"checkbox"}); box.checked = chosen.has(m.id);
       box.addEventListener("change", e => { e.target.checked ? chosen.add(m.id) : chosen.delete(m.id); sync(); });
       return el("label", {}, box, m.label);
@@ -468,6 +472,11 @@ function renderSettings() {
   for (const [title, sub, keys] of GROUPS) {
     form.append(el("div", {class:"group"}, el("div", {class:"gh"}, el("span", {text: title}), el("small", {text: sub})),
       ...keys.filter(k => byKey[k]).map(k => field(byKey[k]))));
+  }
+  for (const p of (settingsData.providers || []).filter(p => p.id !== "claude")) {
+    const own = settingsData.fields.filter(f => f.provider === p.id);
+    if (own.length) form.append(el("div", {class:"group"}, el("div", {class:"gh"}, el("span", {text: p.name}),
+      el("small", {text: "CLI path needs a restart; models and effort apply to the next job"})), ...own.map(field)));
   }
   form.append(el("datalist", {id:"model-ids"}, ...settingsData.model_suggestions.map(m => el("option", {value: m.id}))));
   const save = el("button", {class:"primary", text: editing === null ? "Create profile" : "Save changes"});
@@ -541,7 +550,7 @@ async function checkHealth(key) {
   history.replaceState(null, "", "#health/" + encodeURIComponent(key));
   renderHealthTargets();
   const seq = ++healthSeq;
-  $("#detail").replaceChildren(el("div", {class:"empty", text:"Checking… This runs the Claude CLI and can take a few seconds."}));
+  $("#detail").replaceChildren(el("div", {class:"empty", text:"Checking… This runs the coding CLI and can take a few seconds."}));
   const query = key === ENV_KEY ? "" : "?profile=" + encodeURIComponent(key);
   let data = {}, ok = false;
   try { const r = await fetch("/api/health" + query, {headers: {"X-TaskWeave-Token": BOOT.token || ""}}); ok = r.ok; data = await r.json(); } catch {}

@@ -25,7 +25,10 @@ from typing import Mapping
 
 from platformdirs import user_data_dir
 
+from . import launchers
 from .permissions import MODES, READ_ONLY, READ_WRITE
+from .providers import catalog
+from .providers.base import EFFORTS, ProviderSpec
 
 # Per-user data folder names. New installs use APP_NAME; a folder created under the original
 # name keeps being used (see resolve_default_jobs_dir). Neither is ever moved or deleted.
@@ -78,9 +81,36 @@ ENV_FALLBACK_MODEL = "TASKWEAVE_FALLBACK_MODEL"
 # Settings file and profile (see settings.py).
 ENV_CONFIG = "TASKWEAVE_CONFIG"
 ENV_PROFILE = "TASKWEAVE_PROFILE"
+# Providers a server can run (TASKWEAVE_PROVIDER picks the one used when a client names none).
+ENV_PROVIDERS = "TASKWEAVE_PROVIDERS"
 
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 POLICY_FIELDS = ("models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model")
+
+# Per-provider settings. Claude keeps the names it has always used; any other provider reads
+# TASKWEAVE_<ID>_<SUFFIX>, for example TASKWEAVE_CODEX_BIN or TASKWEAVE_GEMINI_MODELS.
+PROVIDER_SETTINGS = ("BIN", "PASS_ENV", "MODELS", "DEFAULT_MODEL", "EFFORTS", "DEFAULT_EFFORT",
+                     "MAX_COST_USD", "FALLBACK_MODEL", "ALLOW_UNCAPPED")
+_CLAUDE_SETTING_NAMES = {
+    "BIN": ENV_CLAUDE_BIN, "PASS_ENV": ENV_PASS_ENV, "MODELS": ENV_MODELS,
+    "DEFAULT_MODEL": ENV_DEFAULT_MODEL, "EFFORTS": ENV_EFFORTS, "DEFAULT_EFFORT": ENV_DEFAULT_EFFORT,
+    "MAX_COST_USD": ENV_MAX_COST_USD, "FALLBACK_MODEL": ENV_FALLBACK_MODEL,
+    "ALLOW_UNCAPPED": "TASKWEAVE_CLAUDE_ALLOW_UNCAPPED",
+}
+# Names introduced with multi-provider support have no CLAUDE_BRIDGE_ alias.
+_NO_LEGACY_NAMES = {ENV_PROVIDERS, _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"]}
+
+
+def provider_setting(provider_id: str, suffix: str) -> str:
+    """The environment variable holding one provider setting (see PROVIDER_SETTINGS)."""
+    if suffix not in PROVIDER_SETTINGS:
+        raise KeyError(suffix)
+    if provider_id == "claude":
+        return _CLAUDE_SETTING_NAMES[suffix]
+    return f"{ENV_PREFIX}{provider_id.upper()}_{suffix}"
+
+
+def _is_new_provider_setting(name: str) -> bool:
+    return any(name.startswith(f"{ENV_PREFIX}{pid.upper()}_") for pid in catalog.ids() if pid != "claude")
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off", ""}
@@ -106,6 +136,24 @@ class ConfigError(Exception):
                 f"  - {warning}" for warning in self.warnings
             )
         super().__init__(message)
+
+
+@dataclass(frozen=True)
+class ProviderSettings:
+    """One provider's settings. Claude's live in Config's own fields (see Config.settings_for)."""
+
+    bin: str
+    pass_env: tuple[str, ...] = ()
+    models: tuple[str, ...] = ()
+    default_model: str | None = None
+    efforts: tuple[str, ...] = ()
+    default_effort: str | None = None
+    max_cost_usd: float | None = None
+    fallback_model: str | None = None
+    allow_uncapped: bool = False  # run jobs although the CLI cannot enforce max_cost_usd
+
+    def policy(self) -> dict:
+        return {key: getattr(self, key) for key in POLICY_FIELDS}
 
 
 @dataclass(frozen=True)
@@ -145,6 +193,15 @@ class Config:
     settings_path: Path | None = None  # set when started with a settings profile
     profile: str | None = None
     warnings: tuple[str, ...] = ()
+    providers: tuple[str, ...] = ("claude",)  # enabled providers; `provider` is the default one
+    provider_settings: Mapping[str, ProviderSettings] = field(default_factory=dict)  # not Claude
+
+    def settings_for(self, provider_id: str) -> ProviderSettings:
+        """A provider's settings. Raises KeyError for a provider this server has not set up."""
+        if provider_id == "claude":
+            return ProviderSettings(bin=self.claude_bin, pass_env=self.pass_env,
+                                    **{key: getattr(self, key) for key in POLICY_FIELDS})
+        return self.provider_settings[provider_id]
 
     def __repr__(self) -> str:  # never show the token, even if repr=False is bypassed
         token = "<set>" if self.auth_token else "<unset>"
@@ -154,7 +211,8 @@ class Config:
             f"job_timeout_seconds={self.job_timeout_seconds}, "
             f"max_permission_mode={self.max_permission_mode}, allow_web={self.allow_web}, "
             f"auth_token={token}, max_queue={self.max_queue}, max_jobs={self.max_jobs}, "
-            f"retention_days={self.retention_days}, provider={self.provider!r})"
+            f"retention_days={self.retention_days}, provider={self.provider!r}, "
+            f"providers={self.providers!r})"
         )
 
 
@@ -224,6 +282,8 @@ def legacy_names(canonical: str) -> tuple[str, ...]:
     """Deprecated names still accepted for a canonical setting name."""
     if canonical == ENV_CLAUDE_BIN:
         return (LEGACY_ENV_CLAUDE_BIN,)
+    if canonical in _NO_LEGACY_NAMES or _is_new_provider_setting(canonical):
+        return ()
     if canonical.startswith(ENV_PREFIX):
         return (LEGACY_ENV_PREFIX + canonical[len(ENV_PREFIX):],)
     return ()
@@ -358,32 +418,48 @@ def valid_model_name(model: object) -> bool:
     )
 
 
-def parse_policy(env: Mapping[str, str], problems: list[str], warnings: list[str]) -> dict:
-    """The model policy settings, validated. Keys are POLICY_FIELDS."""
-    _, raw_models = _setting(env, ENV_MODELS, problems, warnings, kind="list", sensitive=True)
+def parse_policy(env: Mapping[str, str], problems: list[str], warnings: list[str],
+                 provider_id: str = "claude") -> dict:
+    """One provider's model policy settings, validated. Keys are POLICY_FIELDS.
+
+    Also checks the policy against what the provider's CLI can do: effort levels it has, a
+    fallback model, and a cost cap it can enforce (otherwise jobs are refused unless the
+    operator sets the provider's ALLOW_UNCAPPED setting).
+    """
+    name = lambda suffix: provider_setting(provider_id, suffix)  # noqa: E731
+    env_models, env_default_model, env_efforts = name("MODELS"), name("DEFAULT_MODEL"), name("EFFORTS")
+    env_default_effort, env_cost, env_fallback = name("DEFAULT_EFFORT"), name("MAX_COST_USD"), name("FALLBACK_MODEL")
+    spec = catalog.spec(provider_id) if catalog.has(provider_id) else None
+    levels = spec.effort_levels if spec is not None else EFFORTS
+
+    _, raw_models = _setting(env, env_models, problems, warnings, kind="list", sensitive=True)
     models = tuple(dict.fromkeys(m.strip() for m in (raw_models or "").split(",") if m.strip()))
     for model in models:
         if not valid_model_name(model):
-            problems.append(f"{ENV_MODELS} contains an invalid model name: {model!r}.")
-    _, default_model = _setting(env, ENV_DEFAULT_MODEL, problems, warnings, sensitive=True)
+            problems.append(f"{env_models} contains an invalid model name: {model!r}.")
+    _, default_model = _setting(env, env_default_model, problems, warnings, sensitive=True)
     if default_model is not None:
         if not valid_model_name(default_model):
-            problems.append(f"{ENV_DEFAULT_MODEL} is not a valid model name: {default_model!r}.")
+            problems.append(f"{env_default_model} is not a valid model name: {default_model!r}.")
         elif models and default_model not in models:
-            problems.append(f"{ENV_DEFAULT_MODEL} must be one of {ENV_MODELS} ({', '.join(models)}).")
-    _, raw_efforts = _setting(env, ENV_EFFORTS, problems, warnings, kind="list", sensitive=True)
+            problems.append(f"{env_default_model} must be one of {env_models} ({', '.join(models)}).")
+    _, raw_efforts = _setting(env, env_efforts, problems, warnings, kind="list", sensitive=True)
     efforts = tuple(dict.fromkeys(e.strip().lower() for e in (raw_efforts or "").split(",") if e.strip()))
     unknown = [e for e in efforts if e not in EFFORTS]
     if unknown:
-        problems.append(f"{ENV_EFFORTS} may only contain {', '.join(EFFORTS)}; got {', '.join(unknown)}.")
-    _, default_effort = _setting(env, ENV_DEFAULT_EFFORT, problems, warnings, sensitive=True)
+        problems.append(f"{env_efforts} may only contain {', '.join(EFFORTS)}; got {', '.join(unknown)}.")
+    elif efforts and not set(efforts) <= set(levels):
+        problems.append(_no_effort(spec, env_efforts, levels))
+    _, default_effort = _setting(env, env_default_effort, problems, warnings, sensitive=True)
     if default_effort is not None:
         default_effort = default_effort.lower()
         if default_effort not in EFFORTS:
-            problems.append(f"{ENV_DEFAULT_EFFORT} must be one of {', '.join(EFFORTS)}.")
+            problems.append(f"{env_default_effort} must be one of {', '.join(EFFORTS)}.")
         elif efforts and default_effort not in efforts:
-            problems.append(f"{ENV_DEFAULT_EFFORT} must be one of {ENV_EFFORTS} ({', '.join(efforts)}).")
-    used, raw_cost = _setting(env, ENV_MAX_COST_USD, problems, warnings, sensitive=True)
+            problems.append(f"{env_default_effort} must be one of {env_efforts} ({', '.join(efforts)}).")
+        elif default_effort not in levels:
+            problems.append(_no_effort(spec, env_default_effort, levels))
+    used, raw_cost = _setting(env, env_cost, problems, warnings, sensitive=True)
     max_cost = None
     if raw_cost is not None:
         try:
@@ -394,13 +470,30 @@ def parse_policy(env: Mapping[str, str], problems: list[str], warnings: list[str
             if not 0 < max_cost < 1_000_000:
                 problems.append(f"{used} must be more than 0 and less than 1000000, got {raw_cost}.")
                 max_cost = None
-    _, fallback = _setting(env, ENV_FALLBACK_MODEL, problems, warnings, sensitive=True)
-    if fallback is not None and not valid_model_name(fallback):
-        problems.append(f"{ENV_FALLBACK_MODEL} is not a valid model name: {fallback!r}.")
+    if max_cost is not None and spec is not None and not spec.enforces_cost_cap:
+        env_uncapped = name("ALLOW_UNCAPPED")
+        if not _bool(env, env_uncapped, False, problems, warnings, sensitive=True):
+            problems.append(
+                f"{used} is set, but {spec.display_name} cannot stop a job at a cost cap, so its jobs "
+                f"would run uncapped. Remove the cap, or set {env_uncapped}=true to accept that."
+            )
+    _, fallback = _setting(env, env_fallback, problems, warnings, sensitive=True)
+    if fallback is not None:
+        if not valid_model_name(fallback):
+            problems.append(f"{env_fallback} is not a valid model name: {fallback!r}.")
+        elif spec is not None and not spec.fallback_model:
+            problems.append(f"{env_fallback} is set, but {spec.display_name} has no fallback model setting.")
     return {
         "models": models, "default_model": default_model, "efforts": efforts,
         "default_effort": default_effort, "max_cost_usd": max_cost, "fallback_model": fallback,
     }
+
+
+def _no_effort(spec: ProviderSpec | None, setting: str, levels: tuple[str, ...]) -> str:
+    who = spec.display_name if spec is not None else "This provider"
+    if not levels:
+        return f"{setting} is set, but {who} has no effort setting."
+    return f"{setting} may only contain levels {who} supports: {', '.join(levels)}."
 
 
 def _is_within(child: Path, parent: Path) -> bool:
@@ -423,6 +516,43 @@ def jobs_dir_override(env: Mapping[str, str] | None = None) -> Path | None:
     if problems:
         raise ConfigError(problems, warnings)
     return Path(raw).expanduser() if raw else None
+
+
+def _resolve_cli(env: Mapping[str, str], spec: ProviderSpec, problems: list[str],
+                 warnings: list[str]) -> str:
+    """The CLI path for a provider from its BIN setting or PATH ("" with a problem if unusable)."""
+    setting = provider_setting(spec.id, "BIN")
+    used, raw = _setting(env, setting, problems, warnings, kind="path", sensitive=True)
+    cli = ""
+    if raw is not None:
+        expanded = Path(raw).expanduser()
+        resolved = str(expanded.resolve()) if expanded.is_file() else shutil.which(raw)
+        if resolved is None:
+            problems.append(f"{used} does not point to an executable file: {raw}")
+        else:
+            cli = resolved
+    else:
+        found = next((hit for hit in map(shutil.which, spec.bin_names) if hit), None)
+        if found is None:
+            name = "Claude Code CLI" if spec.id == "claude" else f"{spec.display_name} CLI"
+            problems.append(f"{name} not found on PATH. Install it and sign in, or set {setting}.")
+        else:
+            cli = found
+    if cli and os.name == "nt" and launchers.is_shim(cli):
+        if not spec.node_entry:
+            problems.append(
+                f"{used} resolves to a .cmd/.bat shim ({cli}). Windows would pass prompts "
+                "through cmd.exe, which truncates multi-line prompts and allows command injection. "
+                + (f"Point {setting} at the native claude.exe instead." if spec.id == "claude"
+                   else f"Point {setting} at the CLI's executable instead.")
+            )
+        elif launchers.resolve_npm_shim(cli) is None:
+            problems.append(
+                f"{used} resolves to a .cmd/.bat shim ({cli}) whose Node entry point could not be "
+                "found. TaskWeave never runs CLIs through cmd.exe; point "
+                f"{setting} at the CLI's .js entry point instead."
+            )
+    return cli
 
 
 def load_config(env: Mapping[str, str] | None = None) -> Config:
@@ -448,30 +578,35 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         else:
             workspace = candidate.resolve()
 
-    # Claude CLI.
-    claude_bin = ""
-    bin_name, raw_bin = _setting(env, ENV_CLAUDE_BIN, problems, warnings, kind="path", sensitive=True)
-    if raw_bin is not None:
-        expanded = Path(raw_bin).expanduser()
-        resolved = str(expanded.resolve()) if expanded.is_file() else shutil.which(raw_bin)
-        if resolved is None:
-            problems.append(f"{bin_name} does not point to an executable file: {raw_bin}")
-        else:
-            claude_bin = resolved
+    # Which providers run here, then each one's CLI. A CLI is required only when its provider
+    # is enabled, so a server that runs only another provider does not need Claude installed.
+    _, raw_providers = _setting(env, ENV_PROVIDERS, problems, warnings, kind="list", sensitive=True)
+    provider_name, raw_provider = _setting(env, ENV_PROVIDER, problems, warnings, sensitive=True)
+    if raw_providers:
+        providers = tuple(dict.fromkeys(p.strip() for p in raw_providers.split(",") if p.strip()))
+        provider = raw_provider or providers[0]
     else:
-        found = shutil.which("claude")
-        if found is None:
-            problems.append(
-                f"Claude Code CLI not found on PATH. Install it and sign in, or set {ENV_CLAUDE_BIN}."
-            )
-        else:
-            claude_bin = found
-    if claude_bin and os.name == "nt" and claude_bin.lower().endswith((".cmd", ".bat")):
+        provider = raw_provider or "claude"
+        providers = (provider,)
+    unknown_providers = [p for p in providers if not catalog.has(p)]
+    if raw_providers and unknown_providers:
         problems.append(
-            f"{bin_name} resolves to a .cmd/.bat shim ({claude_bin}). Windows would pass prompts "
-            "through cmd.exe, which truncates multi-line prompts and allows command injection. "
-            f"Point {ENV_CLAUDE_BIN} at the native claude.exe instead."
+            f"{ENV_PROVIDERS} names unknown providers: {', '.join(unknown_providers)}. "
+            f"Known providers: {', '.join(catalog.ids())}."
         )
+    if not catalog.has(provider):
+        if not raw_providers:
+            problems.append(
+                f"{provider_name} must name a known provider ({', '.join(catalog.ids())}); got {provider!r}."
+            )
+    elif provider not in providers:
+        problems.append(
+            f"{provider_name} must be one of the providers in {ENV_PROVIDERS} ({', '.join(providers)}); "
+            f"got {provider!r}."
+        )
+    providers = tuple(p for p in providers if catalog.has(p))
+    clis = {pid: _resolve_cli(env, catalog.spec(pid), problems, warnings) for pid in providers}
+    claude_bin = clis.get("claude", "")
 
     # Jobs dir.
     jobs_name, raw_jobs = _setting(env, ENV_JOBS_DIR, problems, warnings, kind="path", sensitive=True)
@@ -585,15 +720,21 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     max_attachment_filename_chars = _int(
         env, ENV_MAX_ATTACHMENT_FILENAME_CHARS, 120, 1, problems, warnings
     )
-    provider_name, raw_provider = _setting(env, ENV_PROVIDER, problems, warnings, sensitive=True)
-    provider = raw_provider or "claude"
-    if provider != "claude":
-        problems.append(
-            f"{provider_name} must be 'claude' in this release; "
-            f"got {provider!r}."
-        )
     _, auth_token = _setting(env, ENV_AUTH_TOKEN, problems, warnings, sensitive=True)
     policy = parse_policy(env, problems, warnings)
+    provider_settings = {}
+    for pid in providers:
+        if pid == "claude":
+            continue
+        _, raw_pass_p = _setting(env, provider_setting(pid, "PASS_ENV"), problems, warnings,
+                                 kind="list", sensitive=True)
+        provider_settings[pid] = ProviderSettings(
+            bin=clis[pid],
+            pass_env=tuple(n.strip() for n in (raw_pass_p or "").split(",") if n.strip()),
+            allow_uncapped=_bool(env, provider_setting(pid, "ALLOW_UNCAPPED"), False, problems, warnings,
+                                 sensitive=True),
+            **parse_policy(env, problems, warnings, pid),
+        )
 
     if problems:
         raise ConfigError(problems, warnings)
@@ -627,4 +768,6 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         provider=provider,
         **policy,
         warnings=tuple(warnings),
+        providers=providers,
+        provider_settings=provider_settings,
     )

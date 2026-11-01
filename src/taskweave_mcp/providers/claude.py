@@ -9,18 +9,20 @@ provider-neutral entry point.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
-from .. import permissions, runner
+from .. import claude_policy, permissions, runner
 from .base import (
+    EFFORTS,
+    AuthStatus,
     JobRequest,
     LaunchSpec,
     ProviderCapabilities,
     ProviderDescriptor,
     ProviderError,
     ProviderOutput,
+    ProviderSpec,
     ProviderStatus,
 )
 
@@ -28,6 +30,16 @@ from .base import (
 class ClaudeProvider:
     id = "claude"
     display_name = "Claude Code"
+    spec = ProviderSpec(
+        id="claude",
+        display_name="Claude Code",
+        bin_names=("claude",),
+        node_entry=False,  # the native claude.exe exists; a .cmd shim is refused
+        env_keep_prefixes=("ANTHROPIC_", "CLAUDE_CODE_"),
+        effort_levels=EFFORTS,
+        enforces_cost_cap=True,  # --max-budget-usd
+        fallback_model=True,
+    )
 
     def descriptor(self) -> ProviderDescriptor:
         return ProviderDescriptor(
@@ -46,6 +58,9 @@ class ClaudeProvider:
                 artifact_output=True,
                 artifact_retrieval=True,
                 supported_permission_modes=permissions.MODES,
+                effort_levels=self.spec.effort_levels,
+                enforces_cost_cap=self.spec.enforces_cost_cap,
+                fallback_model=self.spec.fallback_model,
             ),
         )
 
@@ -105,13 +120,23 @@ class ClaudeProvider:
         return request
 
     def preflight(self, config: Any) -> list[str]:
-        return runner.missing_cli_flags(config.claude_bin)
+        return self.cli_missing_flags(config.claude_bin)
 
     def version(self, config: Any) -> str | None:
-        return runner.get_cli_version(config.claude_bin)
+        return self.cli_version(config.claude_bin)
+
+    def cli_version(self, cli: str, timeout: float = 20.0) -> str | None:
+        return runner.get_cli_version(cli, timeout=timeout)
+
+    def cli_missing_flags(self, cli: str, timeout: float = 30.0) -> list[str]:
+        return runner.missing_cli_flags(cli, timeout=timeout)
+
+    def cli_auth_status(self, cli: str, timeout: float = 20.0) -> AuthStatus | None:
+        auth = runner.get_auth_status(cli, timeout=timeout)
+        return None if auth is None else AuthStatus(auth["logged_in"], auth["method"])
 
     def available_tools(self, request: JobRequest, config: Any) -> tuple[str, ...]:
-        return permissions.policy_for(request.permission_mode, config.allow_web).tools
+        return claude_policy.policy_for(request.permission_mode, config.allow_web).tools
 
     def build_launch(self, request: JobRequest, config: Any) -> LaunchSpec:
         cmd = runner.build_command(
@@ -128,11 +153,9 @@ class ClaudeProvider:
             cmd += ["--max-budget-usd", f"{request.max_cost_usd:g}"]
         if request.fallback_model:
             cmd += ["--fallback-model", request.fallback_model]
-        return LaunchSpec(
-            argv=cmd,
-            cwd=config.workspace,
-            env=runner.child_env(os.environ, config.pass_env),
-        )
+        from .catalog import child_env  # the catalog imports this module
+
+        return LaunchSpec(argv=cmd, cwd=config.workspace, env=child_env(self.id, config.pass_env))
 
     def parse_output(self, raw: str) -> ProviderOutput:
         try:

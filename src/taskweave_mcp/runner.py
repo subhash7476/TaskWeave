@@ -1,4 +1,4 @@
-"""Build the Claude CLI command, spawn it, and terminate its whole process tree.
+"""Spawn a provider CLI and terminate its whole process tree; build the Claude CLI command.
 
 No shell strings anywhere: commands are argument lists and shell=False.
 """
@@ -9,14 +9,13 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Any, Mapping
 
 import psutil
 
-from . import permissions
+from . import claude_policy, launchers, permissions
 from .redaction import is_secret_name
 from .report_artifacts import TEXT_SUFFIXES as TEXT_ARTIFACT_SUFFIXES
 
@@ -36,7 +35,7 @@ _PROTECTED_PREFIXES = ("TASKWEAVE_", "CLAUDE_BRIDGE_", "MODEL_CLI_")
 def wrap_prompt(prompt: str, mode: str) -> str:
     """Add boundary instructions around the user task. Workspace path is not disclosed.
 
-    ADVISORY ONLY: the permission mode is enforced by CLI flags (permissions.policy_for), never by
+    ADVISORY ONLY: the permission mode is enforced by CLI flags (for Claude: claude_policy.policy_for), never by
     this text.
     """
     return (
@@ -62,68 +61,82 @@ def wrap_prompt(prompt: str, mode: str) -> str:
     )
 
 
-def launcher(claude_bin: str) -> list[str]:
-    """argv prefix for the CLI. A .py path (used by the test stub) runs under this interpreter."""
-    if claude_bin.lower().endswith(".py"):
-        return [sys.executable, claude_bin]
-    return [claude_bin]
+def launcher(cli: str, node_entry: bool = False) -> list[str]:
+    """argv prefix for a CLI path (see launchers.launcher). Never a shell."""
+    return launchers.launcher(cli, node_entry=node_entry)
 
 
 def build_command(
     claude_bin: str, prompt: str, mode: str = permissions.DEFAULT_MODE, allow_web: bool = False
 ) -> list[str]:
     """The full CLI invocation. Permissions come only from `mode` (validated by the caller)."""
-    policy = permissions.policy_for(mode, allow_web)
+    policy = claude_policy.policy_for(mode, allow_web)
     return [*launcher(claude_bin), "-p", prompt, "--output-format", "json", *policy.cli_flags]
 
 
-def child_env(base: Mapping[str, str] | None = None, pass_env: tuple[str, ...] = ()) -> dict[str, str]:
-    """Environment for Claude: the caller's environment minus bridge settings and likely credentials.
+def child_env(
+    base: Mapping[str, str] | None = None,
+    pass_env: tuple[str, ...] = (),
+    keep_prefixes: tuple[str, ...] = _KEEP_PREFIXES,
+    keep_names: tuple[str, ...] = (),
+    foreign_prefixes: tuple[str, ...] = (),
+) -> dict[str, str]:
+    """Environment for a provider CLI: the caller's environment minus server settings and likely
+    credentials.
 
-    Anything Claude can run could print its environment, so only what the CLI needs is kept.
-    Add names to `pass_env` (TASKWEAVE_PASS_ENV) when the CLI needs more, e.g. Bedrock/Vertex
-    credentials. `pass_env` cannot re-allow this server's own settings (_PROTECTED_PREFIXES).
+    Anything the agent can run could print its environment, so only what the CLI needs is kept.
+    ``keep_prefixes``/``keep_names`` are what the provider's CLI always needs (the defaults are
+    Claude's); ``foreign_prefixes`` are other providers' variables, which this job never sees.
+    Add names to `pass_env` (TASKWEAVE_PASS_ENV, or the provider's own PASS_ENV setting) when the
+    CLI needs more, e.g. Bedrock/Vertex credentials. `pass_env` cannot re-allow this server's own
+    settings (_PROTECTED_PREFIXES).
     """
     base = os.environ if base is None else base
     allow = {n.upper() for n in pass_env}
+    keep = {n.upper() for n in keep_names}
     out: dict[str, str] = {}
     for name, value in base.items():
         up = name.upper()
         if up.startswith(_PROTECTED_PREFIXES):
             continue
-        if up in allow or up.startswith(_KEEP_PREFIXES):
+        if up in allow or up in keep or up.startswith(keep_prefixes):
             out[name] = value
-        elif up in _DROP_NAMES or up.startswith(_DROP_PREFIXES) or is_secret_name(name):
+        elif (up in _DROP_NAMES or up.startswith(_DROP_PREFIXES) or is_secret_name(name)
+              or (foreign_prefixes and up.startswith(foreign_prefixes))):
             continue
         else:
             out[name] = value
     return out
 
 
-def missing_cli_flags(claude_bin: str, timeout: float = 30.0) -> list[str]:
+def missing_cli_flags(claude_bin: str, timeout: float = 30.0,
+                      required: tuple[str, ...] | None = None, env: Mapping[str, str] | None = None,
+                      node_entry: bool = False) -> list[str]:
     """Required flags the installed CLI does not advertise in --help (empty list = OK).
 
     The bridge fails closed: an older CLI without these flags would silently drop restrictions.
     """
     try:
         proc = subprocess.run(
-            [*launcher(claude_bin), "--help"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=timeout, shell=False, env=child_env(),
-        )
-    except subprocess.SubprocessError:  # e.g. timeout; an OSError (cannot execute) propagates
-        return list(permissions.REQUIRED_CLI_FLAGS)
-    text = proc.stdout or ""
-    return [f for f in permissions.REQUIRED_CLI_FLAGS if f not in text]
-
-
-def get_cli_version(claude_bin: str, timeout: float = 20.0) -> str | None:
-    try:
-        proc = subprocess.run(
-            [*launcher(claude_bin), "--version"],
+            [*launcher(claude_bin, node_entry), "--help"],
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=timeout, shell=False,
-            env=child_env(),
+            env=child_env() if env is None else dict(env),
+        )
+    except subprocess.SubprocessError:  # e.g. timeout; an OSError (cannot execute) propagates
+        return list(claude_policy.REQUIRED_CLI_FLAGS if required is None else required)
+    text = proc.stdout or ""
+    return [f for f in (claude_policy.REQUIRED_CLI_FLAGS if required is None else required) if f not in text]
+
+
+def get_cli_version(claude_bin: str, timeout: float = 20.0, env: Mapping[str, str] | None = None,
+                    node_entry: bool = False) -> str | None:
+    try:
+        proc = subprocess.run(
+            [*launcher(claude_bin, node_entry), "--version"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=timeout, shell=False,
+            env=child_env() if env is None else dict(env),
         )
     except (OSError, subprocess.SubprocessError):
         return None
