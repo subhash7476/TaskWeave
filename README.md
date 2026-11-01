@@ -817,11 +817,13 @@ Releases are **private GitHub Releases** of this private repository, with the wh
    ```bash
    git clone --branch main https://github.com/subhash7476/TaskWeave.git taskweave-release
    cd taskweave-release
+   rm -rf dist                     # or: Remove-Item -Recurse -Force dist
    python -m pip install build twine
    python -m build
    python -m twine check dist/*
    python scripts/check_dist.py dist
    ```
+   Remove any local `dist/` first: a stale wheel or sdist makes `check_dist.py` fail with a "stale artifacts" hint, and a stale archive must never be attached to a release.
 5. Install the wheel into a **new virtual environment outside the checkout** and smoke-test it with the stub (no real CLI, no cost). Run this with that environment's Python, from a folder that is not the checkout:
    ```bash
    python /path/to/checkout/scripts/smoke_installed.py --fake-claude /path/to/checkout/tests/fake_claude.py

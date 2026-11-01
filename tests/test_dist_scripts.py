@@ -219,6 +219,15 @@ def test_command_line_usage_errors(tmp_path):
     assert run_cli(str(tmp_path)).returncode == 2  # two wheels
 
 
+def test_extra_archives_are_reported_as_stale(tmp_path):
+    write_wheel(tmp_path, good_wheel_files())
+    write_wheel(tmp_path, good_wheel_files(), name="other-1.0-py3-none-any.whl")
+    write_sdist(tmp_path, good_sdist_files())
+    with pytest.raises(SystemExit) as caught:
+        cd.find_archives(tmp_path)
+    assert "stale artifacts" in str(caught.value)
+
+
 # ------------------------------------------------------------------ smoke_installed
 
 def test_smoke_script_fails_safely_without_its_inputs(tmp_path):

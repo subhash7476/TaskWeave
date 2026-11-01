@@ -175,8 +175,12 @@ def check_sdist(path: Path) -> list[str]:
 def find_archives(dist_dir: Path) -> tuple[Path, Path]:
     wheels, sdists = sorted(dist_dir.glob("*.whl")), sorted(dist_dir.glob("*.tar.gz"))
     if len(wheels) != 1 or len(sdists) != 1:
-        raise SystemExit(f"{dist_dir} must hold exactly one .whl and one .tar.gz "
-                         f"(found {len(wheels)} and {len(sdists)})")
+        raise SystemExit(
+            f"{dist_dir} must hold exactly one .whl and one .tar.gz "
+            f"(found {len(wheels)} and {len(sdists)}). It probably contains stale artifacts: "
+            "remove the folder (rm -rf dist, or Remove-Item -Recurse -Force dist in PowerShell), "
+            "build again, then rerun this check."
+        )
     return wheels[0], sdists[0]
 
 
