@@ -94,9 +94,11 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         "medium", "high", "xhigh" or "max") are optional; the server operator decides which
         values are allowed and the defaults, and list_providers shows them under
         "job_choices". A value outside them is rejected before a job is created.
-        provider_options are provider-specific. Attachments are not enabled for any
-        provider in this release: the request is rejected before a job is created, and
-        no attachment bytes are staged.
+        provider_options are provider-specific. Attachments (text, Markdown, CSV, PDF,
+        PNG, JPEG, WebP or GIF) are delivered only to read_only jobs: the staged files
+        are added as a read-only folder and named in the prompt, and the job has no tools
+        that can write. A read_write or full_repository request with attachments is
+        rejected before a job is created.
         """
 
         def run() -> dict[str, Any]:

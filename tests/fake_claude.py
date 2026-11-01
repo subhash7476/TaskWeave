@@ -2,7 +2,7 @@
 
 Behavior is selected with environment variables:
 
-  FAKE_CLAUDE_MODE        ok (default) | sleep | fail | large | grandchild | leak
+  FAKE_CLAUDE_MODE        ok (default) | sleep | fail | large | grandchild | leak | read_dirs
   FAKE_CLAUDE_DELAY       seconds to wait before acting (default 0)
   FAKE_CLAUDE_SLEEP       seconds to sleep in sleep/grandchild modes (default 600)
   FAKE_CLAUDE_EXIT        exit code for fail mode (default 3)
@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 
 def main() -> int:
@@ -89,9 +90,25 @@ def main() -> int:
         time.sleep(long_sleep)
         return 0
 
-    text = os.environ.get("FAKE_CLAUDE_RESULT", "BRIDGE_JOB_OK")
-    if mode == "large":
-        text = "x" * int(os.environ.get("FAKE_CLAUDE_LARGE_BYTES", "200000"))
+    if mode == "read_dirs":
+        contents = []
+        for value in argv:
+            if not value.startswith("--add-dir="):
+                continue
+            folder = Path(value.split("=", 1)[1])
+            if not folder.is_dir():
+                continue
+            for path in sorted(folder.iterdir()):
+                if path.is_file():
+                    try:
+                        contents.append(path.read_text(encoding="utf-8"))
+                    except UnicodeDecodeError:
+                        contents.append("<binary>")
+        text = "|".join(contents) or "NO_FILES"
+    else:
+        text = os.environ.get("FAKE_CLAUDE_RESULT", "BRIDGE_JOB_OK")
+        if mode == "large":
+            text = "x" * int(os.environ.get("FAKE_CLAUDE_LARGE_BYTES", "200000"))
     is_error = os.environ.get("FAKE_CLAUDE_IS_ERROR") == "1"
     print(
         json.dumps(
