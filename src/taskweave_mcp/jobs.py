@@ -39,9 +39,56 @@ QUEUED, RUNNING = "queued", "running"
 COMPLETED, FAILED, TIMED_OUT, CANCELLED = "completed", "failed", "timed_out", "cancelled"
 TERMINAL = {COMPLETED, FAILED, TIMED_OUT, CANCELLED}
 
+# Stable, machine-readable codes for every MCP error response. Clients may branch on these
+# without matching English messages; the codes are documented in README.md and only ever
+# gain values (never change meaning) in a compatible release.
+DEFAULT_ERROR_CODE = "invalid_request"
+ERROR_CODES = frozenset({
+    DEFAULT_ERROR_CODE,
+    "invalid_job_id",
+    "job_not_found",
+    "invalid_thread_id",
+    "thread_not_found",
+    "thread_expired",
+    "invalid_prompt",
+    "prompt_too_long",
+    "invalid_provider_options",
+    "queue_full",
+    "too_many_jobs",
+    "permission_mode_rejected",
+    "model_not_allowed",
+    "invalid_model",
+    "invalid_effort",
+    "cost_cap_not_enforceable",
+    "unknown_provider",
+    "unsupported_provider_option",
+    "unsupported_attachment",
+    "invalid_artifact_id",
+    "artifact_not_found",
+    "invalid_artifact_encoding",
+    "artifact_error",
+    "filesystem_error",
+    "provider_error",
+})
+
 
 class JobError(Exception):
-    """A user-facing error (bad input, unknown job, queue full)."""
+    """A user-facing error (bad input, unknown job, queue full).
+
+    ``code`` is a stable identifier from :data:`ERROR_CODES`; ``str(exc)`` stays the
+    human-readable message so existing clients keep working unchanged.
+    """
+
+    def __init__(self, message: str, code: str = DEFAULT_ERROR_CODE):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+
+
+def _provider_job_error(exc: ProviderError) -> JobError:
+    """A provider error as a job error with a code from the public set."""
+    code = exc.code if exc.code in ERROR_CODES else "provider_error"
+    return JobError(exc.message, code=code)
 
 
 def valid_job_id(job_id: object) -> bool:
@@ -55,6 +102,22 @@ def _now() -> str:
 def _safe_filesystem_error(exc: BaseException) -> str:
     """A client-facing persistence error without paths or raw filesystem text."""
     return f"filesystem_error:{type(exc).__name__}"
+
+
+def _public_error_code(reason: str | None) -> str | None:
+    """A provider-neutral outcome code for a finished job.
+
+    ``reason`` keeps its historical, provider-specific value (for example
+    ``claude_reported_error``) for backward compatibility. ``error_code`` never
+    names a provider: a provider's own error envelope becomes
+    ``provider_reported_error``, and every other failure keeps its existing
+    reason as the machine-readable code.
+    """
+    if not reason:
+        return None
+    if reason.endswith("_reported_error"):
+        return "provider_reported_error"
+    return reason
 
 
 def _parse(ts: str | None) -> datetime | None:
@@ -104,7 +167,7 @@ class JobManager:
 
     def job_dir(self, job_id: str) -> Path:
         if not valid_job_id(job_id):
-            raise JobError("Invalid job ID format.")
+            raise JobError("Invalid job ID format.", code="invalid_job_id")
         return self.jobs_dir / job_id
 
     def _file(self, job_id: str, name: str) -> Path:
@@ -248,6 +311,7 @@ class JobManager:
                 job_id,
                 status=FAILED,
                 reason="unknown_provider_after_restart",
+                error_code="unknown_provider_after_restart",
                 error=(
                     f"Recovered job metadata records unsupported provider {shown!r}; "
                     "its output will not be parsed as Claude."
@@ -278,6 +342,7 @@ class JobManager:
             meta.update(
                 status=desired_status,
                 reason=desired_reason,
+                error_code=_public_error_code(desired_reason),
                 error=(
                     "Recovery outcome could not be persisted; the job is not "
                     "reported as successful."
@@ -454,6 +519,7 @@ class JobManager:
             self._jobs[job_id].update(
                 status=FAILED,
                 reason="failed_to_start",
+                error_code="failed_to_start",
                 error=f"filesystem_error:{type(exc).__name__}",
                 finished_at=_now(),
                 report_persisted=False,
@@ -787,7 +853,10 @@ class JobManager:
             if output.session_id:
                 fields["session_id"] = output.session_id
                 if provider_id == "claude":
+                    # Deprecated compatibility alias; session_id is canonical.
                     fields["claude_session_id"] = output.session_id
+            if "error_code" not in fields:
+                fields["error_code"] = _public_error_code(fields.get("reason"))
             fields.setdefault("termination_pending", False)
             fields.setdefault("pending_terminal_status", None)
             fields.setdefault("pending_terminal_reason", None)
@@ -833,25 +902,28 @@ class JobManager:
             mode = permissions.parse_mode(permission_mode)
             permissions.check_allowed(mode, self.config.max_permission_mode)
         except permissions.ModeError as exc:
-            raise JobError(str(exc)) from None
+            raise JobError(str(exc), code="permission_mode_rejected") from None
         if thread_id is not None and not valid_job_id(thread_id):
-            raise JobError("Invalid thread ID format.")
+            raise JobError("Invalid thread ID format.", code="invalid_thread_id")
         if not isinstance(prompt, str) or not prompt.strip():
-            raise JobError("Prompt must not be empty.")
+            raise JobError("Prompt must not be empty.", code="invalid_prompt")
         if len(prompt) > self.config.max_prompt_chars:
-            raise JobError(f"Prompt exceeds {self.config.max_prompt_chars} characters.")
+            raise JobError(
+                f"Prompt exceeds {self.config.max_prompt_chars} characters.",
+                code="prompt_too_long",
+            )
         if provider_options is not None and not isinstance(provider_options, dict):
-            raise JobError("provider_options must be an object.")
+            raise JobError("provider_options must be an object.", code="invalid_provider_options")
         try:
             attachment_requests = coerce_requests(attachments)
             validated_attachments = self.attachments.validate_inputs(attachment_requests)
         except AttachmentError as exc:
-            raise JobError(str(exc)) from None
+            raise JobError(str(exc), code="unsupported_attachment") from None
         provider_id = provider or self.config.provider
         try:
             adapter = self.providers.get(provider_id)
         except ProviderError as exc:
-            raise JobError(exc.message) from None
+            raise _provider_job_error(exc) from None
         policy = self.policy(provider_id)
         model, effort = self._apply_policy(policy, model, effort, adapter.spec)
         max_cost = self._cost_cap(policy, adapter.spec, provider_id)
@@ -869,7 +941,7 @@ class JobManager:
             )
             request = adapter.validate(request, self.config)
         except ProviderError as exc:
-            raise JobError(exc.message) from None
+            raise _provider_job_error(exc) from None
         # Slow CLI probes intentionally run outside the job-manager lock. Failure
         # to probe is not fatal here; _launch reports it as failed_to_start.
         try:
@@ -880,11 +952,17 @@ class JobManager:
             if len(self._queue) >= self.config.max_queue and len(
                 self._running_ids()
             ) >= self.config.max_concurrent:
-                raise JobError(f"Queue is full ({self.config.max_queue} waiting). Try again later.")
+                raise JobError(
+                    f"Queue is full ({self.config.max_queue} waiting). Try again later.",
+                    code="queue_full",
+                )
             if len(self._jobs) >= self.config.max_jobs:
                 self.cleanup(force_make_room=True)
                 if len(self._jobs) >= self.config.max_jobs:
-                    raise JobError("Too many retained jobs; none can be removed yet. Try again later.")
+                    raise JobError(
+                        "Too many retained jobs; none can be removed yet. Try again later.",
+                        code="too_many_jobs",
+                    )
             # A thread groups the turns of one client conversation. It is bookkeeping only:
             # each job still runs in a fresh provider session.
             if thread_id is None:
@@ -892,7 +970,10 @@ class JobManager:
             else:
                 turns = [m.get("turn") for m in self._jobs.values() if m.get("thread_id") == thread_id]
                 if not turns:
-                    raise JobError("Unknown thread ID. Omit thread_id to start a new thread.")
+                    raise JobError(
+                        "Unknown thread ID. Omit thread_id to start a new thread.",
+                        code="thread_not_found",
+                    )
                 turn = max((t for t in turns if isinstance(t, int)), default=len(turns)) + 1
             job_id = uuid.uuid4().hex
             try:
@@ -904,11 +985,13 @@ class JobManager:
                     self.attachments.stage(self.job_dir(job_id), validated_attachments)
             except AttachmentError as exc:
                 shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
-                raise JobError(str(exc)) from None
+                raise JobError(str(exc), code="unsupported_attachment") from None
             except OSError as exc:
                 shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
                 log.exception("filesystem error while creating job %s", job_id)
-                raise JobError(f"filesystem_error:{type(exc).__name__}") from None
+                raise JobError(
+                    f"filesystem_error:{type(exc).__name__}", code="filesystem_error"
+                ) from None
             except Exception:
                 shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
                 raise
@@ -929,7 +1012,9 @@ class JobManager:
                 self._jobs.pop(job_id, None)
                 shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
                 log.exception("filesystem error while persisting job %s", job_id)
-                raise JobError(f"filesystem_error:{type(exc).__name__}") from None
+                raise JobError(
+                    f"filesystem_error:{type(exc).__name__}", code="filesystem_error"
+                ) from None
             self._queue.append(job_id)
             self._dispatch()
             return {
@@ -955,7 +1040,10 @@ class JobManager:
         try:
             return self.config.settings_for(provider_id).policy()
         except KeyError:
-            raise JobError(f"Provider {provider_id!r} is not set up on this server.") from None
+            raise JobError(
+                f"Provider {provider_id!r} is not set up on this server.",
+                code="unknown_provider",
+            ) from None
 
     def _cost_cap(self, policy: dict[str, Any], spec, provider_id: str) -> float | None:
         """The cost cap to pass to the CLI. A cap the CLI cannot enforce is refused (fail closed)
@@ -967,7 +1055,8 @@ class JobManager:
             return None
         raise JobError(
             f"A cost cap of ${cap:g} is set, but {spec.display_name} cannot enforce one. The server "
-            "operator can remove the cap or allow uncapped jobs for this provider."
+            "operator can remove the cap or allow uncapped jobs for this provider.",
+            code="cost_cap_not_enforceable",
         )
 
     @staticmethod
@@ -982,27 +1071,38 @@ class JobManager:
             # CLI default, which might not be on the list.
             model = policy["default_model"] or (allowed_models[0] if allowed_models else None)
         elif allowed_models and model not in allowed_models:
-            raise JobError(f"Model {model!r} is not allowed here. Allowed: {', '.join(allowed_models)}.")
+            raise JobError(
+                f"Model {model!r} is not allowed here. Allowed: {', '.join(allowed_models)}.",
+                code="model_not_allowed",
+            )
         levels = EFFORTS if spec is None else spec.effort_levels
         if effort is None:
             default = policy["default_effort"]
             return model, default if default in levels else None
         if not isinstance(effort, str) or effort.strip().lower() not in EFFORTS:
-            raise JobError(f"effort must be one of: {', '.join(EFFORTS)}.")
+            raise JobError(
+                f"effort must be one of: {', '.join(EFFORTS)}.", code="invalid_effort"
+            )
         effort = effort.strip().lower()
         if effort not in levels:
             name = spec.display_name if spec is not None else "This provider"
-            raise JobError(f"{name} has no effort setting." if not levels
-                           else f"{name} supports effort levels {', '.join(levels)} only.")
+            raise JobError(
+                f"{name} has no effort setting." if not levels
+                else f"{name} supports effort levels {', '.join(levels)} only.",
+                code="invalid_effort",
+            )
         if policy["efforts"] and effort not in policy["efforts"]:
-            raise JobError(f"Effort {effort!r} is not allowed here. Allowed: {', '.join(policy['efforts'])}.")
+            raise JobError(
+                f"Effort {effort!r} is not allowed here. Allowed: {', '.join(policy['efforts'])}.",
+                code="invalid_effort",
+            )
         return model, effort
 
     def _meta(self, job_id: str) -> dict[str, Any]:
         self.job_dir(job_id)  # validates the format before anything touches disk
         with self._lock:
             if job_id not in self._jobs:
-                raise JobError("Unknown job ID.")
+                raise JobError("Unknown job ID.", code="job_not_found")
             return self._jobs[job_id]
 
     @staticmethod
@@ -1021,6 +1121,7 @@ class JobManager:
                 position = list(self._queue).index(job_id) + 1
         return {
             "job_id": job_id, "status": meta["status"], "reason": meta.get("reason"),
+            "error_code": meta.get("error_code", _public_error_code(meta.get("reason"))),
             "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
             "permission_mode": meta.get("permission_mode"), "queue_position": position,
             "provider": self._job_provider(meta), "model": self._job_model(meta),
@@ -1066,6 +1167,22 @@ class JobManager:
         except OSError:
             return "", False, 0
 
+    @staticmethod
+    def _public_metadata(meta: dict[str, Any]) -> dict[str, Any]:
+        """The job record as an MCP client may see it.
+
+        ``metadata.json`` keeps the operator's full data-folder paths for the local viewer;
+        a client gets folder names only, like the start response, so no host path leaves
+        this machine.
+        """
+        public = dict(meta)
+        folders = public.pop("data_dirs", None)
+        if isinstance(folders, list):
+            public["data_folders"] = [
+                Path(str(folder)).name or str(folder) for folder in folders
+            ]
+        return public
+
     def get_result(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             meta = dict(self._meta(job_id))
@@ -1104,6 +1221,7 @@ class JobManager:
             artifacts = []
         return {
             "job_id": job_id, "status": status, "reason": meta.get("reason"),
+            "error_code": meta.get("error_code", _public_error_code(meta.get("reason"))),
             "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
             "permission_mode": meta.get("permission_mode"),
             "provider": provider_id, "model": self._job_model(meta), "effort": meta.get("effort"),
@@ -1122,12 +1240,12 @@ class JobManager:
             "artifacts_finalized": meta.get("artifacts_finalized"),
             "artifact_finalization_error": meta.get("artifact_finalization_error"),
             "artifacts": artifacts,
-            "metadata": meta,
+            "metadata": self._public_metadata(meta),
         }
 
     def list_jobs(self, thread_id: str | None = None) -> list[dict[str, Any]]:
         if thread_id is not None and not valid_job_id(thread_id):
-            raise JobError("Invalid thread ID format.")
+            raise JobError("Invalid thread ID format.", code="invalid_thread_id")
         with self._lock:
             items = sorted(self._jobs.values(), key=lambda m: m.get("created_at", ""), reverse=True)
             if thread_id is not None:
@@ -1150,7 +1268,7 @@ class JobManager:
                 reason=meta.get("reason"),
             )
         except ArtifactError as exc:
-            raise JobError(str(exc)) from None
+            raise JobError(str(exc), code=getattr(exc, "code", "artifact_error")) from None
         listing["artifacts_finalized"] = meta.get("artifacts_finalized")
         listing["artifact_finalization_error"] = meta.get("artifact_finalization_error")
         return listing
@@ -1168,7 +1286,7 @@ class JobManager:
                 reason=meta.get("reason"),
             )
         except ArtifactError as exc:
-            raise JobError(str(exc)) from None
+            raise JobError(str(exc), code=getattr(exc, "code", "artifact_error")) from None
 
     def list_providers(self) -> list[dict[str, Any]]:
         descriptors = {d.id: d for d in self.providers.descriptors()}

@@ -171,7 +171,10 @@ def test_read_only_job_gets_the_folders(make_config, managers, folders, monkeypa
     assert result["status"] == "completed"
     argv = json.loads(args.read_text(encoding="utf-8"))["argv"]
     assert [a for a in argv if a.startswith("--add-dir")] == [f"--add-dir={f}" for f in folders]
-    assert result["metadata"]["data_dirs"] == [str(f) for f in folders]
+    # A client sees folder names only; the full paths stay in metadata.json for the local viewer.
+    assert "data_dirs" not in result["metadata"]
+    assert result["metadata"]["data_folders"] == ["prices", "filings"]
+    assert not any(str(f) in json.dumps(result) for f in folders)
     assert summarize(m.job_dir(started["job_id"]))["data_dirs"] == [str(f) for f in folders]
 
 
@@ -184,7 +187,7 @@ def test_writing_jobs_never_get_the_folders(make_config, managers, folders, monk
     assert started["data_folders"] == []
     assert result["status"] == "completed"
     assert not any(a.startswith("--add-dir") for a in json.loads(args.read_text(encoding="utf-8"))["argv"])
-    assert result["metadata"]["data_dirs"] == []
+    assert result["metadata"]["data_folders"] == []
 
 
 def test_provider_without_the_capability_gets_no_folders(make_config, managers, folders):
@@ -193,7 +196,7 @@ def test_provider_without_the_capability_gets_no_folders(make_config, managers, 
                                  provider_settings={"echo": ProviderSettings(bin=str(ECHO_STUB))}))
         started, result = run_job(m, provider="echo")
     assert started["data_folders"] == []
-    assert result["metadata"]["data_dirs"] == []
+    assert result["metadata"]["data_folders"] == []
 
 
 # ---------------------------------------------------------------- settings profiles
