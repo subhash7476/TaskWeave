@@ -1167,6 +1167,22 @@ class JobManager:
         except OSError:
             return "", False, 0
 
+    @staticmethod
+    def _public_metadata(meta: dict[str, Any]) -> dict[str, Any]:
+        """The job record as an MCP client may see it.
+
+        ``metadata.json`` keeps the operator's full data-folder paths for the local viewer;
+        a client gets folder names only, like the start response, so no host path leaves
+        this machine.
+        """
+        public = dict(meta)
+        folders = public.pop("data_dirs", None)
+        if isinstance(folders, list):
+            public["data_folders"] = [
+                Path(str(folder)).name or str(folder) for folder in folders
+            ]
+        return public
+
     def get_result(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             meta = dict(self._meta(job_id))
@@ -1224,7 +1240,7 @@ class JobManager:
             "artifacts_finalized": meta.get("artifacts_finalized"),
             "artifact_finalization_error": meta.get("artifact_finalization_error"),
             "artifacts": artifacts,
-            "metadata": meta,
+            "metadata": self._public_metadata(meta),
         }
 
     def list_jobs(self, thread_id: str | None = None) -> list[dict[str, Any]]:
