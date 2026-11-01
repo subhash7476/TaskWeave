@@ -139,4 +139,14 @@ every command it runs have your OS user's rights.
   With the `read_write` flags, `--add-dir` plus `--disallowedTools "Edit(//<folder>/**)" "Write(//<folder>/**)"` did
   **not** stop a `Write` into the added folder, so data folders are only ever added to `read_only` jobs.
 
+- Read-only attachments (`scripts/verify_attachments.py`, real CLI 2.1.286, Windows, Haiku alias, one `read_only`
+  job through `JobManager`; 2026-11-01): a text file, a one-page PDF and a solid-red PNG were staged under the job
+  directory and added with `--add-dir`. The model read all three (the text token, the PDF token and the colour
+  "red") although the prompt names only the stored file names, not the folder. Asked to create `WRITE_PROBE.txt`
+  beside them it answered `WRITE=not_possible`; no such file existed afterwards, the three staged files and the
+  workspace were unchanged, `permission_denials` was empty and no host path appeared in the response. Cost about
+  $0.017, 13 s. A first attempt failed with a transient OAuth refresh error (the desktop app was refreshing the same
+  sign-in) and cost nothing; the retry passed. One run, one model: a sample, and "not writable" rests on the model's
+  answer, the filesystem result and the `read_only` tool list, not on an operating-system lock.
+
 These are samples, not proof of completeness.
