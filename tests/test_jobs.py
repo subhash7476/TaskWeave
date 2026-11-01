@@ -236,11 +236,72 @@ def test_unknown_thread_id_rejected(make_config, managers):
     cfg = make_config()
     m = managers(cfg)
     job = m.submit("x")
-    with pytest.raises(JobError, match="Unknown thread ID"):
+    with pytest.raises(JobError, match="Unknown thread ID") as caught:
         m.submit("y", thread_id="e" * 32)
-    with pytest.raises(JobError, match="Unknown thread ID"):
+    assert caught.value.code == "thread_not_found"
+    with pytest.raises(JobError, match="Unknown thread ID") as caught:
         m.submit("y", thread_id=job["job_id"])  # a job id is not a thread id
+    assert caught.value.code == "thread_not_found"
     assert [j["job_id"] for j in m.list_jobs()] == [job["job_id"]]
+
+
+def test_expired_thread_after_retention_is_not_unknown(make_config, managers):
+    cfg = make_config()
+    m = managers(cfg)
+    first = m.submit("first")
+    wait_status(m, first["job_id"], "completed")
+    old = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    m._jobs[first["job_id"]]["finished_at"] = old
+    assert m.cleanup() == [first["job_id"]]
+    with pytest.raises(JobError, match="retention policy") as caught:
+        m.submit("follow-up", thread_id=first["thread_id"])
+    assert caught.value.code == "thread_expired"
+    hints = json.loads((cfg.jobs_dir / "threads.json").read_text(encoding="utf-8"))
+    assert hints["threads"][first["thread_id"]]["removed_at"]
+
+
+def test_a_thread_with_another_retained_turn_does_not_expire(make_config, managers):
+    cfg = make_config()
+    m = managers(cfg)
+    first = m.submit("first")
+    wait_status(m, first["job_id"], "completed")
+    second = m.submit("second", thread_id=first["thread_id"])
+    wait_status(m, second["job_id"], "completed")
+    m._jobs[first["job_id"]]["finished_at"] = (
+        datetime.now(timezone.utc) - timedelta(days=30)
+    ).isoformat()
+    assert m.cleanup() == [first["job_id"]]
+    third = m.submit("third", thread_id=first["thread_id"])
+    assert third["thread_id"] == first["thread_id"] and third["turn"] == 3
+    assert first["thread_id"] not in m._thread_tombstones
+
+
+def test_old_thread_expiry_hints_are_pruned(make_config, managers):
+    cfg = make_config()
+    thread_id = "e" * 32
+    cfg.jobs_dir.mkdir(parents=True)
+    old = (datetime.now(timezone.utc) - timedelta(days=366)).isoformat()
+    (cfg.jobs_dir / "threads.json").write_text(
+        json.dumps({"threads": {thread_id: {"removed_at": old}}}), encoding="utf-8"
+    )
+    m = managers(cfg)
+    assert m._thread_tombstones == {}
+    with pytest.raises(JobError) as caught:
+        m.submit("x", thread_id=thread_id)
+    assert caught.value.code == "thread_not_found"
+    assert json.loads((cfg.jobs_dir / "threads.json").read_text(encoding="utf-8")) == {
+        "threads": {}
+    }
+
+
+def test_corrupt_thread_hints_do_not_stop_startup(make_config, managers):
+    cfg = make_config()
+    cfg.jobs_dir.mkdir(parents=True)
+    (cfg.jobs_dir / "threads.json").write_text("{not json", encoding="utf-8")
+    m = managers(cfg)
+    with pytest.raises(JobError) as caught:
+        m.submit("x", thread_id="e" * 32)
+    assert caught.value.code == "thread_not_found"
 
 
 def test_thread_continues_after_restart(make_config, managers):

@@ -30,7 +30,7 @@ Every tool error body keeps the human-readable `error` string and adds a stable
 |---|---|
 | `invalid_request` | The request is well-formed JSON but not acceptable. |
 | `invalid_job_id`, `job_not_found` | The job ID is malformed, or no such job is retained. |
-| `invalid_thread_id`, `thread_not_found` | The thread ID is malformed, or no job in that thread is retained. |
+| `invalid_thread_id`, `thread_not_found`, `thread_expired` | The thread ID is malformed, was never seen, or its jobs were removed by retention. |
 | `invalid_prompt`, `prompt_too_long` | The prompt is empty or over `TASKWEAVE_MAX_PROMPT_CHARS`. |
 | `invalid_provider_options` | `provider_options` is not an object. |
 | `queue_full`, `too_many_jobs` | The waiting queue or the retained-job cap is full. |
@@ -651,7 +651,7 @@ The general [Troubleshooting](#troubleshooting) and [Job lifecycle and restarts]
 
 ## Threads
 
-Every job belongs to a **thread**: the turns of one client conversation. `start_research_job` returns a `thread_id`; a client that passes it back on the next call adds that job to the same thread as the next turn (`turn` 2, 3, …). Omit it to start a new thread. An unknown or malformed `thread_id` is rejected before a job is created. The `thread_id` and `turn` are stored in `metadata.json` and returned by `check_research_job`, `get_research_result` and `list_research_jobs`.
+Every job belongs to a **thread**: the turns of one client conversation. `start_research_job` returns a `thread_id`; a client that passes it back on the next call adds that job to the same thread as the next turn (`turn` 2, 3, …). Omit it to start a new thread. An unknown or malformed `thread_id` is rejected before a job is created; when retention has removed every job of a known thread, the error code is `thread_expired` and the message names the retention period, while a never-seen id gets `thread_not_found`. The `thread_id` and `turn` are stored in `metadata.json` and returned by `check_research_job`, `get_research_result` and `list_research_jobs`.
 
 A thread only groups jobs for review. Each job still starts a fresh Claude session that does not remember earlier turns, so a follow-up prompt must carry the context it needs. MCP clients do not tell the server which conversation a call came from, so grouping relies on the client passing `thread_id` back; the tool description asks it to.
 
@@ -763,7 +763,7 @@ Start with the control center's **Health** section (`taskweave-control`): it che
    - `failed` with `cli_missing_required_flags`: the installed Claude CLI is too old for the restriction flags. Upgrade it. The bridge refuses to run without them.
    - **`Model '...' is not allowed here`** or **`Effort '...' is not allowed here`**: the server restricts models or effort levels (`TASKWEAVE_MODELS`, `TASKWEAVE_EFFORTS`, or the profile's lists). `list_providers` shows the allowed values under `job_choices`.
    - **A file you asked for is not in `artifacts`**: Claude must return it in a `<taskweave-artifact filename="...">` block with an allowed extension. A refused block stays in the report, and `metadata.json` says why under `artifact_extraction_notes`.
-   - **A follow-up became a new thread**: the client did not pass the earlier `thread_id`. Ask it to. `Unknown thread ID` means the ID is wrong or its jobs were removed by retention; start a new thread.
+   - **A follow-up became a new thread**: the client did not pass the earlier `thread_id`. Ask it to. `thread_expired` means the thread's jobs were removed by retention (the message names the period); start a new thread. `thread_not_found` means the ID was never seen or is wrong.
 
 ### Windows: a profile or settings file is not found
 
