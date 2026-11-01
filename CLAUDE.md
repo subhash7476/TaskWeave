@@ -4,6 +4,22 @@
 tools (including `cancel_research_job`, `list_research_jobs`, `list_job_artifacts`,
 `get_job_artifact`, and `list_providers`); and CLI 2.1.286 now accepts `--tools ""`. The product name is TaskWeave; the package, module and settings are now `taskweave-mcp` / `taskweave_mcp` / `TASKWEAVE_*` (the old `claude-research-bridge` names remain as deprecated aliases). TaskWeave is proprietary and is released as **private GitHub Releases** with the wheel attached, never to PyPI; the `uvx` / `pip install` / "document the PyPI publish steps" goals below are superseded by the README's Install and Releasing sections. CI is no longer a three-system GitHub Actions matrix; the Testing section below says where each system is tested now.
 
+## Current modules (`src/taskweave_mcp/`)
+
+The layout in "Tech constraints" below is the original plan. What exists now, for orientation (behaviour is described in `README.md` and `docs/`):
+
+- `__main__.py`: CLI entry (`taskweave`, `taskweave-mcp`), transport selection, and the `taskweave doctor` self-check (exit 0/1/2, `--json`).
+- `server.py` (thin MCP tools), `httpapp.py` (HTTP transport and bearer-token auth), `config.py`, `settings.py` (profiles file), `health.py`.
+- `jobs.py`: `JobManager` with the queue, watchdog `tick()`, persistence and restart recovery. Its lock is partitioned: a short state lock plus the `_starting`, `_terminating` and `_finishing` reservations, with kill and finish work done outside the lock. `_terminate` must not signal a pid it cannot verify (job finishing, process already exited, or a re-attached pid that fails the create-time check). `get_result` metadata goes through `_public_metadata`, which never exposes host paths (data folders appear by name only). Errors are `JobError(message, code)` with the closed `ERROR_CODES` set.
+- `runner.py` (spawn and process-tree termination), `permissions.py` and `claude_policy.py` (permission modes and the server ceiling), `launchers.py`, `pathing.py`, `redaction.py`.
+- `attachments.py`: client-supplied files for `read_only` jobs only (type allowlist, signature checks, count and size caps, listed in the prompt as `attachment N: <stored name> (<media type>)`). Threat model: `docs/architecture/attachments-threat-model.md`.
+- `artifacts.py` and `report_artifacts.py`: text artifacts from `<taskweave-artifact>` blocks; the workspace is never scanned.
+- `viewer.py`, `viewer_page.html` and `control.py`: the loopback viewer and the control center (`taskweave-viewer`, `taskweave-control`; token, origin and host guards). The page is one inline script; a syntax error blanks it, and `tests/test_viewer_page_script.py` guards that.
+- `cancel_requests.py`: cancelling from the control center. The control center never builds a `JobManager`; it writes a `cancel.request` file into the job folder and the running server honours it on its next `tick()`. A `server.json` heartbeat (written every 5 s, stale after 15 s) tells the page whether a server is running.
+- `notify.py`: opt-in desktop notification (`TASKWEAVE_DESKTOP_NOTIFY`) carrying only the job id and status.
+- `_legacy.py`: the deprecated `claude-research-bridge` command names.
+- Design notes for the above live in `docs/architecture/`.
+
 ## What this project is
 
 A standalone, distributable MCP server that lets any MCP client (ChatGPT via a tunnel, Claude Desktop, other agents) run long research tasks through a locally installed, already-authenticated Claude Code CLI, using a background job model.
@@ -124,6 +140,7 @@ claude-research-bridge/
 - If the prototype and this document disagree, stop and ask rather than guess.
 - If a CLI flag or SDK API behaves differently than assumed here, verify against the installed version and note it in `docs/prototype-notes.md`.
 - Never print or paste secrets in output, logs, or commit messages.
+- When behaviour changes, update `README.md`, this file's "Current modules" list and the relevant `docs/` page in the same commit or pull request; do not leave the docs for later.
 
 ## Definition of done
 
