@@ -35,6 +35,10 @@ def attachment(data: bytes = b"ATTACHED_CONTENT_123\n", media_type: str = "text/
     }
 
 
+def staged_names(job_dir):
+    return sorted(p.name for p in (job_dir / "attachments").iterdir())
+
+
 def run_job(m, mode="read_only", **kwargs):
     started = m.submit("Read the attached file.", mode, **kwargs)
     assert wait_for(lambda: m.get_status(started["job_id"])["status"] not in ("queued", "running"), 20)
@@ -54,7 +58,9 @@ def test_read_only_job_reads_the_attached_file(make_config, managers, monkeypatc
     add_dirs = [a for a in argv if a.startswith("--add-dir=")]
     assert add_dirs == [f"--add-dir={m.job_dir(started['job_id']) / 'attachments'}"]
     prompt = argv[argv.index("-p") + 1]
-    assert "notes.txt" in prompt and "untrusted" in prompt
+    stored = staged_names(m.job_dir(started["job_id"]))
+    assert "untrusted" in prompt and f"attachment 1: {stored[0]} (text/plain)" in prompt
+    assert "notes.txt" not in prompt, "the client-supplied display name must not reach the model"
 
     staged = list((m.job_dir(started["job_id"]) / "attachments").iterdir())
     assert len(staged) == 1 and staged[0].read_bytes() == b"ATTACHED_CONTENT_123\n"

@@ -237,10 +237,15 @@ class AttachmentStore:
         return out
 
     def labels(self, job_dir: Path) -> list[str]:
-        """Prompt-safe descriptions of the staged files."""
+        """Prompt-safe descriptions of the staged files, in the order the client sent them.
+
+        Only server-generated values appear: the position, the stored name and the media type.
+        The client-supplied display name stays in ``attachments.json`` for the viewer, so no
+        client text other than the prompt itself reaches the model through this list.
+        """
         return [
-            f"{item['filename']} (stored as {item['stored_name']})"
-            for item in self.manifest(job_dir)
+            f"attachment {number}: {item['stored_name']} ({item['media_type']})"
+            for number, item in enumerate(self.manifest(job_dir), 1)
         ]
 
     @staticmethod
