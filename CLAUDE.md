@@ -19,6 +19,7 @@ The layout in "Tech constraints" below is the original plan. What exists now, fo
 - `stream_output.py`: opt-in streamed output (`TASKWEAVE_STREAM_OUTPUT`, default off). Finds the final `result` event of a `stream-json` stdout.txt and builds the live tail and the viewer's safe view. The stream's first event holds host paths and the user name, and user events hold tool results, so only assistant text and tool *names* may leave the job folder; a parser fallback for a killed stream must never return raw events. Served by `GET /api/jobs/{id}/live` in `control.py`.
 - `notify.py`: opt-in desktop notification (`TASKWEAVE_DESKTOP_NOTIFY`) carrying only the job id and status.
 - `_legacy.py`: the deprecated `claude-research-bridge` command names.
+- `scripts/taskweave_install.py` (not part of the package): the one-command installer. Standard library only, because it runs before TaskWeave is installed and must never import `taskweave_mcp`. It takes `--wheel` or downloads the latest private release with `gh` (SHA-256 checked against GitHub's digest), creates the venv, installs, writes a starter profile (never over an existing settings file), runs `taskweave doctor` and opens the control center. `install.ps1` and `install.sh` are thin shims that find Python 3.10+ and call it; all logic and tests live in the module (`tests/test_installer.py`, which runs on every platform). Releases attach all three files. Design: `docs/architecture/onboarding-plan.md`.
 - Design notes for the above live in `docs/architecture/`.
 
 ## What this project is

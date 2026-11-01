@@ -1,0 +1,378 @@
+"""One-command TaskWeave installer. Standard library only.
+
+It runs before TaskWeave exists on the machine, so it must never import `taskweave_mcp`. The
+`install.ps1` (Windows) and `install.sh` (macOS, Linux) shims find a Python 3.10+ and call this file.
+
+Steps: find the release wheel (a file you pass with --wheel, or the latest release downloaded with the
+GitHub CLI and checked against GitHub's SHA-256), create a virtual environment, install the wheel,
+write a starter settings profile (an existing settings file is never touched), run `taskweave doctor`,
+and open the control center. It does not start the MCP server or run a job.
+
+    python scripts/taskweave_install.py [--wheel FILE] [--root DIR] [--workspace DIR] [--profile NAME]
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import webbrowser
+from collections.abc import Sequence
+from pathlib import Path
+
+REPO = "subhash7476/TaskWeave"
+MIN_PYTHON = (3, 10)
+CONTROL_PORT = 8765
+WHEEL_NAME = re.compile(r"^taskweave_mcp-[0-9][^/\\]*-py3-none-any\.whl$")
+SHIM_SUFFIXES = (".cmd", ".bat", ".ps1")
+
+NO_GH = (
+    "No wheel was given and the GitHub CLI (gh) was not found. Do one of these:\n"
+    "  1. Install the GitHub CLI (https://cli.github.com), run `gh auth login`, then run this installer again.\n"
+    "  2. Download taskweave_mcp-<version>-py3-none-any.whl from the repository's Releases page and run this\n"
+    "     installer again with --wheel <path to the file> (on Windows: -Wheel <path>)."
+)
+GH_NOT_SIGNED_IN = (
+    "The GitHub CLI is installed but not signed in. Run `gh auth login` (you need access to the private "
+    "repository), then run this installer again. Or download the wheel yourself and pass --wheel <path>."
+)
+
+
+class InstallError(Exception):
+    """A problem the user can act on; main() prints it without a traceback."""
+
+
+def say(text: str) -> None:
+    print(f"\n==> {text}", flush=True)
+
+
+def note(text: str) -> None:
+    print(text, flush=True)
+
+
+# ------------------------------------------------------------------ small helpers
+
+
+def _capture(cmd: Sequence[str], timeout: float = 60.0) -> subprocess.CompletedProcess:
+    """Run a command and capture its output (never a shell, never inheriting stdin)."""
+    try:
+        return subprocess.run(
+            list(cmd), capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+            encoding="utf-8", errors="replace",
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise InstallError(f"Could not run {cmd[0]!r}: {exc}") from None
+
+
+def _stream(cmd: Sequence[str]) -> int:
+    """Run a command with its output going straight to the terminal; return its exit code."""
+    try:
+        return subprocess.run(list(cmd), stdin=subprocess.DEVNULL).returncode
+    except OSError as exc:
+        raise InstallError(f"Could not run {cmd[0]!r}: {exc}") from None
+
+
+def default_root() -> Path:
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "TaskWeave"
+    return Path.home() / "taskweave"
+
+
+def default_workspace() -> Path:
+    return Path.home() / "TaskWeaveWorkspace"
+
+
+def venv_python(venv: Path) -> Path:
+    return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def venv_command(venv: Path, name: str) -> Path:
+    return venv / ("Scripts/" + name + ".exe" if os.name == "nt" else "bin/" + name)
+
+
+def toml_string(value: str) -> str:
+    """A TOML string for a path: literal when possible (no backslash escaping), else an escaped one."""
+    if "'" not in value and not any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return f"'{value}'"
+    return json.dumps(value)  # a JSON string is a valid TOML basic string
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+# ------------------------------------------------------------------ finding and checking the wheel
+
+
+def verify_wheel(path: Path, expected: str | None) -> None:
+    """Stop on a SHA-256 mismatch. Without an expected value, say plainly that nothing was checked."""
+    if not expected:
+        note("Note: no SHA-256 was available for this file, so it was not verified.")
+        return
+    actual = sha256_of(path)
+    if actual.lower() != expected.lower():
+        raise InstallError(
+            f"The SHA-256 of {path.name} does not match.\n  expected {expected.lower()}\n  found    {actual}\n"
+            "The file was not installed. Download it again."
+        )
+    note(f"SHA-256 verified ({actual[:12]}...).")
+
+
+def fetch_wheel(repo: str, tag: str | None, dest: Path) -> tuple[Path, str | None]:
+    """Download the wheel of a release (the latest one by default) with the GitHub CLI.
+
+    Returns the file and the SHA-256 GitHub reports for it (None if GitHub gives none).
+    """
+    gh = shutil.which("gh")
+    if not gh:
+        raise InstallError(NO_GH)
+    if _capture([gh, "auth", "status"]).returncode != 0:
+        raise InstallError(GH_NOT_SIGNED_IN)
+    endpoint = f"repos/{repo}/releases/" + (f"tags/{tag}" if tag else "latest")
+    proc = _capture([gh, "api", endpoint])
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise InstallError(
+            f"GitHub did not return the release ({detail[0] if detail else 'no details'}). "
+            "Check that your account can see the repository and that a release exists."
+        )
+    try:
+        release = json.loads(proc.stdout)
+        assets = [a for a in release.get("assets", []) if WHEEL_NAME.match(str(a.get("name", "")))]
+        tag_name = str(release["tag_name"])
+    except (ValueError, KeyError, AttributeError):
+        raise InstallError("GitHub returned a release this installer cannot read.") from None
+    if len(assets) != 1:
+        raise InstallError(
+            f"Expected exactly one taskweave_mcp wheel on release {tag_name}, found {len(assets)}."
+        )
+    name = str(assets[0]["name"])
+    digest = str(assets[0].get("digest") or "")
+    expected = digest.split(":", 1)[1] if digest.lower().startswith("sha256:") else None
+    dest.mkdir(parents=True, exist_ok=True)
+    say(f"Downloading {name} from release {tag_name}")
+    code = _stream([gh, "release", "download", tag_name, "--repo", repo, "--pattern", name,
+                    "--dir", str(dest), "--clobber"])
+    wheel = dest / name
+    if code != 0 or not wheel.is_file():
+        raise InstallError(f"Downloading {name} failed (gh exit code {code}).")
+    return wheel, expected
+
+
+def claude_notes(which=shutil.which, windows: bool | None = None) -> list[str]:
+    """Advice about the Claude Code CLI. Never fatal: the install itself does not need it.
+
+    Sign-in is checked afterwards by `taskweave doctor`, which can ask the CLI.
+    """
+    found = which("claude")
+    if not found:
+        return ["Claude Code was not found on PATH. Install it and sign in (run `claude` once), or set its "
+                "path in the control center's Settings."]
+    if (os.name == "nt" if windows is None else windows) and found.lower().endswith(SHIM_SUFFIXES):
+        return [f"`claude` on PATH is a script shim ({found}). TaskWeave needs the native claude.exe and "
+                "refuses shims. Set the Claude CLI path in Settings to the real claude.exe."]
+    return []
+
+
+# ------------------------------------------------------------------ the install
+
+
+def create_venv(venv: Path) -> Path:
+    python = venv_python(venv)
+    if python.is_file():
+        note(f"Using the existing virtual environment in {venv}")
+        return python
+    if venv.exists() and any(venv.iterdir()):
+        raise InstallError(f"{venv} exists but is not a complete virtual environment. Remove it and run again.")
+    say(f"Creating the virtual environment in {venv}")
+    code = _stream([sys.executable, "-m", "venv", str(venv)])
+    if code != 0 or not python.is_file():
+        raise InstallError(f"Creating the virtual environment failed (exit code {code}).")
+    return python
+
+
+def install_wheel(python: Path, wheel: Path, extra_pip_args: Sequence[str] = ()) -> None:
+    """Install the wheel. The same version again changes nothing; a newer version upgrades."""
+    say("Installing the TaskWeave wheel")
+    if _stream([str(python), "-m", "pip", "install", "--upgrade", "pip", *extra_pip_args]) != 0:
+        note("Could not upgrade pip; continuing with the installed version.")
+    code = _stream([str(python), "-m", "pip", "install", *extra_pip_args, str(wheel)])
+    if code != 0:
+        raise InstallError(f"pip install failed (exit code {code}).")
+
+
+def settings_file(python: Path) -> Path:
+    proc = _capture([str(python), "-c",
+                     "from taskweave_mcp.settings import settings_path; print(settings_path())"])
+    text = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not text:
+        raise InstallError("Could not determine the settings file path from the installed package.")
+    return Path(text.splitlines()[-1])
+
+
+def write_profile(path: Path, profile: str, root: Path, workspace: Path) -> bool:
+    """Write the starter profile. Returns False (and writes nothing) when the settings file exists."""
+    if path.exists():
+        say(f"Keeping the existing settings file: {path}")
+        return False
+    say(f"Writing a starter profile '{profile}' to {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = (
+        "# TaskWeave starter profile written by the installer.\n"
+        "# Edit these values, or use the control center (taskweave-control).\n"
+        f"[profiles.{profile}]\n"
+        f"root = {toml_string(str(root))}\n"
+        f"workspace = {toml_string(str(workspace))}\n"
+        "jobs_dir = 'jobs'\n"
+        "claude_bin = ''\n"
+    )
+    path.write_bytes(text.encode("utf-8"))  # UTF-8 without a BOM, LF endings
+    return True
+
+
+PROFILE_HEADER = re.compile(r"""^\s*\[profiles\.(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_-]+))\]""", re.MULTILINE)
+
+
+def existing_profiles(path: Path) -> list[str]:
+    """Names of the profiles in an existing settings file (a plain text scan; nothing is parsed or changed)."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [next(g for g in match.groups() if g) for match in PROFILE_HEADER.finditer(text)]
+
+
+def control_running(port: int = CONTROL_PORT) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def open_control_center(control: Path, settings: Path, port: int = CONTROL_PORT) -> None:
+    url = f"http://127.0.0.1:{port}/"
+    if control_running(port):
+        note(f"A control center is already running at {url}")
+        webbrowser.open(url)
+        return
+    say("Opening the control center")
+    kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen([str(control), "--config", str(settings), "--port", str(port)], **kwargs)
+    except OSError as exc:
+        raise InstallError(f"Could not start the control center: {exc}") from None
+    note(f"It opens in your browser at {url} (it keeps running in the background; stop it from Task Manager "
+         "or `taskweave-control` Ctrl+C in a terminal).")
+
+
+def run_install(args: argparse.Namespace) -> int:
+    if sys.version_info < MIN_PYTHON:
+        raise InstallError(f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer is required "
+                           f"(this is {sys.version_info.major}.{sys.version_info.minor}).")
+    root = Path(args.root).expanduser() if args.root else default_root()
+    workspace = Path(args.workspace).expanduser() if args.workspace else default_workspace()
+
+    if args.wheel:
+        wheel = Path(args.wheel).expanduser().resolve()
+        if not wheel.is_file():
+            raise InstallError(f"Not a wheel file: {wheel}")
+        expected = args.sha256
+    else:
+        wheel, expected = fetch_wheel(args.repo, args.tag, root / "downloads")
+    verify_wheel(wheel, expected)
+
+    say("Creating folders")
+    root.mkdir(parents=True, exist_ok=True)
+    workspace.mkdir(parents=True, exist_ok=True)
+    starter = workspace / "README.txt"
+    if not starter.exists():
+        starter.write_bytes(
+            b"This folder is the TaskWeave workspace.\nThe coding agent can read and edit files here.\n"
+        )
+
+    for line in claude_notes():
+        note(f"Note: {line}")
+
+    venv = root / "venv"
+    python = create_venv(venv)
+    install_wheel(python, wheel, args.pip_arg)
+    settings = settings_file(python)
+    created = write_profile(settings, args.profile, root, workspace)
+    if created:
+        (root / "jobs").mkdir(exist_ok=True)  # the starter profile's jobs_dir; doctor would warn that it is missing
+    taskweave = venv_command(venv, "taskweave")
+    control = venv_command(venv, "taskweave-control")
+    profiles = [] if created else existing_profiles(settings)
+    doctor = 0
+    if created or args.profile in profiles:
+        say("Running taskweave doctor")
+        doctor = _stream([str(taskweave), "doctor", "--profile", args.profile, "--config", str(settings)])
+        if doctor != 0:
+            note(f"\ndoctor reported a problem (exit code {doctor}). The control center's Health section shows "
+                 "what to fix. To check again:")
+            note(f"  {taskweave} doctor --profile {args.profile} --config {settings}")
+        else:
+            note("\nTaskWeave is installed.")
+        note(f"Settings file: {settings}")
+        note("Start the MCP server (stdio):")
+        note(f"  {taskweave} --profile {args.profile} --config {settings}")
+    else:
+        # An existing settings file is never edited, so a profile it lacks cannot be added here.
+        have = f" (it has: {', '.join(profiles)})" if profiles else ""
+        note(f"\nTaskWeave is installed. Your settings file {settings} has no profile '{args.profile}'{have}, "
+             "and it was left unchanged, so doctor was not run.")
+        note("Run the installer again with --profile <name> (-Profile on Windows) naming one of your profiles, "
+             "or create a profile in the control center's Settings. Then check it with:")
+        note(f"  {taskweave} doctor --profile <name> --config {settings}")
+    if not args.no_open:
+        open_control_center(control, settings)
+    else:
+        note("Open the control center:")
+        note(f"  {control} --config {settings}")
+    return doctor
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="install", description="Install TaskWeave into its own virtual environment and check it.",
+    )
+    p.add_argument("--wheel", help="path to taskweave_mcp-<version>-py3-none-any.whl (default: download the "
+                                   "latest release with the GitHub CLI)")
+    p.add_argument("--sha256", help="expected SHA-256 of --wheel (optional)")
+    p.add_argument("--tag", help="release tag to download, for example v0.1.0 (default: the latest release)")
+    p.add_argument("--root", help="folder for the virtual environment (default: per-user TaskWeave folder)")
+    p.add_argument("--workspace", help="folder the coding agent may work in (default: ~/TaskWeaveWorkspace)")
+    p.add_argument("--profile", default="taskweave", help="settings profile name (default: taskweave)")
+    p.add_argument("--repo", default=REPO, help=argparse.SUPPRESS)
+    p.add_argument("--no-open", action="store_true", help="do not start and open the control center")
+    p.add_argument("--pip-arg", action="append", default=[], help=argparse.SUPPRESS)
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return run_install(args)
+    except InstallError as exc:
+        print(f"\nError: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -76,18 +76,24 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 
 **TaskWeave is distributed privately, as files attached to releases of its private GitHub repository. It is not on PyPI or any other public package index**, so `pip install taskweave-mcp` and `uvx taskweave-mcp` do not work. Install the wheel file (`taskweave_mcp-<version>-py3-none-any.whl`) into a virtual environment of its own.
 
-**One command on Windows (from a checkout):**
+**The quick way (Windows, macOS, Linux).** You need Python 3.10+ and the [GitHub CLI](https://cli.github.com) signed in to an account that can see the repository (`gh auth login`). Then:
 
 ```powershell
-.\scripts\install.ps1 -Wheel .\taskweave_mcp-0.1.0-py3-none-any.whl
+gh release download --repo subhash7476/TaskWeave --pattern "install.ps1" --pattern "taskweave_install.py"
+.\install.ps1
 ```
 
-The script creates `%LOCALAPPDATA%\TaskWeave\venv`, installs the wheel, writes a starter
-`taskweave` profile (without overwriting an existing settings file), makes a starter
-workspace, runs `taskweave doctor`, and prints the command to start the server. It does not
-start anything or run a job.
+On macOS and Linux download `install.sh` instead of `install.ps1` and run `sh install.sh`. The installer:
 
-Get the wheel from the repository's *Releases* page (you need access to the repository), or with the GitHub CLI after `gh auth login`:
+1. downloads the latest release's wheel with `gh` and checks its SHA-256 against the one GitHub reports (if GitHub reports none it says so and carries on);
+2. creates a virtual environment (Windows: `%LOCALAPPDATA%\TaskWeave\venv`; macOS and Linux: `~/taskweave/venv`) and installs the wheel;
+3. writes a starter `taskweave` profile and a workspace folder (`~/TaskWeaveWorkspace`), **never overwriting an existing settings file**;
+4. runs `taskweave doctor` and tells you what to fix, for example a missing or unsigned Claude Code, or a `.cmd` shim that Windows must not use;
+5. starts the control center and opens it in your browser (it keeps running in the background; `-NoOpen` / `--no-open` skips this).
+
+It does not start the MCP server or run a job. The settings file is the usual per-user one (or `TASKWEAVE_CONFIG`, if set); an existing file is never edited, so if it has no profile with the chosen name the installer says so, skips `doctor`, and tells you to pass `-Profile` with one of your profiles or to create one in the control center. Running it again is safe: the same version changes nothing, a newer release upgrades the package, and your settings are kept. Options: `-Wheel <file>` / `--wheel <file>` installs a wheel you downloaded yourself (use this when `gh` is not available; no download happens), `-Tag v0.1.0` / `--tag v0.1.0` picks a release, and `-Root`, `-Workspace`, `-Profile` (`--root`, `--workspace`, `--profile`) change the folders and profile name. The installer needs the `taskweave_install.py` file next to the shell script, which is why the command above downloads both. From a checkout, run `.\scripts\install.ps1` or `sh scripts/install.sh` directly.
+
+Manual install, if you prefer to do each step yourself. Get the wheel from the repository's *Releases* page (you need access to the repository), or with the GitHub CLI after `gh auth login`:
 
 ```bash
 gh release download v0.1.0 --repo subhash7476/TaskWeave --pattern "*.whl"
@@ -764,6 +770,7 @@ The automated suite uses a stub and never calls the real CLI. Before each releas
 10. **ChatGPT through the OpenAI tunnel client (Windows, manual).** CI cannot run this: it needs a real tunnel, a runtime key, a ChatGPT workspace and a signed-in CLI. Prerequisites and commands are in [Connect TaskWeave to ChatGPT](#connect-taskweave-to-chatgpt-using-the-openai-tunnel-client-windows). With a disposable workspace and the ceiling at `read_only`: Steps 1 and 2 print exactly two JSON lines with `TaskWeave` and the release version; Step 3 `doctor` passes and `/readyz` returns 200; ChatGPT lists the eight tools; Step 5 items 2 to 5 give `completed` (return code `0`, `report_persisted: true`) and `cancelled` (`cancelled_by_user`, `termination_pending: false`); a `read_write` request is rejected with no job created; items 8 and 9 give a second turn in the same thread and a CSV that ChatGPT fetches with `get_job_artifact`. Optionally repeat the write test (item 6) on a separate instance with the ceiling raised, then lower it again.
 11. **Control center and profiles.** With a throwaway settings file: `taskweave-control --config <file>`, create a profile (a missing workspace is reported next to its field and nothing is saved), start `taskweave --profile <name> --config <file>`, and confirm a job uses the profile's default model and effort. Change the default effort in the page and confirm the next job uses it without a restart. In Health, the profile shows all checks OK; with the CLI signed out (or the workspace renamed) the matching check shows *Problem*. On Windows, repeat the start from the Microsoft Store version of PowerShell if you use it.
 12. **Read-only data folders.** Add a folder outside the workspace (with a decoy file next to it, outside both) as a data folder and restart. A `read_only` job reads a file in it and lists it under `data_folders`; asking it to create a file there, or to read the decoy, is refused. A `read_write` job does not get the folder (its `data_folders` is empty and the read is refused). Health shows the folder with its item count.
+13. **One-command installer.** On a clean Windows user account (and on macOS or Linux if you can), with only Python 3.10+, `gh` signed in and no TaskWeave: download `install.ps1` and `taskweave_install.py` from the new release as shown in [Install](#install) and run it. It must download the wheel, report `SHA-256 verified`, create the venv, run `doctor`, and open the control center. Run it a second time (nothing changes, settings kept). Then run it with `-Wheel` and `gh` removed from PATH (still works), and with neither (ends in the two-way instruction, no traceback). Windows has no CI, so this item is the only Windows test of `install.ps1`; the logic itself is covered by `tests/test_installer.py`.
 
 ## Troubleshooting
 
@@ -821,7 +828,7 @@ pytest
 
 The lint rule set is small and lives in `pyproject.toml` (`[tool.ruff]`: E, F, I, B, UP; 120 columns). The manually started Linux CI job runs the same `ruff check` before building.
 
-Layout: the code is the package `src/taskweave_mcp/`: `config.py` (settings from the environment and their validation, including the model policy), `settings.py` (settings file and profiles), `runner.py` (generic spawn, process-tree kill, output caps, the prompt wrapper), `launchers.py` (starting a CLI without a shell, including npm shims as `node <script>`), `permissions.py` (mode names, validation and the ceiling), `claude_policy.py` (Claude's flags for each mode), `jobs.py` (queue, persistence, watchdog, threads, model/effort policy, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract, the catalog of known providers, and the Claude adapter), `attachments.py`, `artifacts.py`, `report_artifacts.py` (files returned inline in a report), `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `_legacy.py` (entry points for the old command names), `viewer.py` + `viewer_page.html` (session viewer and the control center page), `control.py` (control center server and settings API), `health.py` (the control center's health checks). `src/claude_research_bridge/` is a two-file compatibility shim that forwards the old import name to `taskweave_mcp`. Tests use `tests/fake_claude.py`, a configurable stub, and a test-only second provider (`tests/echo_provider.py` with `tests/fake_echo_cli.py`) for the provider-neutral contract tests. `scripts/check_dist.py` inspects a built wheel and sdist, `scripts/smoke_installed.py` smoke-tests an installed wheel with the stub, `scripts/verify_permissions.py` is the real-CLI permission harness and `scripts/verify_attachments.py` the real-CLI check for read-only attachments (both cost money; see the manual checklist). `reference/` holds the original single-file prototype for reference only.
+Layout: the code is the package `src/taskweave_mcp/`: `config.py` (settings from the environment and their validation, including the model policy), `settings.py` (settings file and profiles), `runner.py` (generic spawn, process-tree kill, output caps, the prompt wrapper), `launchers.py` (starting a CLI without a shell, including npm shims as `node <script>`), `permissions.py` (mode names, validation and the ceiling), `claude_policy.py` (Claude's flags for each mode), `jobs.py` (queue, persistence, watchdog, threads, model/effort policy, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract, the catalog of known providers, and the Claude adapter), `attachments.py`, `artifacts.py`, `report_artifacts.py` (files returned inline in a report), `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `_legacy.py` (entry points for the old command names), `viewer.py` + `viewer_page.html` (session viewer and the control center page), `control.py` (control center server and settings API), `health.py` (the control center's health checks). `src/claude_research_bridge/` is a two-file compatibility shim that forwards the old import name to `taskweave_mcp`. Tests use `tests/fake_claude.py`, a configurable stub, and a test-only second provider (`tests/echo_provider.py` with `tests/fake_echo_cli.py`) for the provider-neutral contract tests. `scripts/taskweave_install.py` with the `install.ps1` / `install.sh` shims is the one-command installer (standard library only; see [Install](#install)), `scripts/check_dist.py` inspects a built wheel and sdist, `scripts/smoke_installed.py` smoke-tests an installed wheel with the stub, `scripts/verify_permissions.py` is the real-CLI permission harness and `scripts/verify_attachments.py` the real-CLI check for read-only attachments (both cost money; see the manual checklist). `reference/` holds the original single-file prototype for reference only.
 
 ## License
 
@@ -859,9 +866,9 @@ Releases are **private GitHub Releases** of this private repository, with the wh
    python /path/to/checkout/scripts/smoke_installed.py --fake-claude /path/to/checkout/tests/fake_claude.py
    ```
 6. Tag the release commit and push only that tag: `git tag -a vX.Y.Z -m "TaskWeave X.Y.Z"`, then `git push origin vX.Y.Z`.
-7. Create the GitHub Release from that tag with both archives attached:
+7. Create the GitHub Release from that tag with both archives and the three installer files (`install.ps1`, `install.sh`, `taskweave_install.py`) attached, so a user with `gh` can fetch them without a checkout:
    ```bash
-   gh release create vX.Y.Z dist/taskweave_mcp-X.Y.Z-py3-none-any.whl dist/taskweave_mcp-X.Y.Z.tar.gz --repo subhash7476/TaskWeave --title "TaskWeave X.Y.Z" --notes-file release-notes.md --verify-tag
+   gh release create vX.Y.Z dist/taskweave_mcp-X.Y.Z-py3-none-any.whl dist/taskweave_mcp-X.Y.Z.tar.gz scripts/install.ps1 scripts/install.sh scripts/taskweave_install.py --repo subhash7476/TaskWeave --title "TaskWeave X.Y.Z" --notes-file release-notes.md --verify-tag
    ```
 8. In a fresh virtual environment, download the wheel from the release (`gh release download vX.Y.Z --repo subhash7476/TaskWeave --pattern "*.whl"`), install it, and check that `taskweave --version` prints `taskweave X.Y.Z`.
 
