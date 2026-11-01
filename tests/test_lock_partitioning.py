@@ -128,3 +128,77 @@ def test_status_stays_fast_during_a_slow_report_write(make_config, managers, mon
     assert m.list_jobs()[0]["job_id"] == job_id
     assert time.monotonic() - started < 0.5
     wait_status(m, job_id, "completed")
+
+
+def test_cancel_during_the_finish_never_signals_the_exited_process(make_config, managers, monkeypatch):
+    """The process is gone and its PID may be reused while the result is being saved."""
+    m = managers(make_config())
+    real_finalize = m.artifacts.finalize
+    finalizing = threading.Event()
+    calls = []
+
+    def slow_finalize(*args, **kwargs):
+        finalizing.set()
+        time.sleep(0.8)
+        return real_finalize(*args, **kwargs)
+
+    monkeypatch.setattr(m.artifacts, "finalize", slow_finalize)
+    monkeypatch.setattr(runner, "terminate_tree_verified", lambda pid, grace=3.0: calls.append(pid) or True)
+    job_id = m.submit("x")["job_id"]
+    assert finalizing.wait(20), "the finish never started"
+    assert job_id in m._finishing
+
+    m.cancel(job_id)
+
+    assert calls == []
+    assert wait_status(m, job_id, "completed")["status"] == "completed"
+    assert m._requested_terminal == {}
+
+
+def test_a_stale_or_reused_pid_is_never_terminated(make_config, managers, monkeypatch):
+    """A re-attached job whose recorded PID now belongs to another process is left alone."""
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "sleep")
+    monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "120")
+    m = managers(make_config(), start_watchdog=False)
+    job_id = m.submit("x")["job_id"]
+    wait_status(m, job_id, "running")
+    real = m._procs.pop(job_id)  # now it looks re-attached after a restart
+    bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        m._jobs[job_id]["pid"] = bystander.pid
+        m._jobs[job_id]["pid_create_time"] = 1.0  # not this process's creation time
+
+        assert m._terminate(job_id, "cancelled", "cancelled_by_user") is True
+
+        assert bystander.poll() is None, "an unrelated process was terminated"
+    finally:
+        bystander.kill()
+        bystander.wait(10)
+        runner.terminate_tree_verified(real.pid)
+
+
+def test_timeout_and_cancel_at_once_stop_the_tree_once(make_config, managers, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "sleep")
+    monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "120")
+    real_terminate = runner.terminate_tree_verified
+    calls = []
+
+    def slow_terminate(pid, grace=3.0):
+        calls.append(pid)
+        time.sleep(0.6)
+        return real_terminate(pid, grace)
+
+    monkeypatch.setattr(runner, "terminate_tree_verified", slow_terminate)
+    m = managers(make_config(job_timeout_seconds=1))
+    job_id = m.submit("x")["job_id"]
+    assert wait_for(lambda: job_id in m._terminating, 30), "the watchdog never timed the job out"
+
+    m.cancel(job_id)  # arrives while the watchdog's termination is in flight
+
+    final = wait_status(m, job_id, "timed_out", "cancelled")
+    assert len(calls) == 1
+    assert final["status"] in ("timed_out", "cancelled")
+    assert not m._terminating and not m._finishing

@@ -887,16 +887,27 @@ class JobManager:
         with self._lock:
             if job_id in self._terminating:
                 return None
+            if job_id in self._finishing:
+                # The process has already exited and its result is being saved. Its PID
+                # may be reused by now, so never signal it; the finish decides the outcome.
+                return True
             if terminal_status is not None:
                 self._requested_terminal[job_id] = (
                     terminal_status, terminal_reason or "terminated"
                 )
             self._terminating.add(job_id)
             proc = self._procs.get(job_id)
-            pid = proc.pid if proc else self._jobs[job_id].get("pid")
+            meta = self._jobs[job_id]
+            pid = proc.pid if proc else meta.get("pid")
+            create_time = meta.get("pid_create_time")
         try:
             if not pid:
                 return True
+            if proc is not None:
+                if proc.poll() is not None:
+                    return True  # exited and reaped: nothing left to stop, and the PID is free
+            elif not runner.is_same_process(pid, create_time):
+                return True  # a re-attached job whose process is gone or whose PID was reused
             try:
                 stopped = runner.terminate_tree_verified(pid)
             except Exception:
