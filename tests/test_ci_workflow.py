@@ -158,7 +158,7 @@ def test_hygiene_outcome_for_each_git_grep_exit_status(git_status, passes, messa
 def test_ci_pythons_are_the_oldest_supported_and_the_newest_tested():
     versions = [re.search(r'python-version: "([\d.]+)"', s).group(1) for _, s in steps_with("actions/setup-python")]
     assert versions == PYTHONS
-    for version, (_, step) in zip(PYTHONS, steps_with("actions/setup-python")):
+    for version, (_, step) in zip(PYTHONS, steps_with("actions/setup-python"), strict=False):
         assert f"id: {interpreter(version)}\n" in step
     minimum = re.search(r'^requires-python\s*=\s*">=([\d.]+)"', PYPROJECT, re.M).group(1)
     assert PYTHONS[0] == minimum
@@ -167,7 +167,7 @@ def test_ci_pythons_are_the_oldest_supported_and_the_newest_tested():
 def test_the_tests_run_on_both_pythons_with_the_stub_and_report_both():
     tests = steps_with("-m pytest")
     assert len(tests) == len(PYTHONS)
-    for version, (_, step) in zip(PYTHONS, tests):
+    for version, (_, step) in zip(PYTHONS, tests, strict=False):
         assert f"Test on Python {version}" in step
         assert f"PY: ${{{{ steps.{interpreter(version)}.outputs.python-path }}}}" in step
         assert '"$PY" -m pip install -e ".[dev]"' in step and '"$PY" -m pytest -v' in step
@@ -187,7 +187,7 @@ def test_build_checks_the_archives_from_the_untouched_checkout_before_the_smoke_
 def test_smoke_installs_the_built_wheel_on_both_pythons_and_runs_outside_the_checkout():
     smokes = steps_with("smoke_installed.py")
     assert len(smokes) == len(PYTHONS)
-    for version, (_, step) in zip(PYTHONS, smokes):
+    for version, (_, step) in zip(PYTHONS, smokes, strict=False):
         env = f"clean-env-{version}"
         assert f"PY: ${{{{ steps.{interpreter(version)}.outputs.python-path }}}}" in step
         assert f'"$PY" -m venv {env}\n' in step                                 # a new environment
@@ -221,6 +221,14 @@ def test_actions_are_pinned_to_a_major_version():
 def test_files_the_workflow_runs_exist():
     for path in sorted(set(re.findall(r"(scripts/[\w.]+\.py|tests/[\w.]+\.py)", WORKFLOW))):
         assert (ROOT / path).is_file(), path
+
+
+def test_ci_lints_with_ruff_before_the_build():
+    [(lint_at, lint)] = steps_with("-m ruff check")
+    assert '"$PY" -m ruff check src tests scripts' in lint
+    assert 'if: ${{ !cancelled() }}' in lint
+    [(build_at, _)] = steps_with("-m build")
+    assert lint_at < build_at
 
 
 def test_no_pre_rename_names_and_no_real_cli_in_the_workflow():

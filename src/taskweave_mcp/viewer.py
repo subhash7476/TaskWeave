@@ -14,9 +14,10 @@ import re
 import sys
 import threading
 import webbrowser
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -137,8 +138,9 @@ def _manifest_entries(job_dir: Path, name: str, key: str) -> list[dict[str, Any]
         if not isinstance(item, dict) or not isinstance(item.get("filename"), str):
             continue
         artifact_id = item.get("artifact_id")
+        safe_id = artifact_id if isinstance(artifact_id, str) and ARTIFACT_ID_RE.fullmatch(artifact_id) else None
         out.append({
-            "artifact_id": artifact_id if isinstance(artifact_id, str) and ARTIFACT_ID_RE.fullmatch(artifact_id) else None,
+            "artifact_id": safe_id,
             "filename": Path(item["filename"]).name or "file",
             "media_type": str(item.get("media_type") or ""),
             "size_bytes": item.get("size_bytes") if isinstance(item.get("size_bytes"), int) else None,
@@ -418,7 +420,10 @@ def _headers() -> dict[str, str]:
     return {
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'",
+        "Content-Security-Policy": (
+            "default-src 'none'; style-src 'unsafe-inline'; "
+            "script-src 'unsafe-inline'; connect-src 'self'"
+        ),
         "Referrer-Policy": "no-referrer",
     }
 

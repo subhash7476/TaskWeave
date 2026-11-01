@@ -1,0 +1,8 @@
+# Run `pre-commit install` once in a checkout to lint staged Python files before each commit.
+# The same rule set and line width live in pyproject.toml ([tool.ruff]).
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.3
+    hooks:
+      - id: ruff
+        args: [--fix]

@@ -289,7 +289,7 @@ def test_permission_pair_matrix(env, pair):
     else:
         with pytest.raises(ConfigError) as exc:
             load_config(env)
-        line = next(l for l in str(exc.value).splitlines() if "Permission settings conflict:" in l)
+        line = next(entry for entry in str(exc.value).splitlines() if "Permission settings conflict:" in entry)
         for name, _, effective in pair:
             assert f"{name}={effective}" in line
 
@@ -500,9 +500,8 @@ def test_empty_ordinary_setting_still_counts_as_unset(env, suffix):
 
 
 def test_empty_canonical_sensitive_setting_stops_the_real_command(env, tmp_path):
-    import subprocess
-
     import os
+    import subprocess
 
     child_env = {k: v for k, v in os.environ.items()
                  if not k.upper().startswith(("TASKWEAVE_", "CLAUDE_BRIDGE_", "MODEL_CLI_"))}

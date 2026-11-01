@@ -1,17 +1,16 @@
 """Provider-neutral result fields (R7) and the optional viewer deep link (R8)."""
 
-import json
 import os
 
 import pytest
+from conftest import FAKE, wait_for
+from echo_provider import EchoProvider
 
 from taskweave_mcp.config import Config, ConfigError, ProviderSettings, load_config
 from taskweave_mcp.jobs import JobManager
 from taskweave_mcp.providers import catalog
 from taskweave_mcp.server import _watch_url
 from taskweave_mcp.settings import fields
-from conftest import FAKE, wait_for
-from echo_provider import EchoProvider
 
 ECHO_STUB = os.path.join(os.path.dirname(__file__), "fake_echo_cli.py")
 

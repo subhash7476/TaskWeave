@@ -128,7 +128,7 @@ def _hash_file(path: Path) -> str:
 
 
 def _artifact_id(relative_path: str, content_sha256: str) -> str:
-    return hashlib.sha256(f"{relative_path}\0{content_sha256}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{relative_path}\0{content_sha256}".encode()).hexdigest()
 
 
 def _csv_formula_risk(text: str) -> bool:

@@ -13,15 +13,16 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from . import config as cfg
 from . import runner, settings
 from .providers import catalog
 from .providers.base import Provider
-from .viewer import job_dirs, summarize, _meta
+from .viewer import _meta, job_dirs, summarize
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 _RANK = {OK: 0, WARN: 1, FAIL: 2}

@@ -19,9 +19,9 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping
 from urllib.parse import urlsplit
 
 from platformdirs import user_data_dir
@@ -561,7 +561,7 @@ def _viewer_url(
         return None
     try:
         parts = urlsplit(raw.strip())
-        parts.port  # validates the port (raises ValueError when it is not a number)
+        _ = parts.port  # validates the port (raises ValueError when it is not a number)
     except ValueError:
         problems.append(f"{name} must be a valid http(s) URL.")
         return None

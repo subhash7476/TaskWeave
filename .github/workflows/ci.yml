@@ -52,6 +52,17 @@ jobs:
         with:
           python-version: "3.13"
 
+      # The same rule set as pyproject.toml ([tool.ruff]); it catches defects before the build.
+      - name: Lint (ruff)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          PY: ${{ steps.py313.outputs.python-path }}
+        run: |
+          set -eu
+          "$PY" -m pip install "ruff>=0.6"
+          "$PY" -m ruff check src tests scripts
+
       # Built before the tests run, so the archives come from the untouched checkout.
       - name: Build the wheel and sdist and check them (contents, metadata, commands, no pre-rename names)
         id: build

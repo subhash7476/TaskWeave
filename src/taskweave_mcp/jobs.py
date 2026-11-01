@@ -20,8 +20,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import psutil
-
 from . import permissions, report_artifacts, runner, settings
 from .artifacts import ArtifactError, ArtifactStore
 from .attachments import AttachmentError, AttachmentStore, coerce_requests
@@ -34,6 +32,8 @@ log = logging.getLogger("taskweave_mcp.jobs")
 
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 STDERR_TAIL_CHARS = 8000
+THREADS_FILE = "threads.json"
+THREAD_TOMBSTONE_DAYS = 365
 
 QUEUED, RUNNING = "queued", "running"
 COMPLETED, FAILED, TIMED_OUT, CANCELLED = "completed", "failed", "timed_out", "cancelled"
@@ -104,6 +104,25 @@ def _safe_filesystem_error(exc: BaseException) -> str:
     return f"filesystem_error:{type(exc).__name__}"
 
 
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` through a sibling temp file and ``os.replace``.
+
+    A crash or a failing replace can leave the previous file intact and never a
+    partially written one. The temp file is removed when the write or replace
+    fails.
+    """
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def _public_error_code(reason: str | None) -> str | None:
     """A provider-neutral outcome code for a finished job.
 
@@ -125,6 +144,12 @@ def _parse(ts: str | None) -> datetime | None:
         return datetime.fromisoformat(ts) if ts else None
     except ValueError:
         return None
+
+
+def _parse_utc(ts: str | None) -> datetime | None:
+    """Parse an ISO timestamp for comparison, treating a missing zone as UTC."""
+    value = _parse(ts)
+    return value.replace(tzinfo=timezone.utc) if value is not None and value.tzinfo is None else value
 
 
 class JobManager:
@@ -150,6 +175,9 @@ class JobManager:
         self.providers = providers or ProviderRegistry.from_config(config)
         self.artifacts = ArtifactStore(config)
         self.attachments = AttachmentStore(config)
+        self._threads_path = self.jobs_dir / THREADS_FILE
+        self._thread_tombstones: dict[str, str] = {}
+        self._load_thread_tombstones()
         self._provider_capabilities: dict[str, list[str]] = {}
         self._provider_versions: dict[str, str | None] = {}
         self._recover()
@@ -181,12 +209,80 @@ class JobManager:
             meta.update(updates)
             meta["updated_at"] = _now()
             path = self._file(job_id, "metadata.json")
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, path)
+            _write_text_atomic(path, json.dumps(meta, indent=2, ensure_ascii=False))
             return meta
 
     # ------------------------------------------------------------------ lifecycle
+
+    def _load_thread_tombstones(self) -> None:
+        """Load the ids of threads emptied by retention, pruning old entries.
+
+        The file is an operator-visible hint, never job state: a missing or
+        corrupt file only degrades an expired thread's error from
+        ``thread_expired`` to ``thread_not_found``.
+        """
+        try:
+            payload = json.loads(self._threads_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except (OSError, json.JSONDecodeError):
+            log.warning("could not read %s; thread expiry hints are unavailable",
+                        self._threads_path.name)
+            return
+        raw = payload.get("threads") if isinstance(payload, dict) else None
+        if not isinstance(raw, dict):
+            return
+        cutoff = datetime.now(timezone.utc) - timedelta(days=THREAD_TOMBSTONE_DAYS)
+        pruned = False
+        for thread_id, entry in raw.items():
+            removed_at = entry.get("removed_at") if isinstance(entry, dict) else None
+            when = _parse_utc(removed_at) if isinstance(removed_at, str) else None
+            if not valid_job_id(thread_id) or when is None or when < cutoff:
+                pruned = True
+                continue
+            self._thread_tombstones[thread_id] = removed_at
+        if pruned:
+            try:
+                self._save_thread_tombstones()
+            except OSError:
+                log.exception("could not prune expired thread hints")
+
+    def _save_thread_tombstones(self) -> None:
+        payload = {
+            "threads": {
+                thread_id: {"removed_at": removed_at}
+                for thread_id, removed_at in sorted(self._thread_tombstones.items())
+            }
+        }
+        _write_text_atomic(self._threads_path, json.dumps(payload, indent=2, ensure_ascii=False))
+
+    def _remember_expired_threads(self, removed: list[dict[str, Any]]) -> None:
+        """Record threads whose last retained job just went away, and prune old hints."""
+        live = {meta.get("thread_id") for meta in self._jobs.values()}
+        changed = False
+        now = _now()
+        for meta in removed:
+            thread_id = meta.get("thread_id")
+            if (
+                isinstance(thread_id, str)
+                and valid_job_id(thread_id)
+                and thread_id not in live
+                and thread_id not in self._thread_tombstones
+            ):
+                self._thread_tombstones[thread_id] = now
+                changed = True
+        cutoff = datetime.now(timezone.utc) - timedelta(days=THREAD_TOMBSTONE_DAYS)
+        stale = [
+            thread_id for thread_id, removed_at in self._thread_tombstones.items()
+            if (_parse_utc(removed_at) or datetime.min.replace(tzinfo=timezone.utc)) < cutoff
+        ]
+        for thread_id in stale:
+            del self._thread_tombstones[thread_id]
+        if changed or stale:
+            try:
+                self._save_thread_tombstones()
+            except OSError:
+                log.exception("could not persist thread expiry hints")
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -822,9 +918,7 @@ class JobManager:
             report_persisted = False
             if self._file(job_id, "stdout.txt").exists():
                 try:
-                    self._file(job_id, "report.txt").write_text(
-                        report, encoding="utf-8"
-                    )
+                    _write_text_atomic(self._file(job_id, "report.txt"), report)
                 except OSError as exc:
                     log.exception("report persistence failed for job %s", job_id)
                     persistence_error = _safe_filesystem_error(exc)
@@ -970,6 +1064,12 @@ class JobManager:
             else:
                 turns = [m.get("turn") for m in self._jobs.values() if m.get("thread_id") == thread_id]
                 if not turns:
+                    if thread_id in self._thread_tombstones:
+                        raise JobError(
+                            "This thread's jobs were removed by the retention policy "
+                            f"({self.config.retention_days} days). Omit thread_id to start a new thread.",
+                            code="thread_expired",
+                        )
                     raise JobError(
                         "Unknown thread ID. Omit thread_id to start a new thread.",
                         code="thread_not_found",
@@ -1332,6 +1432,7 @@ class JobManager:
     def cleanup(self, force_make_room: bool = False) -> list[str]:
         """Delete finished jobs older than the retention period (and oldest ones if over the cap)."""
         removed: list[str] = []
+        removed_meta: list[dict[str, Any]] = []
         with self._lock:
             cutoff = datetime.now(timezone.utc) - timedelta(days=self.config.retention_days)
             finished = sorted(
@@ -1346,5 +1447,6 @@ class JobManager:
                     removed.append(meta["job_id"])
             for job_id in removed:
                 shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
-                self._jobs.pop(job_id, None)
+                removed_meta.append(self._jobs.pop(job_id, {}) or {})
+            self._remember_expired_threads(removed_meta)
         return removed

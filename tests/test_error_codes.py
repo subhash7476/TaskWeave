@@ -5,11 +5,11 @@ import json
 from pathlib import Path
 
 import pytest
+from conftest import wait_for
 
 from taskweave_mcp import jobs
 from taskweave_mcp.jobs import ERROR_CODES, JobError, JobManager
 from taskweave_mcp.server import _respond
-from conftest import wait_for
 
 
 def raise_job_error(code: str):

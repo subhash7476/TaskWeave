@@ -184,7 +184,7 @@ def test_build_checks_the_archives_from_the_untouched_checkout_before_anything_i
 def test_the_tests_run_on_both_pythons_with_the_stub_and_report_both():
     tests = steps_with("-m pytest")
     assert len(tests) == len(PYTHONS)
-    for version, (_, step) in zip(PYTHONS, tests):
+    for version, (_, step) in zip(PYTHONS, tests, strict=False):
         assert f"Test on Python {version}" in step
         assert script(step) == (f'set -eu\nPY="$AGENT_TEMPDIRECTORY/py{version}/bin/python"\n'
                                 '"$PY" -m pip install -e ".[dev]"\n"$PY" -m pytest -v\n')
@@ -199,7 +199,7 @@ def test_the_hygiene_scan_runs_inside_the_test_suite():
 def test_smoke_installs_the_built_wheel_on_both_pythons_and_runs_outside_the_checkout():
     smokes = steps_with("smoke_installed.py")
     assert len(smokes) == len(PYTHONS)
-    for version, (_, step) in zip(PYTHONS, smokes):
+    for version, (_, step) in zip(PYTHONS, smokes, strict=False):
         env = f"clean-env-{version}"
         assert script(step) == (
             f'set -eu\n"$AGENT_TEMPDIRECTORY/py{version}/bin/python" -m venv {env}\n'

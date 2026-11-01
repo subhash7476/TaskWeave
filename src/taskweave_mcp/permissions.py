@@ -56,7 +56,8 @@ def check_allowed(mode: str, maximum: str) -> None:
     if mode_rank(mode) > mode_rank(maximum):
         raise ModeError(
             f"permission_mode {mode!r} is not permitted on this server (maximum: {maximum!r}). "
-            "The server operator can raise TASKWEAVE_MAX_PERMISSION_MODE (the older MODEL_CLI_ and CLAUDE_BRIDGE_ names are deprecated)."
+            "The server operator can raise TASKWEAVE_MAX_PERMISSION_MODE (the older "
+            "MODEL_CLI_ and CLAUDE_BRIDGE_ names are deprecated)."
         )
 
 

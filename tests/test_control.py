@@ -33,7 +33,11 @@ def client(env):
 
 def put(client, name, values, **headers):
     base = {"X-TaskWeave-Token": TOKEN, "Content-Type": "application/json", "Origin": "http://127.0.0.1:8765"}
-    return client.put(f"/api/settings/profiles/{name}", content=json.dumps({"values": values}), headers={**base, **headers})
+    return client.put(
+        f"/api/settings/profiles/{name}",
+        content=json.dumps({"values": values}),
+        headers={**base, **headers},
+    )
 
 
 def test_page_carries_the_token_only_in_the_control_center(client, env):
@@ -105,7 +109,8 @@ def test_jobs_follow_the_chosen_profile(client):
     assert default["threads"][0]["title"] == "default folder job"
     chosen = client.get("/api/threads", params={"profile": "a"}).json()
     assert chosen["threads"][0]["title"] == "profile folder job"
-    assert client.get(f"/api/threads/{JOB}", params={"profile": "a"}).json()["turns"][0]["user_task"] == "profile folder job"
+    detail = client.get(f"/api/threads/{JOB}", params={"profile": "a"}).json()
+    assert detail["turns"][0]["user_task"] == "profile folder job"
     assert client.get("/api/threads", params={"profile": "nope"}).status_code == 404
 
 

@@ -13,7 +13,11 @@ import pytest
 from taskweave_mcp import config as config_module
 from taskweave_mcp import viewer
 from taskweave_mcp.config import (
-    APP_NAME, LEGACY_APP_NAME, ConfigError, load_config, resolve_default_jobs_dir,
+    APP_NAME,
+    LEGACY_APP_NAME,
+    ConfigError,
+    load_config,
+    resolve_default_jobs_dir,
 )
 
 
@@ -109,13 +113,15 @@ def test_conflict_is_deterministic_and_changes_nothing_on_disk(data):
 @pytest.mark.parametrize("case", ["both_empty", "only_original", "only_new", "original_has_jobs"])
 def test_resolution_is_repeatable_and_never_changes_the_disk(data, case):
     if case == "both_empty":
-        data.make(data.new); data.make(data.old)
+        data.make(data.new)
+        data.make(data.old)
     elif case == "only_original":
         data.make(data.old, jobs=1)
     elif case == "only_new":
         data.make(data.new, jobs=1)
     else:
-        data.make(data.new); data.make(data.old, jobs=1)
+        data.make(data.new)
+        data.make(data.old, jobs=1)
     before = data.snapshot()
     results = {resolve_default_jobs_dir()[0] for _ in range(3)}
     assert len(results) == 1
