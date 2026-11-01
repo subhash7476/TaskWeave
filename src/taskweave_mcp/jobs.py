@@ -104,6 +104,25 @@ def _safe_filesystem_error(exc: BaseException) -> str:
     return f"filesystem_error:{type(exc).__name__}"
 
 
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` through a sibling temp file and ``os.replace``.
+
+    A crash or a failing replace can leave the previous file intact and never a
+    partially written one. The temp file is removed when the write or replace
+    fails.
+    """
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def _public_error_code(reason: str | None) -> str | None:
     """A provider-neutral outcome code for a finished job.
 
@@ -181,9 +200,7 @@ class JobManager:
             meta.update(updates)
             meta["updated_at"] = _now()
             path = self._file(job_id, "metadata.json")
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, path)
+            _write_text_atomic(path, json.dumps(meta, indent=2, ensure_ascii=False))
             return meta
 
     # ------------------------------------------------------------------ lifecycle
@@ -822,9 +839,7 @@ class JobManager:
             report_persisted = False
             if self._file(job_id, "stdout.txt").exists():
                 try:
-                    self._file(job_id, "report.txt").write_text(
-                        report, encoding="utf-8"
-                    )
+                    _write_text_atomic(self._file(job_id, "report.txt"), report)
                 except OSError as exc:
                     log.exception("report persistence failed for job %s", job_id)
                     persistence_error = _safe_filesystem_error(exc)

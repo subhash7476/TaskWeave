@@ -309,7 +309,7 @@ def test_report_write_failure_is_terminal_and_not_success(make_config, monkeypat
     real_write_text = Path.write_text
 
     def flaky_write_text(self, data, *args, **kwargs):
-        if self.name == "report.txt":
+        if self.name.startswith("report.txt"):  # the atomic temp file included
             raise OSError(13, "Permission denied")
         return real_write_text(self, data, *args, **kwargs)
 
@@ -332,6 +332,32 @@ def test_report_write_failure_is_terminal_and_not_success(make_config, monkeypat
         )
         assert meta["status"] == "failed"
         assert meta["reason"] == "report_write_failed"
+    finally:
+        m.close()
+
+
+def test_report_replace_failure_leaves_no_partial_report(make_config, monkeypatch):
+    from pathlib import Path
+
+    from taskweave_mcp import jobs as jobs_module
+
+    real_replace = jobs_module.os.replace
+
+    def flaky_replace(src, dst, *args, **kwargs):
+        if Path(dst).name == "report.txt":
+            raise OSError(13, "Permission denied")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(jobs_module.os, "replace", flaky_replace)
+    m = JobManager(make_config(), poll_interval=0.05)
+    try:
+        job_id = m.submit("x")["job_id"]
+        status = _wait_status(m, job_id, "failed")
+        assert status["reason"] == "report_write_failed"
+        assert status["report_persisted"] is False
+        job = m.job_dir(job_id)
+        assert not (job / "report.txt").exists()  # no partial or stale report
+        assert not (job / "report.txt.tmp").exists()
     finally:
         m.close()
 
