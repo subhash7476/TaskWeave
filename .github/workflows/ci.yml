@@ -1,107 +1,112 @@
 name: CI
 
+# One Ubuntu job that runs only when started by hand (Run workflow, on the branch to check), to
+# save GitHub Actions minutes: never on pull requests or pushes. Windows is tested locally (Python
+# 3.12 on every pull request update, 3.10 and 3.13 before merge) and macOS by a manually started
+# Azure Pipelines run; see "Releasing (maintainer)" in README.md.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  test:
-    name: test (${{ matrix.os }}, py${{ matrix.python }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.10", "3.12", "3.13"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Install
-        run: python -m pip install -e ".[dev]"
-      - name: Test (uses the stub CLI; never calls the real Claude CLI)
-        run: python -m pytest -v
+# Starting it again on the same branch cancels the run already in progress there.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
-  hygiene:
-    name: no personal paths or secrets
+jobs:
+  validate:
+    name: Linux validation (ubuntu-latest, py3.10 and py3.13)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+
       - name: Grep for machine paths and tunnel secrets outside reference/
         shell: bash
         # Matches real identifiers, not setting names: a tunnel ID is tunnel_ plus 32 lowercase
         # letters or digits, optionally after a 4-character namespace; OpenAI keys are sk-proj-/sk-svcacct-/sk-admin-... or legacy sk- plus 40+
         # alphanumerics (the tests' fake sk-ant-... redaction fixtures do not match). Docs may
         # name tunnel_id and the runtime key variable, with placeholders such as tunnel_<your-tunnel-id>.
+        # git grep exits 0 when it finds a match, 1 when it finds none, and 2 or more when the scan
+        # itself fails; only 1 passes.
         run: |
           set -u
-          if git grep -nE 'D:\\|C:\\Users|tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}' -- . ':!reference' ':!CLAUDE.md' ':!docs/prototype-notes.md' ':!.github'; then
-            echo "Found personal paths or tunnel identifiers"; exit 1
-          fi
+          status=0
+          git grep -nE 'D:\\|C:\\Users|tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}' -- . ':!reference' ':!CLAUDE.md' ':!docs/prototype-notes.md' ':!.github' || status=$?
+          case "$status" in
+            0) echo "Found personal paths or tunnel identifiers"; exit 1 ;;
+            1) echo "No personal paths or tunnel identifiers found" ;;
+            *) echo "The hygiene scan itself failed (git grep exit status $status)"; exit 1 ;;
+          esac
 
-  build:
-    name: build wheel and sdist
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    needs: [test, hygiene]
-    steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        id: py310
+        if: ${{ !cancelled() }}
         with:
-          python-version: "3.12"
-      - run: python -m pip install build twine
-      - run: python -m build
-      - run: python -m twine check dist/*
-      - name: Check the archives (contents, metadata, commands, no pre-rename names)
-        run: python scripts/check_dist.py dist
-      - uses: actions/upload-artifact@v4
+          python-version: "3.10"
+      - uses: actions/setup-python@v5
+        id: py313
+        if: ${{ !cancelled() }}
         with:
-          name: dist
-          path: dist/
+          python-version: "3.13"
 
-  smoke:
-    name: installed wheel (${{ matrix.os }}, py${{ matrix.python }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    needs: [build]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.10", "3.13"]
-    steps:
-      # The checkout is only used for the two scripts and the stub CLI; the package under test comes
-      # from the built wheel, installed into a new environment and run from outside the checkout.
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist
-      - name: Install the wheel into a clean environment
+      # Built before the tests run, so the archives come from the untouched checkout.
+      - name: Build the wheel and sdist and check them (contents, metadata, commands, no pre-rename names)
+        id: build
+        if: ${{ !cancelled() }}
         shell: bash
+        env:
+          PY: ${{ steps.py313.outputs.python-path }}
         run: |
           set -eu
-          python -m venv "$RUNNER_TEMP/clean-env"
-          if [ -d "$RUNNER_TEMP/clean-env/Scripts" ]; then
-            VENV_PY="$RUNNER_TEMP/clean-env/Scripts/python"
-          else
-            VENV_PY="$RUNNER_TEMP/clean-env/bin/python"
-          fi
-          "$VENV_PY" -m pip install dist/*.whl
-          echo "VENV_PY=$VENV_PY" >> "$GITHUB_ENV"
-      - name: Smoke-test the installed wheel (stub CLI only; run from outside the checkout)
+          "$PY" -m pip install build twine
+          "$PY" -m build
+          "$PY" -m twine check dist/*
+          "$PY" scripts/check_dist.py dist
+
+      # Each Python's tests run even when the other's fail, so both results are always reported.
+      - name: Test on Python 3.10 (uses the stub CLI; never calls the real Claude CLI)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          PY: ${{ steps.py310.outputs.python-path }}
+        run: |
+          set -eu
+          "$PY" -m pip install -e ".[dev]"
+          "$PY" -m pytest -v
+      - name: Test on Python 3.13 (uses the stub CLI; never calls the real Claude CLI)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          PY: ${{ steps.py313.outputs.python-path }}
+        run: |
+          set -eu
+          "$PY" -m pip install -e ".[dev]"
+          "$PY" -m pytest -v
+
+      # The package under test is the built wheel, installed into a new environment and run from
+      # outside the checkout; the checkout only supplies the smoke script and the stub CLI.
+      - name: Smoke-test the installed wheel on Python 3.10 (stub CLI only; run from outside the checkout)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         working-directory: ${{ runner.temp }}
+        env:
+          PY: ${{ steps.py310.outputs.python-path }}
         run: |
           set -eu
-          "$VENV_PY" "$GITHUB_WORKSPACE/scripts/smoke_installed.py" --fake-claude "$GITHUB_WORKSPACE/tests/fake_claude.py"
+          "$PY" -m venv clean-env-3.10
+          clean-env-3.10/bin/python -m pip install "$GITHUB_WORKSPACE"/dist/*.whl
+          clean-env-3.10/bin/python "$GITHUB_WORKSPACE/scripts/smoke_installed.py" --fake-claude "$GITHUB_WORKSPACE/tests/fake_claude.py"
+      - name: Smoke-test the installed wheel on Python 3.13 (stub CLI only; run from outside the checkout)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          PY: ${{ steps.py313.outputs.python-path }}
+        run: |
+          set -eu
+          "$PY" -m venv clean-env-3.13
+          clean-env-3.13/bin/python -m pip install "$GITHUB_WORKSPACE"/dist/*.whl
+          clean-env-3.13/bin/python "$GITHUB_WORKSPACE/scripts/smoke_installed.py" --fake-claude "$GITHUB_WORKSPACE/tests/fake_claude.py"
