@@ -1,6 +1,6 @@
 # Live output tail (R13b) and binary artifacts (R14): proposals
 
-**Status:** proposals for the owner's decision (2026-11-01). Nothing here is implemented.
+**Status:** decided 2026-11-01: R13b is implemented (default off, `TASKWEAVE_STREAM_OUTPUT`); R14 is declined. Differences from the proposal below: there is no separate `max_stream_bytes`, because the existing `TASKWEAVE_MAX_STDOUT_BYTES` (10 MB) already exceeds the few MiB proposed, so the stream uses it and a job that exceeds it fails as before; and the file is never rewritten from the front. The rest of section 2.3 was built as written.
 **Base:** the review follow-up stack, PRs #13 to #19.
 
 ## 1. Summary

@@ -707,6 +707,7 @@ class JobManager:
                         provider=provider.id, model=request.model,
                         available_tools=",".join(provider.available_tools(request, self.config)),
                         data_dirs=[str(folder) for folder in self._data_dirs(mode, provider)],
+                        stream_output=bool(self.config.stream_output and provider.id == "claude"),
                     )
                 except OSError as exc:
                     persist_error = exc

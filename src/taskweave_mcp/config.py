@@ -61,6 +61,8 @@ ENV_ALLOW_EDITS = "CLAUDE_BRIDGE_ALLOW_EDITS"  # deprecated boolean alias, see l
 ENV_ALLOW_WEB = "TASKWEAVE_ALLOW_WEB"
 # Optional desktop notification when a job finishes. Off by default.
 ENV_DESKTOP_NOTIFY = "TASKWEAVE_DESKTOP_NOTIFY"
+# Claude jobs stream their events to stdout.txt so a running job can be followed. Off by default.
+ENV_STREAM_OUTPUT = "TASKWEAVE_STREAM_OUTPUT"
 ENV_PASS_ENV = "TASKWEAVE_PASS_ENV"
 ENV_AUTH_TOKEN = "TASKWEAVE_AUTH_TOKEN"
 ENV_MAX_QUEUE = "TASKWEAVE_MAX_QUEUE"
@@ -107,7 +109,7 @@ _CLAUDE_SETTING_NAMES = {
 }
 # Names introduced with multi-provider support have no CLAUDE_BRIDGE_ alias.
 _NO_LEGACY_NAMES = {
-    ENV_PROVIDERS, ENV_DATA_DIRS, ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY,
+    ENV_PROVIDERS, ENV_DATA_DIRS, ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY, ENV_STREAM_OUTPUT,
     _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"],
 }
 
@@ -179,6 +181,7 @@ class Config:
     max_permission_mode: str = READ_ONLY
     allow_web: bool = False
     desktop_notify: bool = False
+    stream_output: bool = False
     pass_env: tuple[str, ...] = ()
     auth_token: str | None = field(default=None, repr=False)
     max_queue: int = 20
@@ -778,6 +781,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     )
     allow_web = _bool(env, ENV_ALLOW_WEB, False, problems, warnings, sensitive=True)
     desktop_notify = _bool(env, ENV_DESKTOP_NOTIFY, False, problems, warnings)
+    stream_output = _bool(env, ENV_STREAM_OUTPUT, False, problems, warnings)
     _, raw_pass = _setting(env, ENV_PASS_ENV, problems, warnings, kind="list", sensitive=True)
     pass_env = tuple(n.strip() for n in (raw_pass or "").split(",") if n.strip())
     max_queue = _int(env, ENV_MAX_QUEUE, 20, 0, problems, warnings)
@@ -838,6 +842,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         max_permission_mode=max_mode,
         allow_web=allow_web,
         desktop_notify=desktop_notify,
+        stream_output=stream_output,
         pass_env=pass_env,
         auth_token=auth_token,
         max_queue=max_queue,

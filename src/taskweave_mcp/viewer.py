@@ -24,7 +24,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import cancel_requests
+from . import cancel_requests, stream_output
 from .config import ENV_JOBS_DIR, ConfigError, jobs_dir_override, resolve_default_jobs_dir
 from .pathing import is_link_like, is_safe_regular_file
 from .providers import catalog
@@ -33,6 +33,7 @@ JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _TEXT_MEDIA = ("text/", "application/json", "image/svg+xml", "application/xhtml+xml")
 MAX_FILE_BYTES = 2_000_000
+TAIL_BYTES = 400_000  # where the final event of a long stream is looked for
 META_NAMES = ("metadata.json", "job.json")
 TEXT_FILES = ("prompt.txt", "stdout.txt", "stderr.txt", "report.txt")
 PAGE = Path(__file__).with_name("viewer_page.html")
@@ -64,7 +65,17 @@ def _meta(job_dir: Path) -> tuple[dict[str, Any], str | None]:
 
 
 def extract_report(stdout: str) -> tuple[str, dict[str, Any] | None]:
-    """Claude's JSON envelope -> (report text, envelope). Falls back to raw stdout."""
+    """Claude's JSON envelope -> (report text, envelope). Falls back to raw stdout.
+
+    A streamed job (see stream_output) yields its final `result` event as the envelope; without one the
+    text is only the assistant text so far, never the raw events.
+    """
+    if stream_output.is_stream(stdout):
+        result = stream_output.find_result(stdout)
+        if result is None:
+            return stream_output.safe_view(stdout), None
+        text = result.get("result")
+        return (text if isinstance(text, str) else ""), result
     try:
         payload = json.loads(stdout)
     except (json.JSONDecodeError, ValueError):
@@ -73,6 +84,32 @@ def extract_report(stdout: str) -> tuple[str, dict[str, Any] | None]:
         result = payload.get("result")
         return (result if isinstance(result, str) else ""), payload
     return stdout, None
+
+
+def load_stdout(job_dir: Path) -> tuple[str, bool, int, str, dict[str, Any] | None]:
+    """(text to show, truncated, size, report, envelope) for a job's stdout.txt.
+
+    A stream is shown as its safe view. The first MAX_FILE_BYTES are read for display, so the final
+    `result` event of a large stream is looked for in the end of the file as well.
+    """
+    path = job_dir / "stdout.txt"
+    text, cut, size = _read(path)
+    if not stream_output.is_stream(text):
+        report, envelope = extract_report(text)
+        return text, cut, size, report, envelope
+    result = stream_output.find_result(text)
+    if result is None and cut:
+        try:
+            with path.open("rb") as handle:
+                handle.seek(max(0, size - TAIL_BYTES))
+                result = stream_output.find_result(handle.read().decode("utf-8", errors="replace"))
+        except OSError:
+            result = None
+    shown = stream_output.safe_view(text)
+    if result is None:
+        return shown, cut, size, shown, None
+    report = result.get("result")
+    return shown, cut, size, report if isinstance(report, str) else "", result
 
 
 def user_task(prompt: str) -> str:
@@ -181,8 +218,7 @@ def artifact_text(job_dir: Path, artifact_id: str) -> tuple[int, dict[str, Any]]
 def summarize(job_dir: Path) -> dict[str, Any]:
     meta, meta_name = _meta(job_dir)
     prompt, _, prompt_size = _read(job_dir / "prompt.txt")
-    stdout, _, out_size = _read(job_dir / "stdout.txt")
-    _, envelope = extract_report(stdout)
+    _, _, out_size, _, envelope = load_stdout(job_dir)
     _, _, err_size = _read(job_dir / "stderr.txt")
     created = meta.get("created_at")
     if not created:
@@ -221,7 +257,7 @@ def summarize(job_dir: Path) -> dict[str, Any]:
 def _matches(job_dir: Path, row: dict[str, Any], q: str) -> bool:
     haystack = " ".join(
         [row["job_id"], row["thread_id"], row["status"], row["preview"]]
-        + [_read(job_dir / n)[0] for n in TEXT_FILES]
+        + [load_stdout(job_dir)[0] if n == "stdout.txt" else _read(job_dir / n)[0] for n in TEXT_FILES]
     ).lower()
     return q in haystack
 
@@ -229,15 +265,18 @@ def _matches(job_dir: Path, row: dict[str, Any], q: str) -> bool:
 def job_detail_data(job_dir: Path) -> dict[str, Any]:
     meta, meta_name = _meta(job_dir)
     files: dict[str, Any] = {}
+    stdout_report, envelope = "", None
     for name in TEXT_FILES:
-        text, truncated, size = _read(job_dir / name)
+        if name == "stdout.txt":
+            text, truncated, size, stdout_report, envelope = load_stdout(job_dir)
+        else:
+            text, truncated, size = _read(job_dir / name)
         if (job_dir / name).exists():
             files[name] = {"text": text, "truncated": truncated, "size": size}
     if meta_name:
         raw, truncated, size = _read(job_dir / meta_name)
         files[meta_name] = {"text": raw, "truncated": truncated, "size": size}
-    stdout = files.get("stdout.txt", {}).get("text", "")
-    report, envelope = extract_report(stdout)
+    report = stdout_report
     if "report.txt" in files and (files["report.txt"]["text"] or not report):
         # report.txt is the finalized report: returned files are replaced by short notes.
         report = files["report.txt"]["text"]

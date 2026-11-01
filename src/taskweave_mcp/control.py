@@ -26,8 +26,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import cancel_requests, health, settings
+from . import cancel_requests, health, settings, stream_output
 from .config import EFFORTS, ConfigError, jobs_dir_override, resolve_default_jobs_dir
+from .pathing import is_link_like, is_safe_regular_file
 from .permissions import MODES
 from .providers import catalog
 from .viewer import JOB_ID_RE, _headers, _meta, create_viewer_app, is_local_host
@@ -207,8 +208,31 @@ def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, to
             return _json({"error": "not found"}, 404)
         return _json({"requested": True, "server_running": cancel_requests.server_running(jobs_dir)})
 
+    async def live_job(request: Request) -> Response:
+        """New assistant text and tool names of a streamed job since a byte offset (see stream_output)."""
+        if (bad := read_guard(request)) is not None:
+            return bad
+        job_id = request.path_params["job_id"]
+        if not JOB_ID_RE.fullmatch(job_id):
+            return _json({"error": "invalid job id"}, 400)
+        jobs_dir = jobs_dir_for(request)
+        job_dir = jobs_dir / job_id if jobs_dir is not None else None
+        if job_dir is None or not job_dir.is_dir() or is_link_like(job_dir):
+            return _json({"error": "not found"}, 404)
+        try:
+            after = int(request.query_params.get("after", "0"))
+        except ValueError:
+            return _json({"error": "after must be a number"}, 400)
+        meta = _meta(job_dir)[0]
+        path = job_dir / "stdout.txt"
+        if not meta.get("stream_output") or not is_safe_regular_file(path, job_dir):
+            return _json({"streaming": False, "status": meta.get("status"), "items": [], "next": 0})
+        body = await run_in_threadpool(stream_output.tail, path, after)
+        return _json({"streaming": True, "status": meta.get("status"), **body})
+
     routes = [
         Route("/api/jobs/{job_id}/cancel", cancel_job, methods=["POST"]),
+        Route("/api/jobs/{job_id}/live", live_job, methods=["GET"]),
         Route("/api/health", get_health, methods=["GET"]),
         Route("/api/settings", get_settings, methods=["GET"]),
         Route("/api/settings/profiles/{name}", save_profile, methods=["PUT"]),

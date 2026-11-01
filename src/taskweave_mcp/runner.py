@@ -77,11 +77,20 @@ def launcher(cli: str, node_entry: bool = False) -> list[str]:
 
 
 def build_command(
-    claude_bin: str, prompt: str, mode: str = permissions.DEFAULT_MODE, allow_web: bool = False
+    claude_bin: str,
+    prompt: str,
+    mode: str = permissions.DEFAULT_MODE,
+    allow_web: bool = False,
+    stream: bool = False,
 ) -> list[str]:
-    """The full CLI invocation. Permissions come only from `mode` (validated by the caller)."""
+    """The full CLI invocation. Permissions come only from `mode` (validated by the caller).
+
+    `stream` asks for one JSON event per line while the job runs (`--verbose` is required by the CLI
+    for that format) instead of a single document at the end.
+    """
     policy = claude_policy.policy_for(mode, allow_web)
-    return [*launcher(claude_bin), "-p", prompt, "--output-format", "json", *policy.cli_flags]
+    output = ["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "json"]
+    return [*launcher(claude_bin), "-p", prompt, *output, *policy.cli_flags]
 
 
 def child_env(

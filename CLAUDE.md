@@ -16,6 +16,7 @@ The layout in "Tech constraints" below is the original plan. What exists now, fo
 - `artifacts.py` and `report_artifacts.py`: text artifacts from `<taskweave-artifact>` blocks; the workspace is never scanned.
 - `viewer.py`, `viewer_page.html` and `control.py`: the loopback viewer and the control center (`taskweave-viewer`, `taskweave-control`; token, origin and host guards). The page is one inline script; a syntax error blanks it, and `tests/test_viewer_page_script.py` guards that.
 - `cancel_requests.py`: cancelling from the control center. The control center never builds a `JobManager`; it writes a `cancel.request` file into the job folder and the running server honours it on its next `tick()`. A `server.json` heartbeat (written every 5 s, stale after 15 s) tells the page whether a server is running.
+- `stream_output.py`: opt-in streamed output (`TASKWEAVE_STREAM_OUTPUT`, default off). Finds the final `result` event of a `stream-json` stdout.txt and builds the live tail and the viewer's safe view. The stream's first event holds host paths and the user name, and user events hold tool results, so only assistant text and tool *names* may leave the job folder; a parser fallback for a killed stream must never return raw events. Served by `GET /api/jobs/{id}/live` in `control.py`.
 - `notify.py`: opt-in desktop notification (`TASKWEAVE_DESKTOP_NOTIFY`) carrying only the job id and status.
 - `_legacy.py`: the deprecated `claude-research-bridge` command names.
 - Design notes for the above live in `docs/architecture/`.
@@ -90,7 +91,7 @@ claude-research-bridge/
 - Run non-interactively with `-p "<prompt>"` and a text/JSON output format; always pass `stdin=subprocess.DEVNULL` so it never waits for input.
 - `--tools ""` **fails** (the CLI requires a value). To block all tools, `--disallowedTools "*"` worked.
 - Verify current flag names against `claude --help` on the machine before relying on them; the CLI changes between versions. Detect and record the CLI version in job metadata.
-- Output may not be visible until the process exits; do not promise incremental output.
+- Output may not be visible until the process exits; do not promise incremental output. (With `TASKWEAVE_STREAM_OUTPUT=true` the CLI streams events and the control center can show a live tail; MCP clients still get the report only at the end.)
 
 ## Security (this matters once strangers run it)
 

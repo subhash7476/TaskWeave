@@ -91,6 +91,9 @@ FIELDS: tuple[Field, ...] = (
           "Let the coding agent use web search and fetch."),
     Field("desktop_notify", "Desktop notification", "bool", cfg.ENV_DESKTOP_NOTIFY, True,
           "Show a desktop notification when a job finishes. Only the job ID and status are sent."),
+    Field("stream_output", "Follow running jobs", "bool", cfg.ENV_STREAM_OUTPUT, True,
+          "Claude jobs write their events as they happen, so the control center can show a live tail. "
+          "Larger output files; the report is unchanged. Off keeps one result document at the end."),
     Field("max_concurrent", "Jobs at a time", "int", cfg.ENV_MAX_CONCURRENT, True,
           "How many jobs run at once; the rest wait in the queue."),
     Field("job_timeout_seconds", "Timeout (seconds)", "int", cfg.ENV_TIMEOUT, True,

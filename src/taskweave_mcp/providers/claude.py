@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .. import claude_policy, permissions, runner
+from .. import claude_policy, permissions, runner, stream_output
 from .base import (
     EFFORTS,
     AuthStatus,
@@ -168,6 +168,7 @@ class ClaudeProvider:
             runner.wrap_prompt(request.prompt, request.permission_mode, request.data_dirs),
             request.permission_mode,
             config.allow_web,
+            stream=bool(getattr(config, "stream_output", False)),
         )
         # The --add-dir=<path> form: --add-dir takes several values and must not swallow
         # the flags that follow it.
@@ -185,10 +186,18 @@ class ClaudeProvider:
         return LaunchSpec(argv=cmd, cwd=config.workspace, env=child_env(self.id, config.pass_env))
 
     def parse_output(self, raw: str) -> ProviderOutput:
-        try:
-            payload = json.loads(raw)
-        except (json.JSONDecodeError, ValueError):
-            return ProviderOutput(report=raw, envelope_success=None)
+        if stream_output.is_stream(raw):
+            # A streamed job: the result document is the last `result` line. A killed or truncated
+            # stream has none; its report is only the assistant text so far, never the raw events
+            # (the first one holds host paths and the user name).
+            payload = stream_output.find_result(raw)
+            if payload is None:
+                return ProviderOutput(report=stream_output.safe_view(raw), envelope_success=None)
+        else:
+            try:
+                payload = json.loads(raw)
+            except (json.JSONDecodeError, ValueError):
+                return ProviderOutput(report=raw, envelope_success=None)
         if not isinstance(payload, dict):
             return ProviderOutput(report=raw, envelope_success=None)
         if payload.get("type") != "result":
