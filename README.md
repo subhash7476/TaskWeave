@@ -788,8 +788,12 @@ State the task and its boundaries, which checks must not be done (the permission
 
 ```bash
 pip install -e ".[dev]"
+pre-commit install        # optional: run ruff on staged Python files before each commit
+ruff check src tests scripts
 pytest
 ```
+
+The lint rule set is small and lives in `pyproject.toml` (`[tool.ruff]`: E, F, I, B, UP; 120 columns). The manually started Linux CI job runs the same `ruff check` before building.
 
 Layout: the code is the package `src/taskweave_mcp/`: `config.py` (settings from the environment and their validation, including the model policy), `settings.py` (settings file and profiles), `runner.py` (generic spawn, process-tree kill, output caps, the prompt wrapper), `launchers.py` (starting a CLI without a shell, including npm shims as `node <script>`), `permissions.py` (mode names, validation and the ceiling), `claude_policy.py` (Claude's flags for each mode), `jobs.py` (queue, persistence, watchdog, threads, model/effort policy, artifacts/attachment integration), `server.py` (thin MCP tools), `providers/` (provider contract, the catalog of known providers, and the Claude adapter), `attachments.py`, `artifacts.py`, `report_artifacts.py` (files returned inline in a report), `httpapp.py` (HTTP auth), `redaction.py`, `__main__.py` (CLI), `_legacy.py` (entry points for the old command names), `viewer.py` + `viewer_page.html` (session viewer and the control center page), `control.py` (control center server and settings API), `health.py` (the control center's health checks). `src/claude_research_bridge/` is a two-file compatibility shim that forwards the old import name to `taskweave_mcp`. Tests use `tests/fake_claude.py`, a configurable stub, and a test-only second provider (`tests/echo_provider.py` with `tests/fake_echo_cli.py`) for the provider-neutral contract tests. `scripts/check_dist.py` inspects a built wheel and sdist, `scripts/smoke_installed.py` smoke-tests an installed wheel with the stub, and `scripts/verify_permissions.py` is the real-CLI permission harness (costs money; see the manual checklist). `reference/` holds the original single-file prototype for reference only.
 
