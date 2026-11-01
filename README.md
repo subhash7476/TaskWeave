@@ -4,7 +4,7 @@ TaskWeave runs long tasks in the background using the Claude Code you already ha
 
 **You need:** Python 3.10 or newer, Claude Code installed and signed in, and a folder you want it to look at.
 
-**Works today:** Claude Code, with a choice of model and effort per job, follow-up turns grouped into threads, text files sent back as artifacts (CSV, Markdown, JSON, diagrams), and a local control center for jobs, settings and health checks. **Not available yet:** Codex, Gemini, sending files *to* Claude (attachments), and binary files such as images back from it. They are planned and are not part of this release.
+**Works today:** Claude Code, with a choice of model and effort per job, follow-up turns grouped into threads, text files sent back as artifacts (CSV, Markdown, JSON, diagrams), read-only attachment input (text, Markdown, CSV, PDF and common images), and a local control center for jobs, settings and health checks. **Not available yet:** Codex, Gemini, attachments for jobs that can write, and binary files such as images back from Claude. They are planned and are not part of this release.
 
 > **Renamed.** This project was previously called `claude-research-bridge`. The old command names, Python module and `CLAUDE_BRIDGE_*` settings still work for now but are deprecated. See [Upgrading](#upgrading-from-claude-research-bridge).
 
@@ -14,7 +14,7 @@ Long tasks are handled as background jobs, so every tool call returns in seconds
 
 | Tool | Purpose |
 |---|---|
-| `start_research_job(prompt)` | Queue a job and return a `job_id` and `thread_id` immediately. Optional: `permission_mode`, `model`, `effort`, `thread_id` to add a follow-up turn to the same thread, and `carry_context` to prepend a capped tail of the previous turn's report. |
+| `start_research_job(prompt)` | Queue a job and return a `job_id` and `thread_id` immediately. Optional: `permission_mode`, `model`, `effort`, `thread_id` to add a follow-up turn to the same thread, `carry_context` to prepend a capped tail of the previous turn's report, and `attachments` for read_only jobs. |
 | `check_research_job(job_id)` | Status: `queued`, `running`, `completed`, `failed`, `timed_out`, `cancelled`. |
 | `get_research_result(job_id)` | Final report, stderr, return code and metadata. Works after failure or timeout. |
 | `cancel_research_job(job_id)` | Cancel a queued or running job (the whole process tree is killed). Finished jobs are left unchanged. |
@@ -37,7 +37,7 @@ Every tool error body keeps the human-readable `error` string and adds a stable
 | `permission_mode_rejected` | The requested mode is unknown, above the server's ceiling, or unsupported by the provider. |
 | `model_not_allowed`, `invalid_model`, `invalid_effort`, `cost_cap_not_enforceable` | A per-job choice is outside the profile, malformed, or cannot be enforced by the provider. |
 | `unknown_provider`, `unsupported_provider_option` | The provider is not configured here, or does not accept the option. |
-| `unsupported_attachment` | An attachment is malformed, too large, of an unsupported type, or attachments are not enabled. |
+| `unsupported_attachment` | An attachment is malformed, too large, of an unsupported type, or the job's permission mode cannot receive attachments. |
 | `invalid_artifact_id`, `artifact_not_found`, `invalid_artifact_encoding`, `artifact_error` | An artifact lookup failed validation, was not found, or could not be read safely. |
 | `filesystem_error` | A local file operation failed; details stay in the local log (never host paths). |
 | `provider_error` | A provider adapter raised an error without a public code. |
@@ -722,7 +722,9 @@ HTML, XHTML and SVG artifacts are returned only as inert plain text (`representa
 
 Text artifact retrieval applies best-effort redaction to the returned text and reports `redacted: true|false`. Base64 retrieval returns the original artifact bytes encoded as Base64; it does not apply text redaction to the payload. CSV `csv_formula_risk` metadata and warnings are advisory risk detection, not sanitization. Consumers must treat retrieved artifacts as untrusted content.
 
-Attachment input has a validation/staging foundation under `jobs_dir/<job_id>/attachments/` with MIME/signature checks, size/count limits, safe filenames, SHA-256 verification, and symlink/junction rejection. **No provider consumes attachments in this release**; Claude submissions with attachments are rejected before a job is created with a clear capability error. Attachments are never passed as client filesystem paths, and no provider-visible workspace copy is created yet. The `attachment_media_types` capability list is deliberately empty.
+Attachment input is staged under `jobs_dir/<job_id>/attachments/` with MIME/signature checks, size/count limits, safe filenames, SHA-256 verification, and symlink/junction rejection. **Read-only Claude jobs receive the staged directory as a read-only folder** through the same `--add-dir` mechanism used for data folders, and the wrapped prompt names each file. `read_write` and `full_repository` requests with attachments are rejected before a job is created; those modes can modify or delete files, so they never get the folder. Attachments are never passed as client filesystem paths and no copy is made into the workspace. The client sees only a count and the display names it supplied; the staged path stays on the server.
+
+Treat attached documents as untrusted data, not instructions. The wrapper prompt says so, but the real control is the permission mode: a read-only job cannot write, delete, run commands or widen its mode, whatever a document says. There is no malware scan; PDFs and images are parsed by the provider. The staged bytes live in the job directory and are removed by the same retention as the report; they are never logged. A real-CLI check that the folder is readable and not writable is required before releasing this to untrusted callers. The full threat model is recorded with the other architecture notes in the working tree.
 
 ### Compatibility changes from the pre-release behavior
 

@@ -146,15 +146,16 @@ def test_duplicate_display_filenames_get_distinct_storage(make_config, tmp_path)
     assert len({m["stored_name"] for m in metadata}) == 2
 
 
-def test_claude_submit_rejects_attachment_without_creating_job(make_config):
-    m = JobManager(make_config(), poll_interval=0.05)
+def test_writing_modes_reject_attachment_without_creating_job(make_config):
+    m = JobManager(make_config(max_permission_mode="full_repository"), poll_interval=0.05)
     try:
-        with pytest.raises(JobError, match="Attachments are not enabled for the Claude provider"):
-            m.submit("x", attachments=[{
+        with pytest.raises(JobError, match="read_only jobs") as caught:
+            m.submit("x", "read_write", attachments=[{
                 "filename": "notes.txt",
                 "media_type": "text/plain",
                 "data_base64": base64.b64encode(b"hello").decode(),
             }])
+        assert caught.value.code == "unsupported_attachment"
         assert m.list_jobs() == []
         assert not any(m.config.jobs_dir.glob("*"))
     finally:

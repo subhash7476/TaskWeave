@@ -42,13 +42,17 @@ class ClaudeProvider:
     )
 
     def descriptor(self) -> ProviderDescriptor:
+        from ..attachments import ALLOWED_MEDIA_TYPES  # avoid a module import cycle
+
         return ProviderDescriptor(
             id=self.id,
             display_name=self.display_name,
             default_model=None,
             capabilities=ProviderCapabilities(
                 text_input=True,
-                attachment_media_types=(),
+                # Files are delivered through --add-dir and read by the CLI's Read tool.
+                # The job manager only does that for read_only jobs.
+                attachment_media_types=tuple(sorted(ALLOWED_MEDIA_TYPES)),
                 direct_image_input=False,
                 document_input=False,
                 video_input=False,
@@ -121,11 +125,22 @@ class ClaudeProvider:
                 "Data folders can only be added to read_only jobs.",
             )
         if request.attachments:
-            raise ProviderError(
-                "unsupported_attachment",
-                "Attachments are not enabled for the Claude provider in this release; "
-                "the request was rejected before a job was created.",
-            )
+            if mode != permissions.READ_ONLY:
+                raise ProviderError(
+                    "unsupported_attachment",
+                    "Attachments are delivered only to read_only jobs; this request asked "
+                    f"for {mode!r}. Submit it as read_only or omit the attachments.",
+                )
+            allowed = set(self.descriptor().capabilities.attachment_media_types)
+            unsupported = sorted({
+                attachment.media_type for attachment in request.attachments
+                if attachment.media_type not in allowed
+            })
+            if unsupported:
+                raise ProviderError(
+                    "unsupported_attachment",
+                    "Unsupported attachment media types: " + ", ".join(unsupported),
+                )
         return request
 
     def preflight(self, config: Any) -> list[str]:

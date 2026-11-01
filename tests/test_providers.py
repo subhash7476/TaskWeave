@@ -39,7 +39,8 @@ def test_default_provider_and_capabilities(make_config, managers):
     assert [p["id"] for p in providers] == ["claude"]
     claude = providers[0]
     assert claude["capabilities"]["text_input"] is True
-    assert claude["capabilities"]["attachment_media_types"] == []
+    assert "text/plain" in claude["capabilities"]["attachment_media_types"]
+    assert "image/png" in claude["capabilities"]["attachment_media_types"]
     assert claude["capabilities"]["direct_image_input"] is False
     assert claude["capabilities"]["document_input"] is False
     assert claude["capabilities"]["video_input"] is False
@@ -102,15 +103,15 @@ def test_provider_options_are_rejected_for_claude(make_config, managers):
     assert m.list_jobs() == []
 
 
-def test_attachment_is_validated_then_rejected_for_claude(make_config, managers):
-    m = managers(make_config())
+def test_attachment_is_validated_then_rejected_for_writing_modes(make_config, managers):
+    m = managers(make_config(max_permission_mode="full_repository"))
     attachment = {
         "filename": "notes.txt",
         "media_type": "text/plain",
         "data_base64": base64.b64encode(b"hello").decode("ascii"),
     }
-    with pytest.raises(JobError, match="Attachments are not enabled for the Claude provider"):
-        m.submit("x", attachments=[attachment])
+    with pytest.raises(JobError, match="read_only jobs"):
+        m.submit("x", "read_write", attachments=[attachment])
     assert m.list_jobs() == []
     assert not any((m.config.jobs_dir).glob("*"))
 

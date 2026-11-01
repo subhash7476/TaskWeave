@@ -1,7 +1,8 @@
-"""Safe attachment validation and job-local staging.
+"""Safe attachment validation, job-local staging and read-only delivery.
 
 This release accepts attachment bytes only. It never accepts a client-supplied
-filesystem path, and it does not create provider-visible workspace copies.
+filesystem path. For read_only jobs the staged directory is exposed to the CLI as
+a read-only data folder by the job manager; no copy is made into the workspace.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ _WINDOWS_RESERVED = {
     *(f"LPT{i}" for i in range(1, 10)),
 }
 _HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
+_STORED_NAME = re.compile(r"^[0-9a-f]{32}\.[a-z0-9]+$")
 
 
 class AttachmentError(Exception):
@@ -196,6 +198,50 @@ class AttachmentStore:
                 )
             )
         return validated
+
+    def manifest(self, job_dir: Path) -> list[dict[str, Any]]:
+        """The server-written attachment metadata, excluding entries with unsafe names.
+
+        A missing, corrupt or tampered manifest yields only the entries that can be
+        used safely; callers fail closed when a job has attachments but no usable names.
+        """
+        try:
+            payload = json.loads((Path(job_dir) / "attachments.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        entries = payload.get("attachments") if isinstance(payload, dict) else None
+        if not isinstance(entries, list):
+            return []
+        out: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            stored = entry.get("stored_name")
+            if not isinstance(stored, str) or not _STORED_NAME.fullmatch(stored):
+                continue
+            try:
+                display = _clean_filename(
+                    entry.get("filename"), self.config.max_attachment_filename_chars
+                )
+            except AttachmentError:
+                display = stored
+            out.append(
+                {
+                    "filename": display,
+                    "stored_name": stored,
+                    "media_type": entry.get("media_type")
+                    if isinstance(entry.get("media_type"), str)
+                    else "application/octet-stream",
+                }
+            )
+        return out
+
+    def labels(self, job_dir: Path) -> list[str]:
+        """Prompt-safe descriptions of the staged files."""
+        return [
+            f"{item['filename']} (stored as {item['stored_name']})"
+            for item in self.manifest(job_dir)
+        ]
 
     @staticmethod
     def _require_inside(path: Path, job_root: Path) -> None:
