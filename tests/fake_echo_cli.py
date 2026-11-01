@@ -6,7 +6,8 @@ policy, health, viewer) can be tested without one installed. Behavior, from envi
 
   ECHO_CLI_ARGS_FILE   if set, argv and the environment variable names are written here as JSON
   ECHO_CLI_RESULT      the text to return (default ECHO_JOB_OK)
-  ECHO_CLI_FAIL        if set, report an error envelope and exit 2
+  ECHO_CLI_FAIL        if set, report an error envelope
+  ECHO_CLI_FAIL_EXIT   exit code for that envelope (default 2)
   ECHO_CLI_AUTH        "auth status": in (default) | out | missing
 """
 
@@ -35,7 +36,7 @@ def main() -> int:
             json.dump({"argv": argv, "cwd": os.getcwd(), "env_names": sorted(os.environ)}, f)
     if os.environ.get("ECHO_CLI_FAIL"):
         print(json.dumps({"ok": False, "error": "echo failed"}))
-        return 2
+        return int(os.environ.get("ECHO_CLI_FAIL_EXIT", "2"))
     print(json.dumps({"ok": True, "text": os.environ.get("ECHO_CLI_RESULT", "ECHO_JOB_OK"),
                       "session": "echo-session", "model": "echo-1"}))
     return 0

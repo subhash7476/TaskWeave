@@ -22,6 +22,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import urlsplit
 
 from platformdirs import user_data_dir
 
@@ -44,6 +45,9 @@ ENV_CLAUDE_BIN = "TASKWEAVE_CLAUDE_BIN"
 LEGACY_ENV_CLAUDE_BIN = "CLAUDE_BIN"  # accepted without a deprecation warning
 ENV_PROVIDER = "TASKWEAVE_PROVIDER"
 ENV_JOBS_DIR = "TASKWEAVE_JOBS_DIR"
+# Loopback URL of the optional session viewer/control center. When set, job responses include
+# a clickable watch link for the thread's turn. Empty/unset: no link.
+ENV_VIEWER_URL = "TASKWEAVE_VIEWER_URL"
 # Extra folders read_only jobs may read (separated like PATH: ";" on Windows, ":" elsewhere).
 ENV_DATA_DIRS = "TASKWEAVE_DATA_DIRS"
 MAX_DATA_DIRS = 20
@@ -100,7 +104,7 @@ _CLAUDE_SETTING_NAMES = {
     "ALLOW_UNCAPPED": "TASKWEAVE_CLAUDE_ALLOW_UNCAPPED",
 }
 # Names introduced with multi-provider support have no CLAUDE_BRIDGE_ alias.
-_NO_LEGACY_NAMES = {ENV_PROVIDERS, ENV_DATA_DIRS, _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"]}
+_NO_LEGACY_NAMES = {ENV_PROVIDERS, ENV_DATA_DIRS, ENV_VIEWER_URL, _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"]}
 
 
 def provider_setting(provider_id: str, suffix: str) -> str:
@@ -174,6 +178,7 @@ class Config:
     max_queue: int = 20
     max_jobs: int = 200
     retention_days: int = 14
+    viewer_url: str | None = None  # loopback viewer/control-center base URL, or None
     max_prompt_chars: int = 12000
     max_result_chars: int = 30000
     max_stdout_bytes: int = 10_000_000
@@ -547,6 +552,37 @@ def _data_dirs(env: Mapping[str, str], workspace: Path, jobs_dir: Path, problems
     return tuple(out)
 
 
+def _viewer_url(
+    env: Mapping[str, str], problems: list[str], warnings: list[str]
+) -> str | None:
+    """The optional loopback viewer URL, validated to a bare http(s) base URL."""
+    name, raw = _setting(env, ENV_VIEWER_URL, problems, warnings)
+    if raw is None:
+        return None
+    try:
+        parts = urlsplit(raw.strip())
+        parts.port  # validates the port (raises ValueError when it is not a number)
+    except ValueError:
+        problems.append(f"{name} must be a valid http(s) URL.")
+        return None
+    if parts.scheme not in ("http", "https"):
+        problems.append(f"{name} must start with http:// or https://.")
+        return None
+    if not parts.hostname or parts.hostname.lower() not in ("localhost", "127.0.0.1", "::1"):
+        problems.append(
+            f"{name} must point at this machine (localhost, 127.0.0.1 or ::1); "
+            "the viewer listens on loopback only."
+        )
+        return None
+    if parts.username or parts.password:
+        problems.append(f"{name} must not contain credentials.")
+        return None
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        problems.append(f"{name} must be a bare base URL (no path, query or fragment).")
+        return None
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 def jobs_dir_override(env: Mapping[str, str] | None = None) -> Path | None:
     """The explicitly configured jobs directory, or None. Raises ConfigError on a name conflict.
 
@@ -740,6 +776,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     max_queue = _int(env, ENV_MAX_QUEUE, 20, 0, problems, warnings)
     max_jobs = _int(env, ENV_MAX_JOBS, 200, 1, problems, warnings)
     retention_days = _int(env, ENV_RETENTION_DAYS, 14, 0, problems, warnings)
+    viewer_url = _viewer_url(env, problems, warnings)
     max_prompt = _int(env, ENV_MAX_PROMPT_CHARS, 12000, 1, problems, warnings)
     max_result = _int(env, ENV_MAX_RESULT_CHARS, 30000, 100, problems, warnings)
     max_stdout = _int(env, ENV_MAX_STDOUT_BYTES, 10_000_000, 1, problems, warnings)
@@ -798,6 +835,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         max_queue=max_queue,
         max_jobs=max_jobs,
         retention_days=retention_days,
+        viewer_url=viewer_url,
         max_prompt_chars=max_prompt,
         max_result_chars=max_result,
         max_stdout_bytes=max_stdout,

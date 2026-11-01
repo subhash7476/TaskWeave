@@ -14,16 +14,31 @@ from .jobs import JobError, JobManager
 log = logging.getLogger("taskweave_mcp.server")
 
 
+def _watch_url(base: str | None, job_id: str) -> str | None:
+    """The viewer deep link for a turn, or None when no viewer is configured.
+
+    ``base`` is validated by Config to be a bare loopback http(s) URL, so this
+    never exposes a host filesystem path.
+    """
+    if not base:
+        return None
+    return f"{base.rstrip('/')}/#{job_id}"
+
+
 def _respond(fn: Callable[[], Any]) -> str:
     try:
         return json.dumps(fn(), ensure_ascii=False)
     except JobError as exc:
-        return json.dumps({"error": str(exc)})
+        # Keep "error" for clients written before error_code existed.
+        return json.dumps({"error": str(exc), "error_code": exc.code})
     except OSError as exc:
         # Never put filesystem exception text (which can contain absolute
         # paths) into an MCP response. Keep it in the local log.
         log.exception("filesystem error while handling an MCP tool call")
-        return json.dumps({"error": f"filesystem_error:{type(exc).__name__}"})
+        return json.dumps({
+            "error": f"filesystem_error:{type(exc).__name__}",
+            "error_code": "filesystem_error",
+        })
 
 
 def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
@@ -87,6 +102,10 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                 "Poll check_research_job(job_id), then call get_research_result(job_id). "
                 "Pass this thread_id with follow-up jobs in the same conversation."
             )
+            watch_url = _watch_url(manager.config.viewer_url, job["job_id"])
+            if watch_url:
+                job["watch_url"] = watch_url
+                job["next"] += f" Open {watch_url} to follow this turn in the viewer."
             return job
 
         return _respond(run)

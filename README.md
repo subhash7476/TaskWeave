@@ -23,6 +23,30 @@ Long tasks are handled as background jobs, so every tool call returns in seconds
 | `get_job_artifact(job_id, artifact_id)` | Small text/base64 artifact content; larger files return `too_large`. |
 | `list_providers()` | Configured providers, the capabilities implemented in this release, and the models and effort levels a job may choose (`job_choices`). |
 
+Every tool error body keeps the human-readable `error` string and adds a stable
+`error_code` that clients can branch on without matching English text:
+
+| `error_code` | Meaning |
+|---|---|
+| `invalid_request` | The request is well-formed JSON but not acceptable. |
+| `invalid_job_id`, `job_not_found` | The job ID is malformed, or no such job is retained. |
+| `invalid_thread_id`, `thread_not_found` | The thread ID is malformed, or no job in that thread is retained. |
+| `invalid_prompt`, `prompt_too_long` | The prompt is empty or over `TASKWEAVE_MAX_PROMPT_CHARS`. |
+| `invalid_provider_options` | `provider_options` is not an object. |
+| `queue_full`, `too_many_jobs` | The waiting queue or the retained-job cap is full. |
+| `permission_mode_rejected` | The requested mode is unknown, above the server's ceiling, or unsupported by the provider. |
+| `model_not_allowed`, `invalid_model`, `invalid_effort`, `cost_cap_not_enforceable` | A per-job choice is outside the profile, malformed, or cannot be enforced by the provider. |
+| `unknown_provider`, `unsupported_provider_option` | The provider is not configured here, or does not accept the option. |
+| `unsupported_attachment` | An attachment is malformed, too large, of an unsupported type, or attachments are not enabled. |
+| `invalid_artifact_id`, `artifact_not_found`, `invalid_artifact_encoding`, `artifact_error` | An artifact lookup failed validation, was not found, or could not be read safely. |
+| `filesystem_error` | A local file operation failed; details stay in the local log (never host paths). |
+| `provider_error` | A provider adapter raised an error without a public code. |
+
+Finished jobs also carry a provider-neutral `error_code` next to the historical
+`reason` (for example `provider_reported_error` for either provider's error
+envelope; other failures keep their existing reason). Successful jobs report
+`error_code: null`.
+
 ```
 MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave ──► claude -p ... (fixed workspace)
 ```
@@ -106,6 +130,7 @@ Settings come from environment variables, or from a named profile in a settings 
 | `TASKWEAVE_PROVIDER` | the first of `TASKWEAVE_PROVIDERS` | Provider for jobs whose client does not name one. Must be one of `TASKWEAVE_PROVIDERS`. |
 | `TASKWEAVE_DATA_DIRS` | none | Extra folders that `read_only` jobs may read, as absolute paths separated like `PATH` (`;` on Windows, `:` elsewhere). Never added to `read_write` or `full_repository` jobs. See [Read-only data folders](#read-only-data-folders). |
 | `TASKWEAVE_JOBS_DIR` | per-user data dir (see "Where jobs are stored") | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, artifacts, ...) are stored. It **must not** be inside the workspace; startup rejects that configuration. |
+| `TASKWEAVE_VIEWER_URL` | unset | Loopback address of the session viewer or control center, for example `http://127.0.0.1:8765`. When set, `start_research_job` adds a `watch_url` deep link to the returned turn. Only `http(s)` on `localhost`, `127.0.0.1` or `::1` is accepted, with no path, query, fragment or credentials. |
 | `TASKWEAVE_MAX_CONCURRENT` | `1` | Jobs running at once. Others wait as `queued`. |
 | `TASKWEAVE_MAX_QUEUE` | `20` | Jobs allowed to wait; further submissions are rejected. |
 | `TASKWEAVE_JOB_TIMEOUT_SECONDS` | `1800` | Hard limit per job, enforced by a background watchdog. |
@@ -687,6 +712,7 @@ Attachment input has a validation/staging foundation under `jobs_dir/<job_id>/at
 - A truncated MCP report now ends with `[TRUNCATED: showing <N> of <M> characters. Full report: report.txt in the job directory.]`. Clients that previously received an untruncated report, or that parse report text exactly, should expect this literal suffix; read `report.txt` for the full text.
 - A job whose process cannot be confirmed stopped stays `running` with `termination_pending: true` (and `pending_terminal_status` / `pending_terminal_reason`) instead of being reported terminal. It is finalized only after the process is confirmed gone.
 - Recovered jobs with an unknown, non-empty `provider` value fail with reason `unknown_provider_after_restart`; missing/empty provider metadata still means Claude for legacy jobs.
+- Results now include a provider-neutral `error_code` (`provider_reported_error` for a provider's own error envelope; the failure reason otherwise). `reason` is unchanged, including `claude_reported_error`. `session_id` is canonical; `claude_session_id` remains a deprecated alias written only for Claude jobs and is planned for removal in the release after the second provider ships.
 
 These changes are not claimed to be fully backward compatible. See [docs/providers.md](docs/providers.md) for capability details.
 

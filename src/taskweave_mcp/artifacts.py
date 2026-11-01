@@ -42,7 +42,11 @@ _SIGNATURE_TYPES = (
 
 
 class ArtifactError(Exception):
-    """A user-facing artifact lookup/read error."""
+    """A user-facing artifact lookup/read error with a stable machine-readable code."""
+
+    def __init__(self, message: str, code: str = "artifact_error"):
+        super().__init__(message)
+        self.code = code
 
 
 def _now() -> str:
@@ -464,15 +468,18 @@ class ArtifactStore:
         reason: str | None,
     ) -> dict[str, Any]:
         if not isinstance(artifact_id, str) or not ARTIFACT_ID_RE.fullmatch(artifact_id):
-            raise ArtifactError("Invalid artifact ID format.")
+            raise ArtifactError("Invalid artifact ID format.", code="invalid_artifact_id")
         if not isinstance(encoding, str) or encoding not in {"auto", "text", "base64"}:
-            raise ArtifactError("encoding must be one of: auto, text, base64.")
+            raise ArtifactError(
+                "encoding must be one of: auto, text, base64.",
+                code="invalid_artifact_encoding",
+            )
         entries, _manifest = self._entries(
             job_dir, provider=provider, job_status=job_status, reason=reason
         )
         artifact = next((a for a in entries if a.get("artifact_id") == artifact_id), None)
         if artifact is None:
-            raise ArtifactError("Unknown artifact ID.")
+            raise ArtifactError("Unknown artifact ID.", code="artifact_not_found")
         relative = artifact.get("relative_path")
         if not isinstance(relative, str) or not relative:
             raise ArtifactError("Artifact metadata has no readable path.")

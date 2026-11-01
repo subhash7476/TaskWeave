@@ -76,6 +76,9 @@ FIELDS: tuple[Field, ...] = (
     Field("jobs_dir", "Jobs folder", "path", cfg.ENV_JOBS_DIR, True,
           "Where job folders, reports and returned files are saved. Must not be inside the workspace. "
           "Empty: the per-user default."),
+    Field("viewer_url", "Viewer URL", "text", cfg.ENV_VIEWER_URL, True,
+          "Loopback address of the session viewer or control center (for example "
+          "http://127.0.0.1:8765). Job responses then include a watch_url link. Empty: no link."),
     Field("data_dirs", "Read-only data folders", "paths", cfg.ENV_DATA_DIRS, True,
           "Folders that read-only jobs may also read, one per line. Never added to read_write or "
           "full_repository jobs. Must not overlap the jobs folder."),

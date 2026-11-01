@@ -11,6 +11,7 @@ Behavior is selected with environment variables:
   FAKE_CLAUDE_HELP_OMIT   a flag name to leave out of --help (capability check tests)
   FAKE_CLAUDE_ARGS_FILE   if set, argv/cwd/env-leak info is written here as JSON
   FAKE_CLAUDE_RESULT      ok mode: the result text to return (default BRIDGE_JOB_OK)
+  FAKE_CLAUDE_IS_ERROR    "1": return an error envelope (is_error true) with exit code 0
   FAKE_CLAUDE_AUTH        "auth status" output: in (default) | out | missing (no such command)
 """
 
@@ -91,13 +92,14 @@ def main() -> int:
     text = os.environ.get("FAKE_CLAUDE_RESULT", "BRIDGE_JOB_OK")
     if mode == "large":
         text = "x" * int(os.environ.get("FAKE_CLAUDE_LARGE_BYTES", "200000"))
+    is_error = os.environ.get("FAKE_CLAUDE_IS_ERROR") == "1"
     print(
         json.dumps(
             {
                 "type": "result",
                 "subtype": "success",
-                "is_error": False,
-                "result": text,
+                "is_error": is_error,
+                "result": "fake provider error" if is_error else text,
                 "session_id": "fake-session-id",
                 "modelUsage": {"fake-model": {"inputTokens": 1, "outputTokens": 1}},
             }

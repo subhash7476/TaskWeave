@@ -73,9 +73,38 @@ async def test_errors_are_json_not_exceptions(tmp_path, workspace, fake_bin):
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
-            assert "Invalid job ID" in (await call(session, "check_research_job", job_id="../../x"))["error"]
-            assert "Unknown job ID" in (await call(session, "get_research_result", job_id="a" * 32))["error"]
-            assert "empty" in (await call(session, "start_research_job", prompt=" "))["error"]
+            invalid = await call(session, "check_research_job", job_id="../../x")
+            assert "Invalid job ID" in invalid["error"]
+            assert invalid["error_code"] == "invalid_job_id"
+            unknown = await call(session, "get_research_result", job_id="a" * 32)
+            assert "Unknown job ID" in unknown["error"]
+            assert unknown["error_code"] == "job_not_found"
+            empty = await call(session, "start_research_job", prompt=" ")
+            assert "empty" in empty["error"]
+            assert empty["error_code"] == "invalid_prompt"
+
+
+async def test_watch_url_only_when_a_viewer_is_configured(tmp_path, workspace, fake_bin):
+    plain = server_params(tmp_path / "plain", workspace, fake_bin)
+    async with stdio_client(plain) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            started = await call(session, "start_research_job", prompt="x")
+            assert "watch_url" not in started
+            assert "watch_url" not in started["next"]
+
+    watched = server_params(
+        tmp_path / "watched", workspace, fake_bin,
+        TASKWEAVE_VIEWER_URL="http://127.0.0.1:8765",
+    )
+    async with stdio_client(watched) as (read, write):
+        async with ClientSession(read, write) as session:
+            await session.initialize()
+            started = await call(session, "start_research_job", prompt="x")
+            expected = f"http://127.0.0.1:8765/#{started['job_id']}"
+            assert started["watch_url"] == expected
+            assert expected in started["next"]
+            assert str(tmp_path) not in json.dumps(started)
 
 
 async def test_cancel_and_list_tools(tmp_path, workspace, fake_bin):
