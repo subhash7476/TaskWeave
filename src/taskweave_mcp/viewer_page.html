@@ -334,6 +334,36 @@ function cancelControl(jobId, requested) {
     setTimeout(() => loadThread(false), 1500);
   }});
 }
+/* Control center only: the assistant text and tool names of a running streamed job, polled while it runs.
+   The server sends nothing else from the stream (never the start-up event, tool results or reasoning). */
+const liveState = new Map();   // job id -> {next: byte offset, lines: shown lines, busy, seen}
+function liveFold(jobId) {
+  const st = liveState.get(jobId) || {next: 0, lines: [], busy: false, seen: false};
+  liveState.set(jobId, st);
+  const body = el("pre", {class:"raw"});
+  const draw = () => { body.textContent = st.lines.length ? st.lines.join("\n") : "Waiting for output…"; };
+  const tick = async () => {
+    if (!body.isConnected) return;   // the page was redrawn; the new fold polls from here
+    if (!st.busy) {
+      st.busy = true;
+      try {
+        const r = await fetch(api(`/api/jobs/${jobId}/live`, {after: st.next}));
+        if (r.ok) {
+          const data = await r.json();
+          for (const it of data.items || []) st.lines.push(it.kind === "tool" ? "[tool: " + it.name + "]" : it.text);
+          st.next = data.next || st.next;
+          draw();
+        }
+      } catch {}
+      st.busy = false;
+    }
+    setTimeout(tick, 2000);
+  };
+  draw();
+  if (!st.seen) { st.seen = true; opened.add(jobId + ":live"); }
+  setTimeout(tick, 0);
+  return fold(jobId + ":live", "Live", body);
+}
 function renderTurn(t, index) {
   const s = t.summary, id = s.job_id, turnNo = s.turn || index + 1;
   const wrap = el("section", {id: "job-" + id});
@@ -367,6 +397,7 @@ function renderTurn(t, index) {
         rawToggle(claudeKey, report), report ? copyBtn(() => report) : null)),
     textBody(claudeKey, report, placeholder));
   if (!t.envelope_ok && report && !busy) claude.append(el("div", {class:"trunc", text:"Shown from raw output: the provider's result envelope was missing or unreadable."}));
+  if (CONTROL && s.status === "running" && t.meta && t.meta.stream_output) claude.append(liveFold(id));
   for (const a of t.artifacts) claude.append(artifactFold(id, a));
   const stderr = t.files["stderr.txt"]?.text;
   if (stderr) claude.append(fold(id + ":stderr", `stderr (${fmtBytes(t.files["stderr.txt"].size)})`, el("pre", {class:"raw", text: stderr}), "err"));

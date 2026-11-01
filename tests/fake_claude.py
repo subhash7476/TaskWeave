@@ -13,6 +13,8 @@ Behavior is selected with environment variables:
   FAKE_CLAUDE_RESULT      ok mode: the result text to return (default BRIDGE_JOB_OK)
   FAKE_CLAUDE_IS_ERROR    "1": return an error envelope (is_error true) with exit code 0
   FAKE_CLAUDE_AUTH        "auth status" output: in (default) | out | missing (no such command)
+  FAKE_CLAUDE_STREAM_HOLD seconds to wait before the result event when --output-format stream-json is used
+                          (default 0); the events before it are printed (and flushed) first
 """
 
 import json
@@ -21,6 +23,22 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+HOST_MARK = "HOSTMARK-C-Users-someone"  # stands for the workspace path, home folder and user name
+
+
+def stream_events(text: str) -> list[dict]:
+    return [
+        {"type": "system", "subtype": "init", "cwd": HOST_MARK, "session_id": "fake-session-id",
+         "scratchpad_path": HOST_MARK + "/scratch", "plugins": [HOST_MARK]},
+        {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "THINKMARK reasoning"}]}},
+        {"type": "assistant", "message": {"content": [
+            {"type": "text", "text": "I will read the file."},
+            {"type": "tool_use", "name": "Read", "input": {"file_path": HOST_MARK + "/secret.txt"}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "content": "FILEMARK file contents"}]}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Draft: " + text[:40]}]}},
+        {"type": "rate_limit_event", "info": HOST_MARK},
+    ]
 
 
 def main() -> int:
@@ -110,6 +128,13 @@ def main() -> int:
         if mode == "large":
             text = "x" * int(os.environ.get("FAKE_CLAUDE_LARGE_BYTES", "200000"))
     is_error = os.environ.get("FAKE_CLAUDE_IS_ERROR") == "1"
+    streaming = "stream-json" in argv
+    if streaming:
+        # Shaped like the real stream: the init event carries host details, user events carry tool
+        # results, assistant events carry text, tool calls (with inputs) and thinking.
+        for event in stream_events(text):
+            print(json.dumps(event), flush=True)
+        time.sleep(float(os.environ.get("FAKE_CLAUDE_STREAM_HOLD", "0")))
     print(
         json.dumps(
             {
