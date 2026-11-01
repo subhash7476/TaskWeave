@@ -114,3 +114,11 @@ def test_install_script_parses_with_powershell():
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_install_script_does_not_pin_one_python_and_checks_each_step():
+    text = INSTALL.read_text(encoding="utf-8")
+    assert "-3.12 -m venv" not in text, "a machine with only another Python 3.10+ must still work"
+    assert "function Find-Python" in text and "version_info >= (3, 10)" in text
+    assert "Creating the virtual environment failed" in text
+    assert "Could not upgrade pip" in text
