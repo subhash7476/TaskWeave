@@ -211,12 +211,13 @@ def test_termination_failure_does_not_fake_a_terminal_state(make_config, monkeyp
 
     monkeypatch.setenv("FAKE_CLAUDE_MODE", "sleep")
     monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "60")
+    # The failing stop is installed before the job exists: on a slow runner the 1 s timeout can expire
+    # before a later patch lands, and the watchdog would then stop the job for real.
+    real_verified = runner.terminate_tree_verified
+    monkeypatch.setattr(runner, "terminate_tree_verified", lambda pid, grace=3.0: False)
     m = JobManager(make_config(job_timeout_seconds=1), poll_interval=0.05)
     try:
         job_id = m.submit("x")["job_id"]
-        _wait_status(m, job_id, "running")
-        real_verified = runner.terminate_tree_verified
-        monkeypatch.setattr(runner, "terminate_tree_verified", lambda pid, grace=3.0: False)
         assert wait_for(lambda: m.get_status(job_id)["termination_pending"], 20)
         status = m.get_status(job_id)
         assert status["status"] == "running"
