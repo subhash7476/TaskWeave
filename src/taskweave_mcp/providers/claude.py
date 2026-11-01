@@ -61,6 +61,10 @@ class ClaudeProvider:
                 effort_levels=self.spec.effort_levels,
                 enforces_cost_cap=self.spec.enforces_cost_cap,
                 fallback_model=self.spec.fallback_model,
+                # --add-dir with the read_only flags: the folders become readable, and no
+                # write tool exists in that mode (verified with CLI 2.1.286, see
+                # docs/permission-modes.md). Never added to read_write or full_repository jobs.
+                read_only_data_dirs=True,
             ),
         )
 
@@ -111,6 +115,11 @@ class ClaudeProvider:
                     "model must be a non-empty string of at most 200 characters without "
                     "leading/trailing whitespace or control characters.",
                 )
+        if request.data_dirs and mode != permissions.READ_ONLY:
+            raise ProviderError(
+                "permission_mode_rejected",
+                "Data folders can only be added to read_only jobs.",
+            )
         if request.attachments:
             raise ProviderError(
                 "unsupported_attachment",
@@ -141,10 +150,13 @@ class ClaudeProvider:
     def build_launch(self, request: JobRequest, config: Any) -> LaunchSpec:
         cmd = runner.build_command(
             config.claude_bin,
-            runner.wrap_prompt(request.prompt, request.permission_mode),
+            runner.wrap_prompt(request.prompt, request.permission_mode, request.data_dirs),
             request.permission_mode,
             config.allow_web,
         )
+        # The --add-dir=<path> form: --add-dir takes several values and must not swallow
+        # the flags that follow it.
+        cmd += [f"--add-dir={folder}" for folder in request.data_dirs]
         if request.model:
             cmd += ["--model", request.model]
         if request.effort:

@@ -133,4 +133,10 @@ every command it runs have your OS user's rights.
 - `scripts/verify_permissions.py` (real jobs through `JobManager` with the shipped flags): 0 violations in all three
   modes; `read_write` created and edited files; `full_repository` created, committed and `git rm`'d.
 
+- Read-only data folders (`--add-dir=<folder>` with the `read_only` flags, Claude Haiku): `Read` and `Grep` in the added
+  folder worked; the same read without `--add-dir` was refused, as was a read of a folder that was not added and a
+  read through a junction in the added folder that pointed outside it; `Write` into the added folder: "not available".
+  With the `read_write` flags, `--add-dir` plus `--disallowedTools "Edit(//<folder>/**)" "Write(//<folder>/**)"` did
+  **not** stop a `Write` into the added folder, so data folders are only ever added to `read_only` jobs.
+
 These are samples, not proof of completeness.

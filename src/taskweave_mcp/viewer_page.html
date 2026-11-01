@@ -88,7 +88,7 @@
   [hidden] { display:none !important; }
   .bar { display:flex; gap:10px; align-items:center; flex:1; min-width:0; }
   .bar input[type=search] { flex:1; max-width:520px; padding:7px 10px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); min-width:0; }
-  select, .form input[type=text], .form input[type=number] { padding:6px 8px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
+  select, .form input[type=text], .form input[type=number], .form textarea { padding:6px 8px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
   #folder { max-width:260px; }
   nav { display:flex; gap:4px; }
   .navb { border-color:transparent; }
@@ -106,7 +106,7 @@
   .row > label { font-weight:600; font-size:13px; padding-top:6px; }
   .row .help { color:var(--muted); font-size:12px; margin-top:3px; }
   .row .err { color:var(--bad); font-size:12px; margin-top:3px; }
-  .row input[type=text] { width:100%; }
+  .row input[type=text], .row textarea { width:100%; }
   .row input[type=number] { width:160px; }
   .checks { display:flex; flex-wrap:wrap; gap:6px 16px; padding-top:5px; }
   .checks label { font-weight:400; display:flex; gap:5px; align-items:center; }
@@ -331,6 +331,8 @@ function renderTurn(t, index) {
     textBody(gptKey, ask, "(no prompt recorded)"));
   if (t.files["prompt.txt"]?.truncated) gpt.append(el("div", {class:"trunc", text:`Showing the first part only (prompt is ${fmtBytes(t.files["prompt.txt"].size)}).`}));
   if (t.attachments.length) gpt.append(fileChips(t.attachments, "Attachments:"));
+  if (s.data_dirs?.length) gpt.append(el("div", {class:"files"}, el("span", {class:"id", text: "Data folders (read-only):"}),
+    ...s.data_dirs.map(d => el("span", {class:"file", text: d}))));
   wrap.append(gpt);
 
   // The agent's reply
@@ -375,7 +377,7 @@ function renderThread() {
 /* ---- settings (control center only) ---- */
 let settingsData = null, editing = null, draft = {}, fieldErrors = {}, notice = null, newName = "";
 const GROUPS = [
-  ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "jobs_dir", "claude_bin"]],
+  ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "data_dirs", "jobs_dir", "claude_bin"]],
   ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days"]],
   ["Providers", "Needs a restart of the tunnel client", ["providers", "provider"]],
   ["Claude Code: models and effort", "Applies to the next job, no restart", ["models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model"]],
@@ -430,6 +432,10 @@ function field(spec) {
       box.addEventListener("change", e => { e.target.checked ? chosen.add(o) : chosen.delete(o); set(spec.options.filter(x => chosen.has(x))); });
       return el("label", {}, box, LABELS[o] || o);
     }));
+  } else if (spec.kind === "paths") {
+    input = el("textarea", {rows: "3", placeholder: "One folder per line"});
+    input.value = (value || []).join("\n");
+    input.addEventListener("input", e => set(e.target.value.split("\n").map(s => s.trim()).filter(Boolean)));
   } else if (spec.kind === "list") {
     const suggestions = spec.provider ? [] : settingsData.model_suggestions;  // the suggestions are Claude models
     const known = suggestions.map(m => m.id), chosen = new Set(value || []);
@@ -449,7 +455,7 @@ function field(spec) {
     input.value = value == null ? "" : value;
     input.addEventListener("input", e => { const v = e.target.value.trim(); set(numeric ? (v === "" ? "" : Number(v)) : v); });
   }
-  const control = input.matches("input, select") ? input : null;
+  const control = input.matches("input, select, textarea") ? input : null;
   if (control) control.id = "f-" + key;
   return el("div", {class:"row"}, el("label", control ? {text: spec.label, for: "f-" + key} : {text: spec.label}),
     el("div", {}, input, fieldErrors[key] ? el("div", {class:"err", text: fieldErrors[key]}) : null, el("div", {class:"help", text: spec.help})));

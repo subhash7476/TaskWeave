@@ -1,6 +1,7 @@
 """Health checks for the control center: is a setup ready to run jobs?
 
-Each check looks at one part (settings, each provider's CLI, workspace, jobs folder, jobs) and reports
+Each check looks at one part (settings, each provider's CLI, workspace, data folders, jobs folder,
+jobs) and reports
 ``ok``, ``warn`` or ``fail`` with a one-line summary, detail lines and, when something is wrong,
 a hint on what to do. Checks run against the settings a server would start with (a profile, or
 environment variables); nothing here starts a server, runs a job or changes a file, apart from
@@ -9,6 +10,7 @@ a probe file created and removed again in the jobs folder.
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -41,6 +43,7 @@ def _areas() -> dict[str, tuple[str, ...]]:
         if pid != "claude":
             areas[_cli_id(pid)] = (cfg.provider_setting(pid, "BIN"), f"{catalog.display_name(pid)} CLI")
     areas["workspace"] = (cfg.ENV_WORKSPACE, *cfg.legacy_names(cfg.ENV_WORKSPACE))
+    areas["data_dirs"] = (cfg.ENV_DATA_DIRS,)
     areas["jobs_dir"] = (cfg.ENV_JOBS_DIR, *cfg.legacy_names(cfg.ENV_JOBS_DIR))
     return areas
 
@@ -188,6 +191,37 @@ def _workspace_check(env: Mapping[str, str], problems: list[str], config: cfg.Co
                   [f"Path: {path}"])
 
 
+def _data_dirs_check(env: Mapping[str, str], problems: list[str], config: cfg.Config | None) -> dict[str, Any]:
+    title = "Data folders"
+    if problems:
+        return _check("data_dirs", title, FAIL, problems[0], problems[1:],
+                      "Fix or remove the folder in the data folders setting.")
+    if config is not None:
+        folders = config.data_dirs
+    else:  # the settings have other problems; show the folders as written
+        raw = _raw(env, cfg.ENV_DATA_DIRS) or ""
+        folders = tuple(Path(e.strip()).expanduser() for e in raw.split(os.pathsep) if e.strip())
+    if not folders:
+        return _check("data_dirs", title, OK, "None. Jobs can read only the workspace.")
+    details = []
+    for folder in folders:
+        try:
+            count = sum(1 for _ in folder.iterdir())
+        except OSError as exc:
+            return _check("data_dirs", title, FAIL,
+                          f"Cannot list {folder} ({exc.strerror or type(exc).__name__}).",
+                          hint="Check that this user can read the folder.")
+        details.append(f"{folder} ({count} item{'s' if count != 1 else ''})")
+    if config is not None:
+        without = [catalog.display_name(p) for p in config.providers
+                   if not catalog.create(p).descriptor().capabilities.read_only_data_dirs]
+        if without:
+            details.append(f"Not available to {', '.join(without)} jobs.")
+    n = len(folders)
+    return _check("data_dirs", title, OK,
+                  f"{n} folder{'s' if n != 1 else ''}, readable by read_only jobs only.", details)
+
+
 def _jobs_dir_check(problems: list[str], jobs_dir: Path | None) -> dict[str, Any]:
     title = "Jobs folder"
     if problems:
@@ -311,6 +345,7 @@ def run_checks(env: Mapping[str, str], *, kind: str, jobs_dir: Path | None = Non
         *(_cli_check(env, by_area.get(_cli_id(pid), []), catalog.create(pid))
           for pid in _enabled_providers(env, config)),
         _workspace_check(env, by_area.get("workspace", []), config),
+        _data_dirs_check(env, by_area.get("data_dirs", []), config),
         _jobs_dir_check(by_area.get("jobs_dir", []), folder),
     ]
     jobs, active = _jobs_check(folder)

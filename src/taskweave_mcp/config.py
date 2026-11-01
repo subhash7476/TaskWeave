@@ -44,6 +44,9 @@ ENV_CLAUDE_BIN = "TASKWEAVE_CLAUDE_BIN"
 LEGACY_ENV_CLAUDE_BIN = "CLAUDE_BIN"  # accepted without a deprecation warning
 ENV_PROVIDER = "TASKWEAVE_PROVIDER"
 ENV_JOBS_DIR = "TASKWEAVE_JOBS_DIR"
+# Extra folders read_only jobs may read (separated like PATH: ";" on Windows, ":" elsewhere).
+ENV_DATA_DIRS = "TASKWEAVE_DATA_DIRS"
+MAX_DATA_DIRS = 20
 ENV_MAX_CONCURRENT = "TASKWEAVE_MAX_CONCURRENT"
 ENV_TIMEOUT = "TASKWEAVE_JOB_TIMEOUT_SECONDS"
 ENV_MAX_PERMISSION_MODE = "TASKWEAVE_MAX_PERMISSION_MODE"  # canonical permission ceiling
@@ -97,7 +100,7 @@ _CLAUDE_SETTING_NAMES = {
     "ALLOW_UNCAPPED": "TASKWEAVE_CLAUDE_ALLOW_UNCAPPED",
 }
 # Names introduced with multi-provider support have no CLAUDE_BRIDGE_ alias.
-_NO_LEGACY_NAMES = {ENV_PROVIDERS, _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"]}
+_NO_LEGACY_NAMES = {ENV_PROVIDERS, ENV_DATA_DIRS, _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"]}
 
 
 def provider_setting(provider_id: str, suffix: str) -> str:
@@ -161,6 +164,7 @@ class Config:
     workspace: Path
     claude_bin: str
     jobs_dir: Path
+    data_dirs: tuple[Path, ...] = ()  # read-only folders added to read_only jobs (see data_dirs_for)
     max_concurrent: int = 1
     job_timeout_seconds: int = 1800
     max_permission_mode: str = READ_ONLY
@@ -207,7 +211,8 @@ class Config:
         token = "<set>" if self.auth_token else "<unset>"
         return (
             f"Config(workspace={str(self.workspace)!r}, claude_bin={self.claude_bin!r}, "
-            f"jobs_dir={str(self.jobs_dir)!r}, max_concurrent={self.max_concurrent}, "
+            f"jobs_dir={str(self.jobs_dir)!r}, data_dirs={[str(d) for d in self.data_dirs]!r}, "
+            f"max_concurrent={self.max_concurrent}, "
             f"job_timeout_seconds={self.job_timeout_seconds}, "
             f"max_permission_mode={self.max_permission_mode}, allow_web={self.allow_web}, "
             f"auth_token={token}, max_queue={self.max_queue}, max_jobs={self.max_jobs}, "
@@ -504,6 +509,44 @@ def _is_within(child: Path, parent: Path) -> bool:
         return False
 
 
+def _data_dirs(env: Mapping[str, str], workspace: Path, jobs_dir: Path, problems: list[str],
+               warnings: list[str]) -> tuple[Path, ...]:
+    """The read-only data folders: existing, absolute, and clear of the jobs folder (a job must
+    never be able to read other jobs' prompts, reports or returned files)."""
+    name, raw = _setting(env, ENV_DATA_DIRS, problems, warnings, sensitive=True)
+    if raw is None:
+        return ()
+    out: list[Path] = []
+    for entry in (e.strip() for e in raw.split(os.pathsep)):
+        if not entry:
+            continue
+        path = Path(entry).expanduser()
+        if not path.is_absolute():
+            problems.append(f"{name}: folders must be absolute paths: {entry}")
+            continue
+        if not path.exists():
+            problems.append(f"{name}: folder does not exist: {entry}")
+            continue
+        if not path.is_dir():
+            problems.append(f"{name}: not a directory: {entry}")
+            continue
+        path = path.resolve()
+        if _is_within(jobs_dir, path) or _is_within(path, jobs_dir):
+            problems.append(
+                f"{name}: {path} overlaps {ENV_JOBS_DIR} ({jobs_dir}). Keep job prompts, "
+                "reports and returned files out of the data folders."
+            )
+            continue
+        if workspace != Path(".") and _is_within(path, workspace):
+            warnings.append(f"{name}: {path} is inside {ENV_WORKSPACE}, so jobs can already read it; ignored.")
+            continue
+        if path not in out:
+            out.append(path)
+    if len(out) > MAX_DATA_DIRS:
+        problems.append(f"{name}: {len(out)} folders listed; at most {MAX_DATA_DIRS} are allowed.")
+    return tuple(out)
+
+
 def jobs_dir_override(env: Mapping[str, str] | None = None) -> Path | None:
     """The explicitly configured jobs directory, or None. Raises ConfigError on a name conflict.
 
@@ -628,6 +671,8 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             "Keep job prompts, reports, and artifacts outside the workspace."
         )
 
+    data_dirs = _data_dirs(env, workspace, jobs_dir, problems, warnings)
+
     max_concurrent = _int(env, ENV_MAX_CONCURRENT, 1, 1, problems, warnings)
     timeout = _int(env, ENV_TIMEOUT, 1800, 1, problems, warnings)
     # Permission settings are constraints: every explicitly supplied setting
@@ -743,6 +788,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         workspace=workspace,
         claude_bin=claude_bin,
         jobs_dir=jobs_dir,
+        data_dirs=data_dirs,
         max_concurrent=max_concurrent,
         job_timeout_seconds=timeout,
         max_permission_mode=max_mode,

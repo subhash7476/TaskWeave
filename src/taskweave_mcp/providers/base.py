@@ -47,6 +47,9 @@ class ProviderCapabilities:
     effort_levels: tuple[str, ...] = ()
     enforces_cost_cap: bool = False
     fallback_model: bool = False
+    # The adapter can let read_only jobs read the operator's data folders (Config.data_dirs)
+    # and nothing else outside the workspace. Advertise only when verified with the real CLI.
+    read_only_data_dirs: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -61,6 +64,7 @@ class ProviderCapabilities:
             "effort_levels": list(self.effort_levels),
             "enforces_cost_cap": self.enforces_cost_cap,
             "fallback_model": self.fallback_model,
+            "read_only_data_dirs": self.read_only_data_dirs,
         }
 
 
@@ -140,6 +144,9 @@ class JobRequest:
     effort: str | None = None  # one of config.EFFORTS; None: the CLI's default
     max_cost_usd: float | None = None
     fallback_model: str | None = None
+    # Folders the job may read besides the workspace. Only ever set for read_only jobs on a
+    # provider with ProviderCapabilities.read_only_data_dirs.
+    data_dirs: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)

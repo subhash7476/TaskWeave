@@ -59,7 +59,8 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         result's "artifacts"; fetch the content with get_job_artifact(job_id, artifact_id).
 
         permission_mode is fixed for the job and enforced by the server, not by the prompt:
-        "read_only" (default): read, list and search files only.
+        "read_only" (default): read, list and search files only. Read-only jobs can also
+        read the operator's data folders, if any; the response's "data_folders" names them.
         "read_write": also create and edit files. No shell, no delete/rename/move.
         "full_repository": also run approved test/build/git commands and delete/rename/move
         tracked files with git. The server operator sets the highest mode it will accept;

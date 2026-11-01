@@ -100,7 +100,10 @@ folder; otherwise the CLI is refused with a message to point the setting at the 
 status. Capabilities are intentionally conservative: they describe what this
 release implements and tests, not everything the upstream CLI documents.
 
-Each provider also reports `effort_levels`, `enforces_cost_cap` and `fallback_model`.
+Each provider also reports `effort_levels`, `enforces_cost_cap`, `fallback_model` and
+`read_only_data_dirs`. A new provider advertises `read_only_data_dirs` only after its CLI is shown
+to let `read_only` jobs read the operator's data folders (`TASKWEAVE_DATA_DIRS`) and nothing else
+outside the workspace; without it, its jobs get no data folders.
 
 Current Claude capabilities:
 
@@ -116,6 +119,7 @@ Current Claude capabilities:
   (see "Files Claude returns" in the README). Claude itself never writes there.
 - artifact retrieval: yes (report plus files already staged under the job-local `artifacts/` directory)
 - permission modes: `read_only`, `read_write`, `full_repository`
+- read-only data folders: yes, for `read_only` jobs only (`--add-dir`; see "Read-only data folders" in the README)
 
 Provider/model selection and provider-specific options are additive. Existing
 clients that omit `provider` get the server's default provider (Claude unless configured otherwise). Jobs without provider
