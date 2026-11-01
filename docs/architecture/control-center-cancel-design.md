@@ -96,7 +96,7 @@ With `--output-format json` there is nothing to tail: the CLI writes its result 
 2. `max_stdout_bytes` would apply to the whole stream. Tool-heavy jobs would reach it much sooner, and truncating a JSONL file from the tail can cut the final `result` line.
 3. The viewer's `extract_report` and raw stdout view assume one JSON document; `stdout.txt` would become JSONL.
 4. A tail endpoint should show only assistant text and tool names, never `thinking` blocks, and must redact like every other output path.
-5. Not yet checked: whether the `init` event or others contain host paths or environment details that would then sit in `stdout.txt` and the viewer. The files stay local, but this must be checked before adopting.
+5. Checked (second run, 2026-11-01): the `system/init` event contains the workspace path, the home folder, the user name and local socket and scratchpad paths; no other event type did. A tail endpoint and the viewer's raw view must therefore drop `init`. See `live-tail-and-binary-artifacts-proposal.md`.
 
 **Verdict:** feasible, moderate effort, and it changes the core output contract, so it should be its own PR with real-CLI verification. Not started.
 
