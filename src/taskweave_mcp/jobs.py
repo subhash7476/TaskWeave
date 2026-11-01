@@ -169,6 +169,15 @@ class JobManager:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._procs: dict[str, subprocess.Popen] = {}
         self._queue: deque[str] = deque()
+        # Short-lived reservations guarded by _lock. They keep the slow parts of launch,
+        # termination and finish outside the lock without breaking concurrency limits or
+        # terminating/finishing a job twice.
+        self._starting: set[str] = set()
+        self._terminating: set[str] = set()
+        self._finishing: set[str] = set()
+        # The terminal outcome a termination is working toward, so a watchdog pass cannot
+        # report a plain nonzero exit between the kill and the caller's own finish.
+        self._requested_terminal: dict[str, tuple[str, str]] = {}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_cleanup = 0.0
@@ -212,6 +221,14 @@ class JobManager:
             _write_text_atomic(path, json.dumps(meta, indent=2, ensure_ascii=False))
             return meta
 
+    def _save_if_present(self, job_id: str, **updates: Any) -> bool:
+        """Save a late update unless retention removed the job in the meantime."""
+        with self._lock:
+            if job_id not in self._jobs:
+                return False
+            self._save(job_id, **updates)
+            return True
+
     # ------------------------------------------------------------------ lifecycle
 
     def _load_thread_tombstones(self) -> None:
@@ -248,16 +265,21 @@ class JobManager:
                 log.exception("could not prune expired thread hints")
 
     def _save_thread_tombstones(self) -> None:
-        payload = {
-            "threads": {
-                thread_id: {"removed_at": removed_at}
-                for thread_id, removed_at in sorted(self._thread_tombstones.items())
+        with self._lock:
+            payload = {
+                "threads": {
+                    thread_id: {"removed_at": removed_at}
+                    for thread_id, removed_at in sorted(self._thread_tombstones.items())
+                }
             }
-        }
         _write_text_atomic(self._threads_path, json.dumps(payload, indent=2, ensure_ascii=False))
 
-    def _remember_expired_threads(self, removed: list[dict[str, Any]]) -> None:
-        """Record threads whose last retained job just went away, and prune old hints."""
+    def _remember_expired_threads(self, removed: list[dict[str, Any]]) -> bool:
+        """Record threads whose last retained job just went away, and prune old hints.
+
+        Mutates only the in-memory hints (call under the lock) and returns whether the
+        caller should persist them.
+        """
         live = {meta.get("thread_id") for meta in self._jobs.values()}
         changed = False
         now = _now()
@@ -278,11 +300,7 @@ class JobManager:
         ]
         for thread_id in stale:
             del self._thread_tombstones[thread_id]
-        if changed or stale:
-            try:
-                self._save_thread_tombstones()
-            except OSError:
-                log.exception("could not persist thread expiry hints")
+        return changed or bool(stale)
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -305,17 +323,24 @@ class JobManager:
                 log.exception("watchdog tick failed")
 
     def tick(self) -> None:
-        """One watchdog pass: reap finished jobs, enforce timeouts, start queued work."""
+        """One watchdog pass: reap finished jobs, enforce timeouts, start queued work.
+
+        The lock is held only to snapshot and to commit state. Process polling, process-tree
+        termination and report/artifact I/O all run without it, so status reads stay fast.
+        """
         with self._lock:
-            for job_id in [j for j, m in self._jobs.items() if m["status"] == RUNNING]:
-                try:
-                    self._check_running(job_id)
-                except Exception:  # one bad job must not stall the others
-                    log.exception("checking job %s failed", job_id)
-            self._dispatch()
-            if time.time() - self._last_cleanup > 3600:
+            running = [j for j, m in self._jobs.items() if m["status"] == RUNNING]
+            due = time.time() - self._last_cleanup > 3600
+            if due:
                 self._last_cleanup = time.time()
-                self.cleanup()
+        for job_id in running:
+            try:
+                self._check_running(job_id)
+            except Exception:  # one bad job must not stall the others
+                log.exception("checking job %s failed", job_id)
+        self._dispatch()
+        if due:
+            self.cleanup()
 
     # ------------------------------------------------------------------ recovery
 
@@ -458,22 +483,34 @@ class JobManager:
     def _running_ids(self) -> list[str]:
         return [j for j, m in self._jobs.items() if m["status"] == RUNNING]
 
+    def _capacity_used(self) -> int:
+        """Slots in use, including jobs whose launch is in progress (call under _lock)."""
+        return sum(1 for m in self._jobs.values() if m["status"] == RUNNING) + len(self._starting)
+
     def _dispatch(self) -> None:
-        with self._lock:
-            while self._queue and len(self._running_ids()) < self.config.max_concurrent:
+        """Start queued jobs up to the concurrency limit; slow launches run outside the lock."""
+        while True:
+            with self._lock:
+                if not self._queue or self._capacity_used() >= self.config.max_concurrent:
+                    return
                 job_id = self._queue.popleft()
                 if self._jobs.get(job_id, {}).get("status") != QUEUED:
                     continue
-                try:
-                    self._launch(job_id)
-                except OSError:
-                    log.exception("dispatching job %s failed with a filesystem error", job_id)
-                    # Keep a job that never reached a terminal state recoverable.
-                    # Break instead of spinning on a persistent filesystem fault;
-                    # the next watchdog pass attempts dispatch again.
+                self._starting.add(job_id)
+            try:
+                self._launch(job_id)
+            except OSError:
+                log.exception("dispatching job %s failed with a filesystem error", job_id)
+                # Keep a job that never reached a terminal state recoverable. Requeue at
+                # the front and stop instead of spinning on a persistent filesystem fault;
+                # the next watchdog pass attempts dispatch again.
+                with self._lock:
                     if self._jobs.get(job_id, {}).get("status") == QUEUED:
-                        self._queue.append(job_id)
-                    break
+                        self._queue.appendleft(job_id)
+                return
+            finally:
+                with self._lock:
+                    self._starting.discard(job_id)
 
     def _job_provider(self, meta: dict[str, Any]) -> str:
         """Old jobs without provider metadata are Claude jobs.
@@ -533,7 +570,10 @@ class JobManager:
         return self.config.data_dirs
 
     def _launch(self, job_id: str) -> None:
-        meta = self._jobs[job_id]
+        with self._lock:
+            meta = dict(self._jobs[job_id])
+            if meta["status"] in TERMINAL:
+                return
         try:
             mode = self._job_mode(meta)
             # Re-checked at launch: the ceiling may have been lowered since the job was queued.
@@ -595,37 +635,57 @@ class JobManager:
                          error=f"{type(exc).__name__}: could not start {provider.display_name} CLI")
             log.warning("job %s failed to start: %s", job_id, type(exc).__name__)
             return
-        self._procs[job_id] = proc
-        try:
-            self._save(
-                job_id, status=RUNNING, started_at=_now(), pid=proc.pid,
-                pid_create_time=runner.process_create_time(proc.pid), cli_version=version,
-                provider_version=version,
-                provider=provider.id, model=request.model,
-                available_tools=",".join(provider.available_tools(request, self.config)),
-                data_dirs=[str(folder) for folder in request.data_dirs],
-            )
-        except OSError as exc:
-            log.exception("filesystem error while recording launch of job %s", job_id)
+        with self._lock:
+            if self._jobs[job_id]["status"] in TERMINAL:
+                # A cancel finished the job while the CLI was starting.
+                cancelled_during_launch = True
+                persist_error = None
+            else:
+                cancelled_during_launch = False
+                self._procs[job_id] = proc
+                try:
+                    self._save(
+                        job_id, status=RUNNING, started_at=_now(), pid=proc.pid,
+                        pid_create_time=runner.process_create_time(proc.pid), cli_version=version,
+                        provider_version=version,
+                        provider=provider.id, model=request.model,
+                        available_tools=",".join(provider.available_tools(request, self.config)),
+                        data_dirs=[str(folder) for folder in request.data_dirs],
+                    )
+                except OSError as exc:
+                    persist_error = exc
+                    self._procs.pop(job_id, None)
+                    self._jobs[job_id].update(
+                        status=FAILED,
+                        reason="failed_to_start",
+                        error_code="failed_to_start",
+                        error=f"filesystem_error:{type(exc).__name__}",
+                        finished_at=_now(),
+                        report_persisted=False,
+                        report_persistence_error=_safe_filesystem_error(exc),
+                    )
+                else:
+                    persist_error = None
+        if cancelled_during_launch:
+            self._stop_spawned(proc)
+            return
+        if persist_error is not None:
+            log.error("filesystem error while recording launch of job %s: %s",
+                      job_id, type(persist_error).__name__)
+            self._stop_spawned(proc)
             try:
-                runner.terminate_tree_verified(proc.pid)
-            except Exception:
-                log.exception("could not stop job %s after persistence failure", job_id)
-            self._procs.pop(job_id, None)
-            self._jobs[job_id].update(
-                status=FAILED,
-                reason="failed_to_start",
-                error_code="failed_to_start",
-                error=f"filesystem_error:{type(exc).__name__}",
-                finished_at=_now(),
-                report_persisted=False,
-                report_persistence_error=_safe_filesystem_error(exc),
-            )
-            try:
-                self._save(job_id)
+                self._save_if_present(job_id)
             except OSError:
                 log.exception("could not persist failed launch state for job %s", job_id)
             return
+
+    @staticmethod
+    def _stop_spawned(proc: subprocess.Popen) -> None:
+        """Stop a process that was spawned before it could be recorded (never under the lock)."""
+        try:
+            runner.terminate_tree_verified(proc.pid)
+        except Exception:
+            log.exception("could not stop process %s", proc.pid)
 
     # ------------------------------------------------------------------ completion
 
@@ -648,7 +708,8 @@ class JobManager:
 
     def _fail_output_inspection(self, job_id: str, message: str) -> None:
         """A safely uninspectable output must never become a successful job."""
-        if self._terminate(job_id):
+        stopped = self._terminate(job_id, FAILED, "output_inspection_failed")
+        if stopped is True:
             self._finish(
                 job_id,
                 FAILED,
@@ -656,7 +717,7 @@ class JobManager:
                 error="Captured output could not be inspected safely; the run is not reported as successful.",
                 output_truncation_error=message,
             )
-        else:
+        elif stopped is False:
             self._mark_termination_pending(
                 job_id,
                 FAILED,
@@ -693,15 +754,17 @@ class JobManager:
         )
 
     def _check_running(self, job_id: str) -> None:
-        meta = self._jobs[job_id]
+        with self._lock:
+            meta = dict(self._jobs[job_id])
+            proc = self._procs.get(job_id)
         over_limit, inspection_error = self._output_limit_state(job_id)
         if inspection_error is not None:
             self._fail_output_inspection(job_id, inspection_error)
             return
         if over_limit:
-            if self._terminate(job_id):
-                proc_after = self._procs.get(job_id)
-                return_code = proc_after.poll() if proc_after is not None else None
+            stopped = self._terminate(job_id, FAILED, "output_limit_exceeded")
+            if stopped is True:
+                return_code = proc.poll() if proc is not None else None
                 stdout_truncated, stderr_truncated, truncation_errors = self._truncate_outputs(job_id)
                 self._finish(
                     job_id, FAILED, reason="output_limit_exceeded",
@@ -714,14 +777,13 @@ class JobManager:
                     stderr_truncated=stderr_truncated,
                     output_truncation_error="; ".join(truncation_errors) or None,
                 )
-            else:
+            elif stopped is False:
                 self._mark_termination_pending(
                     job_id, FAILED, "output_limit_exceeded",
                     "Captured output exceeded the configured limit, but the process tree "
                     "could not be confirmed stopped; will retry.",
                 )
             return
-        proc = self._procs.get(job_id)
         if proc is not None:
             rc = proc.poll()
             alive = rc is None
@@ -731,7 +793,8 @@ class JobManager:
 
         if alive:
             if self._elapsed(meta) > self.config.job_timeout_seconds:
-                if self._terminate(job_id):
+                stopped = self._terminate(job_id, TIMED_OUT, "timeout")
+                if stopped is True:
                     stdout_truncated, stderr_truncated, truncation_errors = self._truncate_outputs(job_id)
                     self._finish(
                         job_id, TIMED_OUT, reason="timeout",
@@ -740,7 +803,7 @@ class JobManager:
                         stderr_truncated=stderr_truncated,
                         output_truncation_error="; ".join(truncation_errors) or None,
                     )
-                else:
+                elif stopped is False:
                     self._mark_termination_pending(
                         job_id, TIMED_OUT, "timeout",
                         f"Job exceeded {self.config.job_timeout_seconds} seconds, but the "
@@ -748,6 +811,19 @@ class JobManager:
                     )
             return
 
+        with self._lock:
+            meta = dict(self._jobs[job_id])
+            requested = self._requested_terminal.get(job_id)
+        if requested is not None:
+            status, reason = requested
+            stdout_truncated, stderr_truncated, truncation_errors = self._truncate_outputs(job_id)
+            self._finish(
+                job_id, status, reason=reason, return_code=rc,
+                stdout_truncated=stdout_truncated,
+                stderr_truncated=stderr_truncated,
+                output_truncation_error="; ".join(truncation_errors) or None,
+            )
+            return
         pending_status = meta.get("pending_terminal_status")
         if pending_status in {FAILED, TIMED_OUT, CANCELLED}:
             reason = meta.get("pending_terminal_reason") or "termination_failed"
@@ -777,7 +853,8 @@ class JobManager:
             self._fail_output_inspection(job_id, inspection_error)
             return
         if over_limit:
-            if self._terminate(job_id):
+            stopped = self._terminate(job_id, FAILED, "output_limit_exceeded")
+            if stopped is True:
                 stdout_truncated, stderr_truncated, truncation_errors = self._truncate_outputs(job_id)
                 self._finish(
                     job_id, FAILED, reason="output_limit_exceeded", return_code=None,
@@ -786,7 +863,7 @@ class JobManager:
                     stderr_truncated=stderr_truncated,
                     output_truncation_error="; ".join(truncation_errors) or None,
                 )
-            else:
+            elif stopped is False:
                 self._mark_termination_pending(
                     job_id, FAILED, "output_limit_exceeded",
                     "Captured output exceeded the configured limit after restart, but the "
@@ -798,28 +875,58 @@ class JobManager:
         self._finish(job_id, COMPLETED if ok else FAILED, return_code=None,
                      reason=None if ok else "exit_unknown_after_restart")
 
-    def _terminate(self, job_id: str) -> bool:
-        """Stop the job's process tree and return True only when that is confirmed."""
-        proc = self._procs.get(job_id)
-        pid = proc.pid if proc else self._jobs[job_id].get("pid")
-        if not pid:
-            return True
+    def _terminate(
+        self, job_id: str, terminal_status: str | None = None, terminal_reason: str | None = None
+    ) -> bool | None:
+        """Stop the job's process tree.
+
+        Returns True only when the stop is confirmed, False when it failed, and
+        None when another caller is already terminating this job (that caller owns
+        the outcome). The slow kill and ``wait`` run without the manager lock.
+        """
+        with self._lock:
+            if job_id in self._terminating:
+                return None
+            if job_id in self._finishing:
+                # The process has already exited and its result is being saved. Its PID
+                # may be reused by now, so never signal it; the finish decides the outcome.
+                return True
+            if terminal_status is not None:
+                self._requested_terminal[job_id] = (
+                    terminal_status, terminal_reason or "terminated"
+                )
+            self._terminating.add(job_id)
+            proc = self._procs.get(job_id)
+            meta = self._jobs[job_id]
+            pid = proc.pid if proc else meta.get("pid")
+            create_time = meta.get("pid_create_time")
         try:
-            stopped = runner.terminate_tree_verified(pid)
-        except Exception:
-            log.exception("process-tree termination raised for job %s", job_id)
-            stopped = False
-        if proc is not None:
+            if not pid:
+                return True
+            if proc is not None:
+                if proc.poll() is not None:
+                    return True  # exited and reaped: nothing left to stop, and the PID is free
+            elif not runner.is_same_process(pid, create_time):
+                return True  # a re-attached job whose process is gone or whose PID was reused
             try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-            if proc.poll() is None:
+                stopped = runner.terminate_tree_verified(pid)
+            except Exception:
+                log.exception("process-tree termination raised for job %s", job_id)
                 stopped = False
-        return stopped
+            if proc is not None:
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                if proc.poll() is None:
+                    stopped = False
+            return stopped
+        finally:
+            with self._lock:
+                self._terminating.discard(job_id)
 
     def _read_output(self, job_id: str) -> ProviderOutput:
         """Read a bounded stdout and let the job's provider normalize it."""
@@ -876,108 +983,123 @@ class JobManager:
             fields["artifact_extraction_notes"] = extraction.skipped
         return extraction.report
 
+    def _prepare_finish(
+        self, job_id: str, status: str, fields: dict[str, Any], provider_id: str
+    ) -> tuple[str, dict[str, Any]]:
+        """All slow finish work: truncate, read, extract and persist the report (unlocked)."""
+        stdout_truncated, stderr_truncated, truncation_errors = self._truncate_outputs(job_id)
+        if stdout_truncated or stderr_truncated:
+            fields.setdefault("stdout_truncated", stdout_truncated)
+            fields.setdefault("stderr_truncated", stderr_truncated)
+            if status == COMPLETED:
+                status = FAILED
+                fields["reason"] = "output_limit_exceeded"
+                fields["error"] = (
+                    f"Captured output exceeded the configured limits "
+                    f"(stdout {self.config.max_stdout_bytes}, stderr {self.config.max_stderr_bytes} bytes)."
+                )
+        if truncation_errors:
+            message = "; ".join(truncation_errors)
+            fields["output_truncation_error"] = message
+            if status == COMPLETED:
+                status = FAILED
+                fields["reason"] = "output_truncation_failed"
+                fields["error"] = (
+                    "Output truncation failed: output exceeded its limit but could not "
+                    f"be truncated; the run is not reported as successful. {message}"
+                )
+            else:
+                existing = fields.get("error")
+                fields["error"] = (
+                    (existing + " " if existing else "")
+                    + f"Output truncation failed: {message}"
+                )
+        output = self._read_output(job_id)
+        if status == COMPLETED and output.envelope_success is False:
+            status = FAILED
+            fields["reason"] = output.error_code or "provider_reported_error"
+        report = self._extract_report_artifacts(job_id, output.report, fields)
+        persistence_error: str | None = None
+        report_persisted = False
+        if self._file(job_id, "stdout.txt").exists():
+            try:
+                _write_text_atomic(self._file(job_id, "report.txt"), report)
+            except OSError as exc:
+                log.exception("report persistence failed for job %s", job_id)
+                persistence_error = _safe_filesystem_error(exc)
+            else:
+                report_persisted = True
+        else:
+            persistence_error = "report_source_missing"
+        fields["report_persisted"] = report_persisted
+        fields["report_persistence_error"] = persistence_error
+        if persistence_error is not None:
+            if status == COMPLETED:
+                status = FAILED
+                fields["reason"] = "report_write_failed"
+                fields["error"] = (
+                    "The run completed but its result could not be persisted to "
+                    "report.txt; it is not reported as successful."
+                )
+            else:
+                existing = fields.get("error")
+                fields["error"] = (
+                    (existing + " " if existing else "")
+                    + "The result could not be persisted to report.txt."
+                )
+        if output.models_used:
+            fields["models_used"] = list(output.models_used)
+        if output.session_id:
+            fields["session_id"] = output.session_id
+            if provider_id == "claude":
+                # Deprecated compatibility alias; session_id is canonical.
+                fields["claude_session_id"] = output.session_id
+        if "error_code" not in fields:
+            fields["error_code"] = _public_error_code(fields.get("reason"))
+        fields.setdefault("termination_pending", False)
+        fields.setdefault("pending_terminal_status", None)
+        fields.setdefault("pending_terminal_reason", None)
+        try:
+            self.artifacts.finalize(
+                self.job_dir(job_id),
+                provider=provider_id,
+                job_status=status,
+                reason=fields.get("reason"),
+            )
+        except Exception as exc:
+            # Keep full diagnostics in the local log, but never send raw filesystem
+            # exception text (which can include absolute paths) to MCP clients.
+            log.exception("artifact finalization failed for job %s", job_id)
+            fields["artifacts_finalized"] = False
+            fields["artifact_finalization_error"] = _safe_filesystem_error(exc)
+        else:
+            fields["artifacts_finalized"] = True
+            fields["artifact_finalization_error"] = None
+        return status, fields
+
     def _finish(self, job_id: str, status: str, **fields: Any) -> None:
+        """Finish a job once: prepare without the lock, commit state with it."""
         with self._lock:
             if self._jobs[job_id]["status"] in TERMINAL:
+                self._requested_terminal.pop(job_id, None)
                 return
-            self._procs.pop(job_id, None)
+            if job_id in self._finishing:
+                return
+            self._finishing.add(job_id)
             provider_id = self._job_provider(self._jobs[job_id])
-            stdout_truncated, stderr_truncated, truncation_errors = self._truncate_outputs(job_id)
-            if stdout_truncated or stderr_truncated:
-                fields.setdefault("stdout_truncated", stdout_truncated)
-                fields.setdefault("stderr_truncated", stderr_truncated)
-                if status == COMPLETED:
-                    status = FAILED
-                    fields["reason"] = "output_limit_exceeded"
-                    fields["error"] = (
-                        f"Captured output exceeded the configured limits "
-                        f"(stdout {self.config.max_stdout_bytes}, stderr {self.config.max_stderr_bytes} bytes)."
-                    )
-            if truncation_errors:
-                message = "; ".join(truncation_errors)
-                fields["output_truncation_error"] = message
-                if status == COMPLETED:
-                    status = FAILED
-                    fields["reason"] = "output_truncation_failed"
-                    fields["error"] = (
-                        "Output truncation failed: output exceeded its limit but could not "
-                        f"be truncated; the run is not reported as successful. {message}"
-                    )
-                else:
-                    existing = fields.get("error")
-                    fields["error"] = (
-                        (existing + " " if existing else "")
-                        + f"Output truncation failed: {message}"
-                    )
-            output = self._read_output(job_id)
-            if status == COMPLETED and output.envelope_success is False:
-                status = FAILED
-                fields["reason"] = output.error_code or "provider_reported_error"
-            report = self._extract_report_artifacts(job_id, output.report, fields)
-            persistence_error: str | None = None
-            report_persisted = False
-            if self._file(job_id, "stdout.txt").exists():
-                try:
-                    _write_text_atomic(self._file(job_id, "report.txt"), report)
-                except OSError as exc:
-                    log.exception("report persistence failed for job %s", job_id)
-                    persistence_error = _safe_filesystem_error(exc)
-                else:
-                    report_persisted = True
-            else:
-                persistence_error = "report_source_missing"
-            fields["report_persisted"] = report_persisted
-            fields["report_persistence_error"] = persistence_error
-            if persistence_error is not None:
-                if status == COMPLETED:
-                    status = FAILED
-                    fields["reason"] = "report_write_failed"
-                    fields["error"] = (
-                        "The run completed but its result could not be persisted to "
-                        "report.txt; it is not reported as successful."
-                    )
-                else:
-                    existing = fields.get("error")
-                    fields["error"] = (
-                        (existing + " " if existing else "")
-                        + "The result could not be persisted to report.txt."
-                    )
-            if output.models_used:
-                fields["models_used"] = list(output.models_used)
-            if output.session_id:
-                fields["session_id"] = output.session_id
-                if provider_id == "claude":
-                    # Deprecated compatibility alias; session_id is canonical.
-                    fields["claude_session_id"] = output.session_id
-            if "error_code" not in fields:
-                fields["error_code"] = _public_error_code(fields.get("reason"))
-            fields.setdefault("termination_pending", False)
-            fields.setdefault("pending_terminal_status", None)
-            fields.setdefault("pending_terminal_reason", None)
-            self._save(job_id, status=status, finished_at=_now(), **fields)
-            try:
-                self.artifacts.finalize(
-                    self.job_dir(job_id),
-                    provider=provider_id,
-                    job_status=status,
-                    reason=self._jobs[job_id].get("reason"),
-                )
-            except Exception as exc:
-                # Keep full diagnostics in the local log, but never send raw
-                # filesystem exception text (which can include absolute paths)
-                # to MCP clients.
-                log.exception("artifact finalization failed for job %s", job_id)
-                self._save(
-                    job_id,
-                    artifacts_finalized=False,
-                    artifact_finalization_error=_safe_filesystem_error(exc),
-                )
-            else:
-                self._save(
-                    job_id,
-                    artifacts_finalized=True,
-                    artifact_finalization_error=None,
-                )
+        try:
+            status, fields = self._prepare_finish(job_id, status, fields, provider_id)
+            with self._lock:
+                if self._jobs[job_id]["status"] in TERMINAL:
+                    self._requested_terminal.pop(job_id, None)
+                    return
+                self._procs.pop(job_id, None)
+                self._requested_terminal.pop(job_id, None)
+                self._save(job_id, status=status, finished_at=_now(), **fields)
+                self._finishing.discard(job_id)
+        finally:
+            with self._lock:
+                self._finishing.discard(job_id)
 
     # ------------------------------------------------------------------ public API
 
@@ -1042,94 +1164,113 @@ class JobManager:
             self._probe_provider(adapter)
         except OSError:
             pass
+        # Make room before writing anything; cleanup does its slow deletes outside the lock.
         with self._lock:
-            if len(self._queue) >= self.config.max_queue and len(
-                self._running_ids()
-            ) >= self.config.max_concurrent:
-                raise JobError(
-                    f"Queue is full ({self.config.max_queue} waiting). Try again later.",
-                    code="queue_full",
-                )
-            if len(self._jobs) >= self.config.max_jobs:
-                self.cleanup(force_make_room=True)
+            needs_room = len(self._jobs) >= self.config.max_jobs
+        if needs_room:
+            self.cleanup(force_make_room=True)
+
+        # Validate the thread before creating files, so a bad or expired thread leaves nothing.
+        if thread_id is not None:
+            with self._lock:
+                self._next_turn(thread_id)
+
+        job_id = uuid.uuid4().hex
+        try:
+            self.job_dir(job_id).mkdir(parents=True, exist_ok=False)
+            self._file(job_id, "prompt.txt").write_text(prompt, encoding="utf-8")
+            self._file(job_id, "stdout.txt").touch()
+            self._file(job_id, "stderr.txt").touch()
+            if validated_attachments:
+                self.attachments.stage(self.job_dir(job_id), validated_attachments)
+        except AttachmentError as exc:
+            shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
+            raise JobError(str(exc), code="unsupported_attachment") from None
+        except OSError as exc:
+            shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
+            log.exception("filesystem error while creating job %s", job_id)
+            raise JobError(
+                f"filesystem_error:{type(exc).__name__}", code="filesystem_error"
+            ) from None
+        except Exception:
+            shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
+            raise
+
+        try:
+            with self._lock:
+                if len(self._queue) >= self.config.max_queue and len(
+                    self._running_ids()
+                ) >= self.config.max_concurrent:
+                    raise JobError(
+                        f"Queue is full ({self.config.max_queue} waiting). Try again later.",
+                        code="queue_full",
+                    )
                 if len(self._jobs) >= self.config.max_jobs:
                     raise JobError(
                         "Too many retained jobs; none can be removed yet. Try again later.",
                         code="too_many_jobs",
                     )
-            # A thread groups the turns of one client conversation. It is bookkeeping only:
-            # each job still runs in a fresh provider session.
-            if thread_id is None:
-                thread_id, turn = uuid.uuid4().hex, 1
-            else:
-                turns = [m.get("turn") for m in self._jobs.values() if m.get("thread_id") == thread_id]
-                if not turns:
-                    if thread_id in self._thread_tombstones:
-                        raise JobError(
-                            "This thread's jobs were removed by the retention policy "
-                            f"({self.config.retention_days} days). Omit thread_id to start a new thread.",
-                            code="thread_expired",
-                        )
+                # A thread groups the turns of one client conversation. It is bookkeeping only:
+                # each job still runs in a fresh provider session.
+                if thread_id is None:
+                    thread_id, turn = uuid.uuid4().hex, 1
+                else:
+                    turn = self._next_turn(thread_id)
+                self._jobs[job_id] = {
+                    "job_id": job_id, "status": QUEUED, "created_at": _now(),
+                    "thread_id": thread_id, "turn": turn,
+                    "permission_mode": mode,
+                    "prompt_chars": len(prompt), "return_code": None,
+                    "timeout_seconds": self.config.job_timeout_seconds,
+                    "provider": provider_id, "model": request.model,
+                    "effort": request.effort, "max_cost_usd": request.max_cost_usd,
+                    "fallback_model": request.fallback_model,
+                    "attachment_count": len(validated_attachments),
+                }
+                try:
+                    self._save(job_id)
+                except OSError as exc:
+                    self._jobs.pop(job_id, None)
+                    log.exception("filesystem error while persisting job %s", job_id)
                     raise JobError(
-                        "Unknown thread ID. Omit thread_id to start a new thread.",
-                        code="thread_not_found",
-                    )
-                turn = max((t for t in turns if isinstance(t, int)), default=len(turns)) + 1
-            job_id = uuid.uuid4().hex
-            try:
-                self.job_dir(job_id).mkdir(parents=True, exist_ok=False)
-                self._file(job_id, "prompt.txt").write_text(prompt, encoding="utf-8")
-                self._file(job_id, "stdout.txt").touch()
-                self._file(job_id, "stderr.txt").touch()
-                if validated_attachments:
-                    self.attachments.stage(self.job_dir(job_id), validated_attachments)
-            except AttachmentError as exc:
-                shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
-                raise JobError(str(exc), code="unsupported_attachment") from None
-            except OSError as exc:
-                shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
-                log.exception("filesystem error while creating job %s", job_id)
+                        f"filesystem_error:{type(exc).__name__}", code="filesystem_error"
+                    ) from None
+                self._queue.append(job_id)
+        except BaseException:
+            shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
+            raise
+        self._dispatch()
+        with self._lock:
+            status = self._jobs[job_id]["status"]
+        return {
+            "job_id": job_id,
+            "thread_id": thread_id,
+            "turn": turn,
+            "status": status,
+            "permission_mode": mode,
+            "provider": provider_id,
+            "model": request.model,
+            "effort": request.effort,
+            "max_cost_usd": request.max_cost_usd,
+            # Folder names only; the full paths stay on this machine.
+            "data_folders": [folder.name or str(folder) for folder in self._data_dirs(mode, adapter)],
+        }
+
+    def _next_turn(self, thread_id: str) -> int:
+        """The next turn number of a known thread (call under the lock)."""
+        turns = [m.get("turn") for m in self._jobs.values() if m.get("thread_id") == thread_id]
+        if not turns:
+            if thread_id in self._thread_tombstones:
                 raise JobError(
-                    f"filesystem_error:{type(exc).__name__}", code="filesystem_error"
-                ) from None
-            except Exception:
-                shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
-                raise
-            self._jobs[job_id] = {
-                "job_id": job_id, "status": QUEUED, "created_at": _now(),
-                "thread_id": thread_id, "turn": turn,
-                "permission_mode": mode,
-                "prompt_chars": len(prompt), "return_code": None,
-                "timeout_seconds": self.config.job_timeout_seconds,
-                "provider": provider_id, "model": request.model,
-                "effort": request.effort, "max_cost_usd": request.max_cost_usd,
-                "fallback_model": request.fallback_model,
-                "attachment_count": len(validated_attachments),
-            }
-            try:
-                self._save(job_id)
-            except OSError as exc:
-                self._jobs.pop(job_id, None)
-                shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
-                log.exception("filesystem error while persisting job %s", job_id)
-                raise JobError(
-                    f"filesystem_error:{type(exc).__name__}", code="filesystem_error"
-                ) from None
-            self._queue.append(job_id)
-            self._dispatch()
-            return {
-                "job_id": job_id,
-                "thread_id": thread_id,
-                "turn": turn,
-                "status": self._jobs[job_id]["status"],
-                "permission_mode": mode,
-                "provider": provider_id,
-                "model": request.model,
-                "effort": request.effort,
-                "max_cost_usd": request.max_cost_usd,
-                # Folder names only; the full paths stay on this machine.
-                "data_folders": [folder.name or str(folder) for folder in self._data_dirs(mode, adapter)],
-            }
+                    "This thread's jobs were removed by the retention policy "
+                    f"({self.config.retention_days} days). Omit thread_id to start a new thread.",
+                    code="thread_expired",
+                )
+            raise JobError(
+                "Unknown thread ID. Omit thread_id to start a new thread.",
+                code="thread_not_found",
+            )
+        return max((t for t in turns if isinstance(t, int)), default=len(turns)) + 1
 
     def policy(self, provider_id: str = "claude") -> dict[str, Any]:
         """A provider's model policy for the next job: the settings profile as it is now, else
@@ -1215,10 +1356,13 @@ class JobManager:
     def get_status(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             meta = dict(self._meta(job_id))
-        position = None
-        with self._lock:
+            position = None
             if meta["status"] == QUEUED and job_id in self._queue:
                 position = list(self._queue).index(job_id) + 1
+        # File sizes are deliberately read without the lock: a status poll must stay fast
+        # while a process tree is being terminated or a report is being written.
+        stdout_bytes = self._size(self._file(job_id, "stdout.txt"))
+        stderr_bytes = self._size(self._file(job_id, "stderr.txt"))
         return {
             "job_id": job_id, "status": meta["status"], "reason": meta.get("reason"),
             "error_code": meta.get("error_code", _public_error_code(meta.get("reason"))),
@@ -1229,8 +1373,8 @@ class JobManager:
             "created_at": meta.get("created_at"),
             "started_at": meta.get("started_at"), "finished_at": meta.get("finished_at"),
             "updated_at": meta.get("updated_at"), "return_code": meta.get("return_code"),
-            "stdout_bytes": self._size(self._file(job_id, "stdout.txt")),
-            "stderr_bytes": self._size(self._file(job_id, "stderr.txt")),
+            "stdout_bytes": stdout_bytes,
+            "stderr_bytes": stderr_bytes,
             "stdout_truncated": bool(meta.get("stdout_truncated", False)),
             "stderr_truncated": bool(meta.get("stderr_truncated", False)),
             "termination_pending": bool(meta.get("termination_pending", False)),
@@ -1407,25 +1551,45 @@ class JobManager:
             for provider_id in sorted(descriptors)
         ]
 
+    def _wait_for_terminal(self, job_id: str, timeout: float = 15.0) -> None:
+        """Wait for a finish already in progress to commit (cancel must not return early)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._lock:
+                meta = self._jobs.get(job_id)
+                if meta is None or meta["status"] in TERMINAL:
+                    return
+                if job_id not in self._finishing and job_id not in self._terminating:
+                    if meta.get("pending_terminal_status"):
+                        return
+            time.sleep(0.01)
+
     def cancel(self, job_id: str) -> dict[str, Any]:
         with self._lock:
-            meta = self._meta(job_id)
-            if meta["status"] == QUEUED:
+            status = self._meta(job_id)["status"]
+            if status == QUEUED:
                 try:
                     self._queue.remove(job_id)
                 except ValueError:
                     pass
+        if status == QUEUED:
+            self._finish(job_id, CANCELLED, reason="cancelled_by_user")
+            self._wait_for_terminal(job_id)
+        elif status == RUNNING:
+            stopped = self._terminate(job_id, CANCELLED, "cancelled_by_user")
+            if stopped is True:
                 self._finish(job_id, CANCELLED, reason="cancelled_by_user")
-            elif meta["status"] == RUNNING:
-                if self._terminate(job_id):
-                    self._finish(job_id, CANCELLED, reason="cancelled_by_user")
-                else:
-                    self._mark_termination_pending(
-                        job_id, CANCELLED, "cancelled_by_user",
-                        "Cancellation requested, but the process tree could not be "
-                        "confirmed stopped; will retry.",
-                    )
-            return self.get_status(job_id)
+                self._wait_for_terminal(job_id)
+            elif stopped is None:
+                # Another caller (the watchdog) already owns the termination.
+                self._wait_for_terminal(job_id)
+            else:
+                self._mark_termination_pending(
+                    job_id, CANCELLED, "cancelled_by_user",
+                    "Cancellation requested, but the process tree could not be "
+                    "confirmed stopped; will retry.",
+                )
+        return self.get_status(job_id)
 
     # ------------------------------------------------------------------ housekeeping
 
@@ -1443,10 +1607,19 @@ class JobManager:
                 when = _parse(meta.get("finished_at")) or _parse(meta.get("created_at"))
                 expired = self.config.retention_days > 0 and when is not None and when < cutoff
                 over_cap = force_make_room and len(self._jobs) - len(removed) >= self.config.max_jobs
-                if expired or over_cap:
+                if (expired or over_cap) and meta["job_id"] not in self._finishing:
                     removed.append(meta["job_id"])
             for job_id in removed:
-                shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
-                removed_meta.append(self._jobs.pop(job_id, {}) or {})
-            self._remember_expired_threads(removed_meta)
+                meta = self._jobs.pop(job_id, None)
+                self._requested_terminal.pop(job_id, None)
+                if meta is not None:
+                    removed_meta.append(meta)
+            save_hints = self._remember_expired_threads(removed_meta)
+        for job_id in removed:
+            shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
+        if save_hints:
+            try:
+                self._save_thread_tombstones()
+            except OSError:
+                log.exception("could not persist thread expiry hints")
         return removed
