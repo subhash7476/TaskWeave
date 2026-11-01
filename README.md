@@ -14,7 +14,7 @@ Long tasks are handled as background jobs, so every tool call returns in seconds
 
 | Tool | Purpose |
 |---|---|
-| `start_research_job(prompt)` | Queue a job and return a `job_id` and `thread_id` immediately. Optional: `permission_mode`, `model`, `effort`, and `thread_id` to add a follow-up turn to the same thread. |
+| `start_research_job(prompt)` | Queue a job and return a `job_id` and `thread_id` immediately. Optional: `permission_mode`, `model`, `effort`, `thread_id` to add a follow-up turn to the same thread, and `carry_context` to prepend a capped tail of the previous turn's report. |
 | `check_research_job(job_id)` | Status: `queued`, `running`, `completed`, `failed`, `timed_out`, `cancelled`. |
 | `get_research_result(job_id)` | Final report, stderr, return code and metadata. Works after failure or timeout. |
 | `cancel_research_job(job_id)` | Cancel a queued or running job (the whole process tree is killed). Finished jobs are left unchanged. |
@@ -30,7 +30,7 @@ Every tool error body keeps the human-readable `error` string and adds a stable
 |---|---|
 | `invalid_request` | The request is well-formed JSON but not acceptable. |
 | `invalid_job_id`, `job_not_found` | The job ID is malformed, or no such job is retained. |
-| `invalid_thread_id`, `thread_not_found`, `thread_expired` | The thread ID is malformed, was never seen, or its jobs were removed by retention. |
+| `invalid_thread_id`, `thread_not_found`, `thread_expired`, `carry_context_unavailable` | The thread ID is malformed, was never seen, or its jobs were removed by retention; or carry_context needs a completed previous turn in that thread. |
 | `invalid_prompt`, `prompt_too_long` | The prompt is empty or over `TASKWEAVE_MAX_PROMPT_CHARS`. |
 | `invalid_provider_options` | `provider_options` is not an object. |
 | `queue_full`, `too_many_jobs` | The waiting queue or the retained-job cap is full. |
@@ -673,6 +673,8 @@ The general [Troubleshooting](#troubleshooting) and [Job lifecycle and restarts]
 Every job belongs to a **thread**: the turns of one client conversation. `start_research_job` returns a `thread_id`; a client that passes it back on the next call adds that job to the same thread as the next turn (`turn` 2, 3, …). Omit it to start a new thread. An unknown or malformed `thread_id` is rejected before a job is created; when retention has removed every job of a known thread, the error code is `thread_expired` and the message names the retention period, while a never-seen id gets `thread_not_found`. The `thread_id` and `turn` are stored in `metadata.json` and returned by `check_research_job`, `get_research_result` and `list_research_jobs`.
 
 A thread only groups jobs for review. Each job still starts a fresh Claude session that does not remember earlier turns, so a follow-up prompt must carry the context it needs. MCP clients do not tell the server which conversation a call came from, so grouping relies on the client passing `thread_id` back; the tool description asks it to.
+
+**Opt-in carry-over.** `start_research_job(..., thread_id=..., carry_context=true)` prepends the tail of the previous completed turn's report from the same thread (up to a few thousand characters). The block is clearly fenced, labelled as untrusted prior model output, redacted, and shortened further if needed to respect `TASKWEAVE_MAX_PROMPT_CHARS`. It is off by default. If the previous turn is still queued or running, failed, timed out, cancelled, has no saved report, or the thread has expired, the request is rejected with `error_code: carry_context_unavailable` before a job is created; the server never silently sends empty context. If the new job's `permission_mode` is broader than the one that produced the report (for example a `read_write` follow-up after a `read_only` analysis), the context is still carried and the response adds `carry_context_warning`: the report is untrusted model output, so check it before relying on it for changes. The new job records `carry_context_from`, `carry_context_from_mode` and `carry_context_chars` in `metadata.json`. A design note comparing this with CLI session resume lives with the other architecture notes.
 
 ## Session viewer (read-only web UI)
 

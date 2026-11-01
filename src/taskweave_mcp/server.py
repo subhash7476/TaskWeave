@@ -58,6 +58,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         attachments: list[dict[str, Any]] | None = None,
         thread_id: str | None = None,
         effort: str | None = None,
+        carry_context: bool = False,
     ) -> str:
         """Start a long-running research job in the background.
 
@@ -68,7 +69,13 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         review. Omit thread_id to start a new thread; to add a follow-up turn, pass the
         thread_id returned by an earlier job in the same conversation. A thread is for
         grouping only: each job starts a fresh provider session that does not remember
-        earlier turns, so include any context the follow-up needs in the prompt.
+        earlier turns, so include any context the follow-up needs in the prompt. Set
+        carry_context=true (off by default) to prepend a capped, redacted and clearly
+        fenced tail of the previous completed turn's report from the same thread; a
+        missing, running or failed previous turn is rejected with error_code
+        carry_context_unavailable instead of silently sending no context. If this job's
+        permission_mode is broader than the one that produced the report, the response
+        adds carry_context_warning.
 
         To get files back (CSV, Markdown, JSON, HTML, SVG, Mermaid or DOT diagrams), ask for
         them in the prompt. Claude returns each one as a separate artifact, listed in the
@@ -97,7 +104,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                 prompt, permission_mode,
                 provider=provider, model=model,
                 provider_options=provider_options, attachments=attachments,
-                thread_id=thread_id, effort=effort,
+                thread_id=thread_id, effort=effort, carry_context=carry_context,
             )
             job["next"] = (
                 "Poll check_research_job(job_id), then call get_research_result(job_id). "
