@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import permissions, report_artifacts, runner, settings
+from . import notify, permissions, report_artifacts, runner, settings
 from .artifacts import ArtifactError, ArtifactStore
 from .attachments import AttachmentError, AttachmentStore, coerce_requests
 from .config import EFFORTS, Config, valid_model_name
@@ -1097,6 +1097,10 @@ class JobManager:
                 self._requested_terminal.pop(job_id, None)
                 self._save(job_id, status=status, finished_at=_now(), **fields)
                 self._finishing.discard(job_id)
+                try:
+                    notify.completed(job_id, status, enabled=self.config.desktop_notify)
+                except Exception:  # a notifier must never affect a finished job
+                    log.exception("desktop notification hook failed for job %s", job_id)
         finally:
             with self._lock:
                 self._finishing.discard(job_id)
