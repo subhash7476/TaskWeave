@@ -43,6 +43,31 @@ function ConvertTo-TomlLiteral([string]$Value) {
     return "'" + $Value.Replace("'", "''") + "'"
 }
 
+function Find-Python {
+    # Any Python 3.10 or newer works. Prefer the py launcher, then python on PATH; the check also
+    # skips the Microsoft Store stub, which exits non-zero. Returns the command and its arguments.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"  # a native command's stderr must not abort the search
+    try {
+        $launcher = Get-Command py -ErrorAction SilentlyContinue
+        if ($launcher) {
+            foreach ($version in "3.13", "3.12", "3.11", "3.10") {
+                & $launcher.Source "-$version" -c "import sys" 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { return @($launcher.Source, "-$version") }
+            }
+        }
+        foreach ($name in "python", "python3") {
+            $command = Get-Command $name -ErrorAction SilentlyContinue
+            if (-not $command) { continue }
+            & $command.Source -c "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { return @($command.Source) }
+        }
+        return $null
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+}
+
 $wheelPath = (Resolve-Path -LiteralPath $Wheel).Path
 if (-not (Test-Path -LiteralPath $wheelPath -PathType Leaf)) {
     throw "Not a wheel file: $wheelPath"
@@ -60,15 +85,15 @@ if (-not (Test-Path -LiteralPath $starter)) {
 $venv = Join-Path $Root "venv"
 if (-not (Test-Path -LiteralPath $venv)) {
     Write-Step "Creating the virtual environment in $venv"
-    $py = Get-Command py -ErrorAction SilentlyContinue
-    if ($py) {
-        & $py.Source -3.12 -m venv $venv
-    } else {
-        $python = Get-Command python -ErrorAction SilentlyContinue
-        if (-not $python) {
-            throw "Python 3.10 or newer was not found. Install it, then run this script again."
-        }
-        & $python.Source -m venv $venv
+    $found = Find-Python
+    if (-not $found) {
+        throw "Python 3.10 or newer was not found. Install it, then run this script again."
+    }
+    $pythonExe = $found[0]
+    $pythonArgs = @($found | Select-Object -Skip 1)
+    & $pythonExe @pythonArgs -m venv $venv
+    if ($LASTEXITCODE -ne 0) {
+        throw "Creating the virtual environment failed with exit code $LASTEXITCODE."
     }
 }
 
@@ -80,6 +105,9 @@ if (-not (Test-Path -LiteralPath $venvPython)) {
 
 Write-Step "Installing the TaskWeave wheel"
 & $venvPython -m pip install --upgrade pip | Out-Host
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Could not upgrade pip (exit code $LASTEXITCODE); continuing with the installed version." -ForegroundColor Yellow
+}
 & $venvPython -m pip install $wheelPath | Out-Host
 if ($LASTEXITCODE -ne 0) {
     throw "pip install failed with exit code $LASTEXITCODE."

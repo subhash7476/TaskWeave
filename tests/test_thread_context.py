@@ -128,3 +128,30 @@ def test_carry_context_must_be_a_boolean(make_config, managers):
         m.submit("next", carry_context="yes")
     assert caught.value.code == "invalid_request"
     assert m.list_jobs() == []
+
+
+def test_a_broader_mode_than_the_previous_turn_gets_a_warning(make_config, managers, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_RESULT", "FIRST_REPORT")
+    m = managers(make_config(max_permission_mode="read_write"))
+    first = complete(m, "first")
+    second = m.submit("second", "read_write", thread_id=first["thread_id"], carry_context=True)
+    assert "read_only job" in second["carry_context_warning"] and "read_write" in second["carry_context_warning"]
+    meta = m.get_result(wait_second(m, second))["metadata"]
+    assert meta["carry_context_from_mode"] == "read_only"
+    assert CARRY_CONTEXT_MARKER in prompt_of(m, second["job_id"])  # the context is still carried
+
+
+@pytest.mark.parametrize("mode", ["read_only"])
+def test_the_same_or_a_narrower_mode_gets_no_warning(make_config, managers, monkeypatch, mode):
+    monkeypatch.setenv("FAKE_CLAUDE_RESULT", "FIRST_REPORT")
+    m = managers(make_config(max_permission_mode="read_write"))
+    first = complete(m, "first", permission_mode="read_write")
+    same = m.submit("second", "read_write", thread_id=first["thread_id"], carry_context=True)
+    wait_status(m, same["job_id"], "completed")
+    narrower = m.submit("third", mode, thread_id=first["thread_id"], carry_context=True)
+    assert "carry_context_warning" not in same and "carry_context_warning" not in narrower
+
+
+def wait_second(m, job):
+    wait_status(m, job["job_id"], "completed")
+    return job["job_id"]

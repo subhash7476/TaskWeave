@@ -73,7 +73,9 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         carry_context=true (off by default) to prepend a capped, redacted and clearly
         fenced tail of the previous completed turn's report from the same thread; a
         missing, running or failed previous turn is rejected with error_code
-        carry_context_unavailable instead of silently sending no context.
+        carry_context_unavailable instead of silently sending no context. If this job's
+        permission_mode is broader than the one that produced the report, the response
+        adds carry_context_warning.
 
         To get files back (CSV, Markdown, JSON, HTML, SVG, Mermaid or DOT diagrams), ask for
         them in the prompt. Claude returns each one as a separate artifact, listed in the

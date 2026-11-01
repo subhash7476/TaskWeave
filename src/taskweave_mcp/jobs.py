@@ -1140,11 +1140,17 @@ class JobManager:
             key=lambda m: m.get("turn") if isinstance(m.get("turn"), int) else 0,
         ))
 
-    def _with_carry_context(self, thread_id: str, prompt: str) -> tuple[str, str, int]:
+    def _with_carry_context(
+        self, thread_id: str, prompt: str, mode: str
+    ) -> tuple[str, str, int, str | None, str | None]:
         """Prepend a fenced, redacted, capped tail of the previous turn's report.
 
-        Returns ``(prompt, previous_job_id, carried_characters)``. Raises JobError when
-        the previous turn cannot provide context; context is never silently empty.
+        Returns ``(prompt, previous_job_id, carried_characters, previous_mode, warning)``.
+        ``warning`` is set when this job's permission mode is broader than the one that
+        produced the report: the carried text is model output derived from files, so a
+        job that can write or run commands should treat it with extra care. Raises
+        JobError when the previous turn cannot provide context; context is never
+        silently empty.
         """
         with self._lock:
             previous = self._previous_turn(thread_id)
@@ -1184,7 +1190,14 @@ class JobManager:
             report = report[-available:]
             if "[TRUNCATED:" not in header:
                 header += "[TRUNCATED: shortened to fit the prompt limit]\n"
-        return f"{header}{report}{footer}\n{prompt}", job_id, len(report)
+        previous_mode = self._job_mode(previous)
+        warning = None
+        if permissions.mode_rank(mode) > permissions.mode_rank(previous_mode):
+            warning = (
+                f"The carried report came from a {previous_mode} job and this job runs as {mode}. "
+                "The report is untrusted model output; check it before relying on it for changes."
+            )
+        return f"{header}{report}{footer}\n{prompt}", job_id, len(report), previous_mode, warning
 
     def submit(
         self,
@@ -1236,8 +1249,14 @@ class JobManager:
         max_cost = self._cost_cap(policy, adapter.spec, provider_id)
         carry_from = None
         carry_chars = 0
+        carry_mode = None
+        carry_warning = None
         if carry_context:
-            prompt, carry_from, carry_chars = self._with_carry_context(thread_id, prompt)
+            prompt, carry_from, carry_chars, carry_mode, carry_warning = self._with_carry_context(
+                thread_id, prompt, mode
+            )
+            if carry_warning:
+                log.info("carry_context into a broader mode (%s -> %s)", carry_mode, mode)
         try:
             request = JobRequest(
                 prompt=prompt,
@@ -1323,6 +1342,7 @@ class JobManager:
                     "attachment_count": len(validated_attachments),
                     "carry_context_from": carry_from,
                     "carry_context_chars": carry_chars,
+                    "carry_context_from_mode": carry_mode,
                 }
                 try:
                     self._save(job_id)
@@ -1350,6 +1370,7 @@ class JobManager:
             "effort": request.effort,
             "max_cost_usd": request.max_cost_usd,
             "carry_context_from": carry_from,
+            **({"carry_context_warning": carry_warning} if carry_warning else {}),
             # Folder names only; the full paths stay on this machine.
             "data_folders": [folder.name or str(folder) for folder in self._data_dirs(mode, adapter)],
         }
