@@ -2,7 +2,7 @@
 
 > **Status note.** This file is the original build brief that guided the implementation. The code has since moved on in a few places; where this file and the code differ, `README.md` and `docs/permission-modes.md` are authoritative. Main differences: `CLAUDE_BRIDGE_ALLOW_EDITS` was replaced by three per-job permission modes (`read_only`, `read_write`, `full_repository`) with an operator ceiling `CLAUDE_BRIDGE_MAX_PERMISSION_MODE`; there are eight
 tools (including `cancel_research_job`, `list_research_jobs`, `list_job_artifacts`,
-`get_job_artifact`, and `list_providers`); and CLI 2.1.286 now accepts `--tools ""`. The product name is TaskWeave; the package, module and settings are now `taskweave-mcp` / `taskweave_mcp` / `TASKWEAVE_*` (the old `claude-research-bridge` names remain as deprecated aliases). TaskWeave is proprietary and is released as **private GitHub Releases** with the wheel attached, never to PyPI; the `uvx` / `pip install` / "document the PyPI publish steps" goals below are superseded by the README's Install and Releasing sections.
+`get_job_artifact`, and `list_providers`); and CLI 2.1.286 now accepts `--tools ""`. The product name is TaskWeave; the package, module and settings are now `taskweave-mcp` / `taskweave_mcp` / `TASKWEAVE_*` (the old `claude-research-bridge` names remain as deprecated aliases). TaskWeave is proprietary and is released as **private GitHub Releases** with the wheel attached, never to PyPI; the `uvx` / `pip install` / "document the PyPI publish steps" goals below are superseded by the README's Install and Releasing sections. CI is no longer a three-system GitHub Actions matrix; the Testing section below says where each system is tested now.
 
 ## What this project is
 
@@ -91,7 +91,11 @@ claude-research-bridge/
 - **Do not call the real Claude CLI in the automated suite.** It needs authentication and spends tokens. Use `tests/fake_claude.py`, a stub that can be configured (via env/args) to: print and exit 0; sleep past the timeout; exit nonzero with stderr; produce large output; spawn a grandchild process (to test tree-kill).
 - Point `CLAUDE_BIN` at the stub in tests.
 - Required test coverage: start/check/get happy path; failure path (get result still works); timeout enforced by the watchdog without polling; process-tree termination; concurrency limit and queueing; persistence across a simulated restart; invalid/path-traversal job IDs rejected; HTTP auth required and enforced; config validation errors are clear.
-- Run on a Windows/macOS/Linux matrix in GitHub Actions.
+- **Where each system is tested** (README, "Releasing (maintainer)"):
+  - **Linux, GitHub Actions, by hand.** `.github/workflows/ci.yml` is one Ubuntu job that runs only when started with *Run workflow*: the hygiene grep, the build with `twine check` and `scripts/check_dist.py`, `pytest` on Python 3.10 and 3.13, and the installed-wheel smoke test on both. It never runs on pull requests or pushes; it is started before releases and for changes Linux could treat differently from Windows. Do not add Windows or macOS runners, an OS matrix or automatic triggers; `tests/test_ci_workflow.py` guards this design.
+  - **Windows, locally.** `pytest` on Python 3.12 on every pull request update, and on Python 3.10 and 3.13 before merge. Use one virtual environment per Python version holding an editable install of the checkout under test (check that `taskweave_mcp.__file__` points into that checkout); keep the extra environments outside the checkout, since only `.venv/` is ignored by git. Report the results on the pull request with the exact commit SHA tested, and say which versions ran and which are still pending.
+  - **macOS, by hand before releases.** `.azure/pipeline.yml` (steps in `.azure/validate-steps.yml`): the build checks, `pytest` and the installed-wheel smoke test on Python 3.10 and 3.13, with `trigger: none` and `pr: none`, no Windows job and no paid parallel jobs. Its `includeLinux` parameter (off by default) runs the same steps on Ubuntu when GitHub Actions is unavailable. Do not copy the hygiene pattern into `.azure/` (the scan would find it there); the test suite runs the scan. `tests/test_azure_pipeline.py` guards this design.
+  - Both clouds have small monthly free allowances: do not start extra cloud runs (*Run workflow*, re-runs, Azure) without the maintainer's go-ahead, and never claim a system was tested until its run actually passed.
 - Add one **manual** end-to-end checklist in the README (real CLI, tiny prompt: "Reply with exactly BRIDGE_JOB_OK. Do not use tools.") that the maintainer runs before each release.
 
 ## Task order (do these in sequence; commit after each)
@@ -123,4 +127,4 @@ claude-research-bridge/
 
 ## Definition of done
 
-`uvx claude-research-bridge --transport stdio` works in a fresh environment on Windows, macOS and Linux; the automated suite passes in CI on all three; the manual E2E checklist passes against a real authenticated CLI; no personal paths or secrets exist in the repo; and the README lets a new user go from zero to a working tool call without help.
+`uvx claude-research-bridge --transport stdio` works in a fresh environment on Windows, macOS and Linux; the automated suite passes on all three (Linux in a manually started GitHub Actions run, Windows locally, macOS in the manual pre-release run); the manual E2E checklist passes against a real authenticated CLI; no personal paths or secrets exist in the repo; and the README lets a new user go from zero to a working tool call without help.
