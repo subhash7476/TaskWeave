@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import notify, permissions, report_artifacts, runner, settings
+from . import __version__, cancel_requests, notify, permissions, report_artifacts, runner, settings
 from .artifacts import ArtifactError, ArtifactStore
 from .attachments import AttachmentError, AttachmentStore, coerce_requests
 from .config import EFFORTS, Config, valid_model_name
@@ -180,10 +180,12 @@ class JobManager:
         self._finishing: set[str] = set()
         # The terminal outcome a termination is working toward, so a watchdog pass cannot
         # report a plain nonzero exit between the kill and the caller's own finish.
-        self._requested_terminal: dict[str, tuple[str, str]] = {}
+        self._requested_terminal: dict[str, tuple[str, str, dict[str, Any]]] = {}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_cleanup = 0.0
+        self._last_heartbeat = 0.0
+        self._started_at = _now()
         self.providers = providers or ProviderRegistry.from_config(config)
         self.artifacts = ArtifactStore(config)
         self.attachments = AttachmentStore(config)
@@ -317,6 +319,7 @@ class JobManager:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=5)
+        cancel_requests.clear_heartbeat(self.jobs_dir)
 
     def _watchdog(self) -> None:
         while not self._stop.wait(self.poll_interval):
@@ -333,9 +336,17 @@ class JobManager:
         """
         with self._lock:
             running = [j for j, m in self._jobs.items() if m["status"] == RUNNING]
+            active = [j for j, m in self._jobs.items() if m["status"] in (QUEUED, RUNNING)]
             due = time.time() - self._last_cleanup > 3600
             if due:
                 self._last_cleanup = time.time()
+        self._write_heartbeat()
+        for job_id in active:
+            if cancel_requests.pending(self.job_dir(job_id)):
+                try:
+                    self._honor_cancel_request(job_id)
+                except Exception:  # a bad request must not stall the watchdog
+                    log.exception("handling the cancel request for job %s failed", job_id)
         for job_id in running:
             try:
                 self._check_running(job_id)
@@ -344,6 +355,29 @@ class JobManager:
         self._dispatch()
         if due:
             self.cleanup()
+
+    def _write_heartbeat(self) -> None:
+        """Tell the control center a server is alive (at most every few seconds, best effort)."""
+        if time.monotonic() - self._last_heartbeat < cancel_requests.HEARTBEAT_EVERY_SECONDS:
+            return
+        self._last_heartbeat = time.monotonic()
+        try:
+            cancel_requests.write_heartbeat(self.jobs_dir, started_at=self._started_at, version=__version__)
+        except OSError:
+            log.warning("could not write the server heartbeat")
+
+    def _honor_cancel_request(self, job_id: str) -> None:
+        """Cancel a job the control center asked to cancel, then remove the request.
+
+        The request is only a hint: it is acted on for a job this manager already holds, and the
+        normal cancel path decides the outcome (a finished job just loses its request file).
+        """
+        job_dir = self.job_dir(job_id)
+        requested_at = cancel_requests.read_request(job_dir).get("requested_at")
+        try:
+            self.cancel(job_id, source=cancel_requests.SOURCE_CONTROL_CENTER, requested_at=requested_at)
+        finally:
+            cancel_requests.clear(job_dir)
 
     # ------------------------------------------------------------------ recovery
 
@@ -837,13 +871,14 @@ class JobManager:
             meta = dict(self._jobs[job_id])
             requested = self._requested_terminal.get(job_id)
         if requested is not None:
-            status, reason = requested
+            status, reason, origin = requested
             stdout_truncated, stderr_truncated, truncation_errors = self._truncate_outputs(job_id)
             self._finish(
                 job_id, status, reason=reason, return_code=rc,
                 stdout_truncated=stdout_truncated,
                 stderr_truncated=stderr_truncated,
                 output_truncation_error="; ".join(truncation_errors) or None,
+                **origin,
             )
             return
         pending_status = meta.get("pending_terminal_status")
@@ -898,7 +933,8 @@ class JobManager:
                      reason=None if ok else "exit_unknown_after_restart")
 
     def _terminate(
-        self, job_id: str, terminal_status: str | None = None, terminal_reason: str | None = None
+        self, job_id: str, terminal_status: str | None = None, terminal_reason: str | None = None,
+        origin: dict[str, Any] | None = None,
     ) -> bool | None:
         """Stop the job's process tree.
 
@@ -915,7 +951,7 @@ class JobManager:
                 return True
             if terminal_status is not None:
                 self._requested_terminal[job_id] = (
-                    terminal_status, terminal_reason or "terminated"
+                    terminal_status, terminal_reason or "terminated", dict(origin or {})
                 )
             self._terminating.add(job_id)
             proc = self._procs.get(job_id)
@@ -1119,6 +1155,7 @@ class JobManager:
                 self._requested_terminal.pop(job_id, None)
                 self._save(job_id, status=status, finished_at=_now(), **fields)
                 self._finishing.discard(job_id)
+                cancel_requests.clear(self.job_dir(job_id))  # a request for a finished job is moot
                 try:
                     notify.completed(job_id, status, enabled=self.config.desktop_notify)
                 except Exception:  # a notifier must never affect a finished job
@@ -1683,7 +1720,13 @@ class JobManager:
                         return
             time.sleep(0.01)
 
-    def cancel(self, job_id: str) -> dict[str, Any]:
+    def cancel(
+        self, job_id: str, source: str = "mcp", requested_at: str | None = None
+    ) -> dict[str, Any]:
+        """Cancel a queued or running job. ``source`` records who asked (``mcp`` or the control center)."""
+        origin: dict[str, Any] = {"cancel_source": source}
+        if requested_at:
+            origin["cancel_requested_at"] = requested_at
         with self._lock:
             status = self._meta(job_id)["status"]
             if status == QUEUED:
@@ -1692,12 +1735,12 @@ class JobManager:
                 except ValueError:
                     pass
         if status == QUEUED:
-            self._finish(job_id, CANCELLED, reason="cancelled_by_user")
+            self._finish(job_id, CANCELLED, reason="cancelled_by_user", **origin)
             self._wait_for_terminal(job_id)
         elif status == RUNNING:
-            stopped = self._terminate(job_id, CANCELLED, "cancelled_by_user")
+            stopped = self._terminate(job_id, CANCELLED, "cancelled_by_user", origin)
             if stopped is True:
-                self._finish(job_id, CANCELLED, reason="cancelled_by_user")
+                self._finish(job_id, CANCELLED, reason="cancelled_by_user", **origin)
                 self._wait_for_terminal(job_id)
             elif stopped is None:
                 # Another caller (the watchdog) already owns the termination.

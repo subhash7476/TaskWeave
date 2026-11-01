@@ -26,11 +26,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import health, settings
+from . import cancel_requests, health, settings
 from .config import EFFORTS, ConfigError, jobs_dir_override, resolve_default_jobs_dir
 from .permissions import MODES
 from .providers import catalog
-from .viewer import _headers, create_viewer_app, is_local_host
+from .viewer import JOB_ID_RE, _headers, _meta, create_viewer_app, is_local_host
 
 TOKEN_HEADER = "X-TaskWeave-Token"
 MAX_BODY_BYTES = 64_000
@@ -185,7 +185,30 @@ def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, to
             jobs_dir=jobs_dir_for(request))
         return _json({"target": {"kind": "profile", "name": name}, **report})
 
+    async def cancel_job(request: Request) -> Response:
+        """Ask the running TaskWeave server to cancel a queued or running job (see cancel_requests)."""
+        if (bad := write_guard(request)) is not None:
+            return bad
+        job_id = request.path_params["job_id"]
+        if not JOB_ID_RE.fullmatch(job_id):
+            return _json({"error": "invalid job id"}, 400)
+        jobs_dir = jobs_dir_for(request)
+        job_dir = jobs_dir / job_id if jobs_dir is not None else None
+        if job_dir is None or not job_dir.is_dir():
+            return _json({"error": "not found"}, 404)
+        status = _meta(job_dir)[0].get("status")
+        if status not in ("queued", "running"):
+            return _json({"error": "This job has already finished."}, 409)
+        try:
+            written = await run_in_threadpool(cancel_requests.write_request, jobs_dir, job_id)
+        except OSError as exc:
+            return _json({"error": f"Could not record the request ({type(exc).__name__})."}, 500)
+        if not written:
+            return _json({"error": "not found"}, 404)
+        return _json({"requested": True, "server_running": cancel_requests.server_running(jobs_dir)})
+
     routes = [
+        Route("/api/jobs/{job_id}/cancel", cancel_job, methods=["POST"]),
         Route("/api/health", get_health, methods=["GET"]),
         Route("/api/settings", get_settings, methods=["GET"]),
         Route("/api/settings/profiles/{name}", save_profile, methods=["PUT"]),

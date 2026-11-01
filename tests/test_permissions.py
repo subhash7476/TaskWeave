@@ -240,7 +240,8 @@ class TestApi:
             m.submit("x", bad)
         time.sleep(0.4)
         assert not args.exists()                                  # no process was started
-        assert not any(cfg.jobs_dir.glob("*")) and m.list_jobs() == []   # nothing was even created
+        # Nothing was even created (the server's own heartbeat file is not a job).
+        assert not [p for p in cfg.jobs_dir.glob("*") if p.name != "server.json"] and m.list_jobs() == []
 
     @pytest.mark.parametrize("mode", ["read_write", "full_repository"])
     def test_mode_above_server_ceiling_rejected_without_launching(
