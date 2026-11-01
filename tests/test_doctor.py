@@ -1,19 +1,12 @@
-"""`taskweave doctor` and the first-run install script (R9)."""
+"""`taskweave doctor` (R9). The installer is tested in test_installer.py."""
 
 import json
-import os
-import re
-import shutil
-import subprocess
 from pathlib import Path
-
-import pytest
 
 from taskweave_mcp import __main__ as cli
 from taskweave_mcp import settings
 
 ROOT = Path(__file__).resolve().parents[1]
-INSTALL = ROOT / "scripts" / "install.ps1"
 
 
 def clean_environment(monkeypatch, workspace, fake_bin, jobs_dir):
@@ -84,41 +77,3 @@ def test_doctor_accepts_options_before_the_subcommand(monkeypatch, tmp_path, wor
     clean_environment(monkeypatch, workspace, fake_bin, jobs_dir)
     assert cli.main(["--profile", "", "doctor"]) == 0
     assert "Overall: ok" in capsys.readouterr().out
-
-
-# ------------------------------------------------------------------ install script
-
-
-def test_install_script_creates_a_venv_installs_a_wheel_and_runs_doctor():
-    text = INSTALL.read_text(encoding="utf-8")
-    for needle in ("New-Item", "venv", "pip install", "doctor", "default_settings_path",
-                   "WriteAllText", "taskweave-control.exe"):
-        assert needle in text, needle
-    assert not re.search(r"\b[A-Z]:\\", text), "the script must not contain absolute drive paths"
-
-
-def test_install_script_never_overwrites_settings():
-    text = INSTALL.read_text(encoding="utf-8")
-    assert "if (Test-Path -LiteralPath $settingsPath)" in text
-    assert "Keeping the existing settings file" in text
-
-
-def test_install_script_parses_with_powershell():
-    shell = shutil.which("pwsh") or shutil.which("powershell")
-    if os.name != "nt" and not shell:
-        pytest.skip("PowerShell is not available")
-    result = subprocess.run(
-        [shell, "-NoProfile", "-NonInteractive", "-Command",
-         "[void][scriptblock]::Create((Get-Content -Raw -LiteralPath '"
-         + str(INSTALL).replace("'", "''") + "')); 'ok'"],
-        capture_output=True, text=True, timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
-
-
-def test_install_script_does_not_pin_one_python_and_checks_each_step():
-    text = INSTALL.read_text(encoding="utf-8")
-    assert "-3.12 -m venv" not in text, "a machine with only another Python 3.10+ must still work"
-    assert "function Find-Python" in text and "version_info >= (3, 10)" in text
-    assert "Creating the virtual environment failed" in text
-    assert "Could not upgrade pip" in text
