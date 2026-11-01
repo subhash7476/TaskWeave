@@ -24,6 +24,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
+from . import cancel_requests
 from .config import ENV_JOBS_DIR, ConfigError, jobs_dir_override, resolve_default_jobs_dir
 from .pathing import is_link_like, is_safe_regular_file
 from .providers import catalog
@@ -246,6 +247,7 @@ def job_detail_data(job_dir: Path) -> dict[str, Any]:
         "summary": summary, "meta": meta, "files": files, "report": report,
         "envelope_ok": envelope is not None,
         "prompt": prompt,
+        "cancel_requested": cancel_requests.pending(job_dir),
         "user_task": user_task(prompt),
         "attachments": _manifest_entries(job_dir, "attachments.json", "attachments"),
         "artifacts": [
@@ -403,7 +405,10 @@ def create_viewer_app(
             members = [r for r in rows if r["thread_id"] == job["thread_id"]]
         thread = group_threads(members)[0]
         turns = [job_detail_data(jobs_dir / r["job_id"]) for r in sorted(members, key=_turn_order)]
-        return JSONResponse({"thread": thread, "turns": turns, "focus_job": focus}, headers=_headers())
+        return JSONResponse({
+            "thread": thread, "turns": turns, "focus_job": focus,
+            "server_running": cancel_requests.server_running(jobs_dir),
+        }, headers=_headers())
 
     return Starlette(routes=[
         Route("/", index, methods=["GET"]),

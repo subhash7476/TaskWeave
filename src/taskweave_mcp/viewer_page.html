@@ -316,6 +316,26 @@ function artifactFold(jobId, a) {
 }
 function prettyJson(text) { try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; } }
 
+/* Control center only: ask the running server to cancel a queued or running job. */
+function cancelControl(jobId, requested) {
+  if (requested) {
+    const stopped = thread && thread.server_running === false;
+    return el("span", {class:"id", text: stopped ? "Cancel requested: applies when TaskWeave starts" : "Cancel requested…"});
+  }
+  return el("button", {text:"Cancel job", onclick: async () => {
+    const stopped = thread && thread.server_running === false;
+    const note = stopped ? "
+
+TaskWeave does not look like it is running, so the job will be cancelled when it starts." : "";
+    if (!confirm("Cancel this job? Anything it has not finished will be lost." + note)) return;
+    const r = await fetch(api(`/api/jobs/${jobId}/cancel`), {
+      method: "POST", headers: {"Content-Type": "application/json", "X-TaskWeave-Token": BOOT.token || ""}, body: "{}"});
+    let data = {}; try { data = await r.json(); } catch {}
+    if (!r.ok) { alert(data.error || "Could not request the cancel."); return; }
+    await loadThread(false);
+    setTimeout(() => loadThread(false), 1500);
+  }});
+}
 function renderTurn(t, index) {
   const s = t.summary, id = s.job_id, turnNo = s.turn || index + 1;
   const wrap = el("section", {id: "job-" + id});
@@ -345,7 +365,8 @@ function renderTurn(t, index) {
       el("span", {class:"chips"}, chip("", fmtDur(s.started_at, s.finished_at)), chip("", s.models.join(", ")), chip("effort", s.effort),
         chip("", fmtCost(s.cost_usd)), s.return_code != null && s.return_code !== 0 ? chip("exit", s.return_code) : null,
         s.reason && !busy ? chip("reason", s.reason) : null),
-      el("span", {class:"tools"}, rawToggle(claudeKey, report), report ? copyBtn(() => report) : null)),
+      el("span", {class:"tools"}, CONTROL && busy ? cancelControl(id, t.cancel_requested) : null,
+        rawToggle(claudeKey, report), report ? copyBtn(() => report) : null)),
     textBody(claudeKey, report, placeholder));
   if (!t.envelope_ok && report && !busy) claude.append(el("div", {class:"trunc", text:"Shown from raw output: the provider's result envelope was missing or unreadable."}));
   for (const a of t.artifacts) claude.append(artifactFold(id, a));
