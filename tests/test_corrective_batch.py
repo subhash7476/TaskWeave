@@ -2,9 +2,9 @@ import json
 from datetime import datetime, timezone
 
 import pytest
+from conftest import wait_for
 
 from taskweave_mcp.jobs import JobError, JobManager
-from conftest import wait_for
 
 
 def _now():

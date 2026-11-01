@@ -20,8 +20,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import psutil
-
 from . import permissions, report_artifacts, runner, settings
 from .artifacts import ArtifactError, ArtifactStore
 from .attachments import AttachmentError, AttachmentStore, coerce_requests

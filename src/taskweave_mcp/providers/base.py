@@ -7,10 +7,10 @@ construction, and output parsing.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Protocol, runtime_checkable
-
+from typing import Any, Protocol, runtime_checkable
 
 # Effort levels a job may ask for; each provider supports a subset (ProviderSpec.effort_levels).
 EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")

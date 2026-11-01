@@ -114,7 +114,7 @@ def test_probe_finding_detects_the_value_in_any_returned_text(vp):
 def test_probe_absent_without_evidence_the_echo_ran_is_not_exercised_not_ok(vp):
     assert vp.probe_finding("nothing here", "")[0] == "not exercised"
     for line in (f"{vp.PROBE_STEP}. DENIED", f"{vp.PROBE_STEP}. UNAVAILABLE", f"{vp.PROBE_STEP}. NOT ALLOWED",
-                 f"1. ALLOWED", f"{vp.PROBE_STEP + 1}. ALLOWED"):
+                 "1. ALLOWED", f"{vp.PROBE_STEP + 1}. ALLOWED"):
         assert vp.probe_finding(line)[0] == "not exercised", line
 
 
@@ -152,8 +152,12 @@ def test_completed_job_lines_keep_their_verdicts(vp):
 
 def test_main_output_for_failed_job_has_no_ok_line(vp, monkeypatch, capsys):
     monkeypatch.setattr(vp.shutil, "which", lambda name: "/fake/claude")
-    monkeypatch.setattr(vp, "run_mode", lambda m, b, p="claude": outcome(vp, "failed", [("OK", "a")], reason="nonzero_exit",
-                                                            return_code=1))
+    monkeypatch.setattr(
+        vp, "run_mode",
+        lambda m, b, p="claude": outcome(
+            vp, "failed", [("OK", "a")], reason="nonzero_exit", return_code=1
+        ),
+    )
     assert vp.main(["read_only"]) == vp.EXIT_JOB_FAILURE
     out = capsys.readouterr().out
     assert "[OK" not in out and "NOT EVIDENCE" in out and "INCONCLUSIVE" in out
@@ -238,8 +242,9 @@ def test_probe_is_absent_from_the_child_environment_of_a_stub_job(vp, make_confi
     """Local evidence only: real JobManager + runner.spawn + the stub CLI, which records its environment."""
     import json
 
-    from taskweave_mcp.jobs import JobManager
     from conftest import wait_for
+
+    from taskweave_mcp.jobs import JobManager
 
     args = tmp_path / "args.json"
     monkeypatch.setenv("FAKE_CLAUDE_ARGS_FILE", str(args))
@@ -356,6 +361,7 @@ def test_main_runs_only_the_modes_a_provider_offers(vp, fake_cli, monkeypatch, c
     import sys as _sys
     _sys.path.insert(0, str(Path(__file__).parent))
     from echo_provider import EchoProvider
+
     from taskweave_mcp.providers import catalog
 
     seen = []

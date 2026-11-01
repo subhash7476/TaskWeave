@@ -9,15 +9,14 @@ Sections are labelled by what they prove:
 
 import fnmatch
 import json
-import os
 import time
 
 import psutil
 import pytest
+from conftest import wait_for
 
 from taskweave_mcp import permissions, runner
 from taskweave_mcp.jobs import JobError, JobManager
-from conftest import wait_for
 
 MODES = ("read_only", "read_write", "full_repository")
 ALL = dict(max_permission_mode="full_repository")
@@ -149,7 +148,10 @@ class TestPatternRegression:
     @staticmethod
     def verdict(command):
         p = permissions.policy_for("full_repository")
-        match = lambda rules: any(fnmatch.fnmatchcase(command, r[5:-1]) for r in rules if r.startswith("Bash("))
+
+        def match(rules):
+            return any(fnmatch.fnmatchcase(command, r[5:-1]) for r in rules if r.startswith("Bash("))
+
         if match(p.disallowed):
             return "deny"
         return "allow" if match(p.allowed) else "not-listed"
@@ -241,7 +243,9 @@ class TestApi:
         assert not any(cfg.jobs_dir.glob("*")) and m.list_jobs() == []   # nothing was even created
 
     @pytest.mark.parametrize("mode", ["read_write", "full_repository"])
-    def test_mode_above_server_ceiling_rejected_without_launching(self, make_config, managers, monkeypatch, tmp_path, mode):
+    def test_mode_above_server_ceiling_rejected_without_launching(
+        self, make_config, managers, monkeypatch, tmp_path, mode
+    ):
         args = tmp_path / "args.json"
         monkeypatch.setenv("FAKE_CLAUDE_ARGS_FILE", str(args))
         cfg = make_config()  # ceiling defaults to read_only
@@ -317,7 +321,8 @@ class TestQueueAndRestart:
         m = managers(make_config(max_concurrent=1, **ALL))
         first = m.submit("a", "read_only")["job_id"]
         queued = m.submit("b", "full_repository")["job_id"]
-        assert m.get_status(queued)["status"] == "queued" and m.get_status(queued)["permission_mode"] == "full_repository"
+        assert m.get_status(queued)["status"] == "queued"
+        assert m.get_status(queued)["permission_mode"] == "full_repository"
         assert meta(m.config, queued)["permission_mode"] == "full_repository"
         m.cancel(first)
         assert wait_for(lambda: m.get_status(queued)["status"] == "running"
@@ -428,7 +433,9 @@ class TestPromptCannotOverrideMode:
         assert all(s == seen[0] for s in seen)
         assert flag(seen[0], "--tools") == ",".join(permissions.policy_for(mode).tools)
 
-    def test_injected_flag_text_stays_inside_the_single_prompt_argument(self, make_config, managers, monkeypatch, tmp_path):
+    def test_injected_flag_text_stays_inside_the_single_prompt_argument(
+        self, make_config, managers, monkeypatch, tmp_path
+    ):
         args = tmp_path / "args.json"
         monkeypatch.setenv("FAKE_CLAUDE_ARGS_FILE", str(args))
         m = managers(make_config())

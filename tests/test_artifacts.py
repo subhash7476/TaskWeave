@@ -5,10 +5,10 @@ import os
 from pathlib import Path
 
 import pytest
+from conftest import wait_for
 
 from taskweave_mcp.artifacts import ArtifactError, ArtifactStore
-from taskweave_mcp.jobs import JobError, JobManager
-from conftest import wait_for
+from taskweave_mcp.jobs import JobManager
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"fake-png-data"
 

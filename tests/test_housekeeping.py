@@ -3,11 +3,10 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from conftest import wait_for
 
 from taskweave_mcp import redaction
 from taskweave_mcp.jobs import JobManager
-from conftest import wait_for
-
 
 # ---------------------------------------------------------------- redaction
 

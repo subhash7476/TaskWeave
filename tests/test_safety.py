@@ -1,9 +1,8 @@
-import time
 
 import pytest
+from conftest import wait_for
 
 from taskweave_mcp.jobs import JobManager
-from conftest import wait_for
 
 
 @pytest.fixture

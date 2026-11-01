@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 from .base import Provider, ProviderDescriptor, ProviderError, ProviderStatus
 
@@ -38,7 +39,7 @@ class ProviderRegistry:
         return [self._providers[k].status(config) for k in sorted(self._providers)]
 
     @classmethod
-    def from_config(cls, config: Any) -> "ProviderRegistry":
+    def from_config(cls, config: Any) -> ProviderRegistry:
         from . import catalog  # the catalog imports the adapters, which import runner
 
         return cls([catalog.create(provider_id) for provider_id in config.providers])

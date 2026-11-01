@@ -18,7 +18,10 @@ def jobs_dir(tmp_path):
     d = tmp_path / "jobs"
     p = d / PROTO_ID  # original prototype layout: job.json + JSON stdout
     p.mkdir(parents=True)
-    (p / "prompt.txt").write_text("Preamble\n\nUSER TASK:\nAudit the docs folder\n\nMANDATORY BOUNDARIES:\n- x", encoding="utf-8")
+    (p / "prompt.txt").write_text(
+        "Preamble\n\nUSER TASK:\nAudit the docs folder\n\nMANDATORY BOUNDARIES:\n- x",
+        encoding="utf-8",
+    )
     (p / "stdout.txt").write_text(json.dumps(ENVELOPE), encoding="utf-8")
     (p / "stderr.txt").write_text("", encoding="utf-8")
     (p / "job.json").write_text(json.dumps({

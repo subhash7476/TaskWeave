@@ -150,7 +150,8 @@ def test_recent_failures_are_counted_and_old_ones_ignored(profile, tmp_path):
     add_job(tmp_path / "jobs", "d" * 32, status="failed", reason="server_restarted",
             finished_at=(now - timedelta(hours=1)).isoformat())
     add_job(tmp_path / "jobs", "e" * 32, status="timed_out", finished_at=(now - timedelta(hours=2)).isoformat())
-    add_job(tmp_path / "jobs", "f" * 32, status="failed", reason="old", finished_at=(now - timedelta(days=3)).isoformat())
+    add_job(tmp_path / "jobs", "f" * 32, status="failed", reason="old",
+            finished_at=(now - timedelta(days=3)).isoformat())
     jobs = by_id(run(profile))["jobs"]
     assert jobs["status"] == "warn"
     assert "Failed in the last 24 hours: server_restarted (1), timed_out (1)." in jobs["details"]

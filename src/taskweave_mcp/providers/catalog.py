@@ -8,8 +8,8 @@ adding its adapter class here; nothing else in the server lists provider ids.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from typing import Iterator, Mapping
 
 from .. import runner
 from .base import Provider, ProviderSpec

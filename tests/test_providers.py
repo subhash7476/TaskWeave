@@ -1,12 +1,11 @@
 import base64
 import json
-import time
 
 import pytest
+from conftest import wait_for
 
 from taskweave_mcp.jobs import JobError, JobManager
 from taskweave_mcp.providers.claude import ClaudeProvider
-from conftest import wait_for
 
 
 @pytest.fixture

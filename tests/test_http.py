@@ -6,11 +6,11 @@ import sys
 
 import httpx
 import pytest
+from conftest import wait_for
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from taskweave_mcp import httpapp
-from conftest import wait_for
 
 TOKEN = "t0ken-" + "x" * 30
 
@@ -172,7 +172,8 @@ async def test_authenticated_round_trip_over_http(http_server):
 
 
 async def test_wrong_token_cannot_connect(http_server):
-    with pytest.raises(BaseException):
+    with pytest.raises(BaseException) as caught:  # noqa: B017 - anyio wraps the 401 in an ExceptionGroup
         async with streamablehttp_client(http_server, headers={"Authorization": "Bearer wrong"}) as (r, w, _):
             async with ClientSession(r, w) as session:
                 await session.initialize()
+    assert "401 Unauthorized" in repr(caught.value)

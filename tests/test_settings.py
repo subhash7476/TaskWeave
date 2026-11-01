@@ -2,12 +2,12 @@ import argparse
 import json
 
 import pytest
+from conftest import wait_for
 
 from taskweave_mcp import __main__ as cli
 from taskweave_mcp import settings
 from taskweave_mcp.config import ConfigError, load_config
 from taskweave_mcp.jobs import JobError, JobManager
-from conftest import wait_for
 
 
 @pytest.fixture
@@ -115,7 +115,8 @@ def test_policy_settings_are_validated(workspace, fake_bin):
     assert cfg.models == ("claude-opus-5-5", "claude-sonnet-5-5") and cfg.efforts == ("low", "high")
     assert cfg.default_effort == "high" and cfg.max_cost_usd == 2.5
     for bad, message in [({"TASKWEAVE_EFFORTS": "turbo"}, "may only contain"),
-                         ({"TASKWEAVE_DEFAULT_EFFORT": "medium", "TASKWEAVE_EFFORTS": "low"}, "must be one of TASKWEAVE_EFFORTS"),
+                         ({"TASKWEAVE_DEFAULT_EFFORT": "medium", "TASKWEAVE_EFFORTS": "low"},
+                          "must be one of TASKWEAVE_EFFORTS"),
                          ({"TASKWEAVE_MAX_COST_USD": "-1"}, "more than 0"),
                          ({"TASKWEAVE_MAX_COST_USD": "lots"}, "number of US dollars")]:
         with pytest.raises(ConfigError, match=message):

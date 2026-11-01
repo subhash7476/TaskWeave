@@ -1,10 +1,10 @@
 import base64
 import json
-import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from conftest import wait_for
 
 from taskweave_mcp.attachments import (
     AttachmentError,
@@ -13,7 +13,6 @@ from taskweave_mcp.attachments import (
 )
 from taskweave_mcp.jobs import JobError, JobManager
 from taskweave_mcp.providers.base import AttachmentRequest
-from conftest import wait_for
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"fake"
 PDF = b"%PDF-1.4\nfake"

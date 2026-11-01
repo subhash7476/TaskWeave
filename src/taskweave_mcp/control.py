@@ -27,9 +27,9 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from . import health, settings
-from .providers import catalog
 from .config import EFFORTS, ConfigError, jobs_dir_override, resolve_default_jobs_dir
 from .permissions import MODES
+from .providers import catalog
 from .viewer import _headers, create_viewer_app, is_local_host
 
 TOKEN_HEADER = "X-TaskWeave-Token"

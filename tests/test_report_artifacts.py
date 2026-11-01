@@ -4,11 +4,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from conftest import wait_for
 
 from taskweave_mcp import report_artifacts
 from taskweave_mcp.jobs import JobManager
 from taskweave_mcp.runner import wrap_prompt
-from conftest import wait_for
 
 LIMITS = dict(max_count=10, max_bytes=10_000, max_total_bytes=20_000)
 CSV = "name,count\nalpha,1\nbeta,2\n"
@@ -23,7 +23,10 @@ def extract(report, job_dir, **overrides):
 
 
 def test_blocks_are_saved_and_replaced_by_notes(tmp_path):
-    report = "# Summary\n\nHere is the table:\n" + block("counts.csv", CSV) + "And a note:\n" + block("notes.md", "# Notes\n- one\n") + "Done."
+    report = (
+        "# Summary\n\nHere is the table:\n" + block("counts.csv", CSV)
+        + "And a note:\n" + block("notes.md", "# Notes\n- one\n") + "Done."
+    )
     result = extract(report, tmp_path)
     assert result.written == ["counts.csv", "notes.md"] and result.skipped == []
     assert (tmp_path / "artifacts" / "counts.csv").read_bytes() == CSV.encode()
@@ -55,7 +58,9 @@ def test_duplicate_names_get_a_suffix_and_never_overwrite(tmp_path):
     assert (tmp_path / "artifacts" / "t.csv").read_text(encoding="utf-8") == "existing"
 
 
-@pytest.mark.parametrize("name", ["../escape.csv", "sub/dir.csv", "sub\\dir.csv", "CON.txt", "", " lead.csv", "trail.csv."])
+@pytest.mark.parametrize("name", [
+    "../escape.csv", "sub/dir.csv", "sub\\dir.csv", "CON.txt", "", " lead.csv", "trail.csv.",
+])
 def test_unsafe_filenames_stay_in_the_report(tmp_path, name):
     report = block(name, CSV)
     result = extract(report, tmp_path)
@@ -87,7 +92,10 @@ def test_limits_keep_extra_blocks_in_the_report(tmp_path):
     assert '<taskweave-artifact filename="b.txt">' in by_count.report
     by_size = extract(block("big.txt", "x" * 50 + "\n"), tmp_path / "size", max_bytes=10)
     assert by_size.written == [] and "10-byte artifact limit" in by_size.skipped[0]
-    by_total = extract(block("a.txt", "x" * 8 + "\n") + block("b.txt", "y" * 8 + "\n"), tmp_path / "total", max_total_bytes=12)
+    by_total = extract(
+        block("a.txt", "x" * 8 + "\n") + block("b.txt", "y" * 8 + "\n"),
+        tmp_path / "total", max_total_bytes=12,
+    )
     assert by_total.written == ["a.txt"] and "total artifact limit" in by_total.skipped[0]
 
 

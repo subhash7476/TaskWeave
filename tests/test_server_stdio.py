@@ -3,7 +3,6 @@ import json
 import os
 import sys
 
-import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -205,7 +204,8 @@ async def test_full_repository_accepted_only_with_operator_opt_in(tmp_path, work
                 if (await call(session, "check_research_job", job_id=job["job_id"]))["status"] == "completed":
                     break
                 await asyncio.sleep(0.1)
-            assert (await call(session, "get_research_result", job_id=job["job_id"]))["permission_mode"] == "full_repository"
+            result = await call(session, "get_research_result", job_id=job["job_id"])
+            assert result["permission_mode"] == "full_repository"
 
 
 async def test_artifact_and_provider_tools_over_mcp(tmp_path, workspace, fake_bin):

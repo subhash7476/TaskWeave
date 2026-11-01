@@ -4,9 +4,9 @@ from datetime import datetime, timedelta, timezone
 
 import psutil
 import pytest
+from conftest import wait_for
 
 from taskweave_mcp.jobs import JobError, JobManager
-from conftest import wait_for
 
 
 @pytest.fixture

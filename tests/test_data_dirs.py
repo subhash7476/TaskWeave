@@ -9,16 +9,16 @@ import os
 from pathlib import Path
 
 import pytest
+from conftest import FAKE, wait_for
+from echo_provider import EchoProvider
 
 from taskweave_mcp import config as cfg
-from taskweave_mcp import health, runner, settings
+from taskweave_mcp import health, settings
 from taskweave_mcp.config import ConfigError, ProviderSettings, load_config
 from taskweave_mcp.jobs import JobManager
 from taskweave_mcp.providers import catalog
 from taskweave_mcp.providers.base import JobRequest, ProviderError
 from taskweave_mcp.viewer import summarize
-from conftest import FAKE, wait_for
-from echo_provider import EchoProvider
 
 ECHO_STUB = Path(__file__).parent / "fake_echo_cli.py"
 
