@@ -89,6 +89,8 @@ FIELDS: tuple[Field, ...] = (
           "The highest permission mode a job may ask for.", MODES),
     Field("allow_web", "Allow web access", "bool", cfg.ENV_ALLOW_WEB, True,
           "Let the coding agent use web search and fetch."),
+    Field("desktop_notify", "Desktop notification", "bool", cfg.ENV_DESKTOP_NOTIFY, True,
+          "Show a desktop notification when a job finishes. Only the job ID and status are sent."),
     Field("max_concurrent", "Jobs at a time", "int", cfg.ENV_MAX_CONCURRENT, True,
           "How many jobs run at once; the rest wait in the queue."),
     Field("job_timeout_seconds", "Timeout (seconds)", "int", cfg.ENV_TIMEOUT, True,

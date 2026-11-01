@@ -76,19 +76,37 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 
 **TaskWeave is distributed privately, as files attached to releases of its private GitHub repository. It is not on PyPI or any other public package index**, so `pip install taskweave-mcp` and `uvx taskweave-mcp` do not work. Install the wheel file (`taskweave_mcp-<version>-py3-none-any.whl`) into a virtual environment of its own.
 
+**One command on Windows (from a checkout):**
+
+```powershell
+.\scripts\install.ps1 -Wheel .\taskweave_mcp-0.1.0-py3-none-any.whl
+```
+
+The script creates `%LOCALAPPDATA%\TaskWeave\venv`, installs the wheel, writes a starter
+`taskweave` profile (without overwriting an existing settings file), makes a starter
+workspace, runs `taskweave doctor`, and prints the command to start the server. It does not
+start anything or run a job.
+
 Get the wheel from the repository's *Releases* page (you need access to the repository), or with the GitHub CLI after `gh auth login`:
 
 ```bash
 gh release download v0.1.0 --repo subhash7476/TaskWeave --pattern "*.whl"
 ```
 
-Windows (PowerShell; the folder is an example, use any folder you like):
+Windows, step by step (PowerShell; the folder is an example, use any folder you like):
 
 ```powershell
 py -3.12 -m venv C:\TaskWeave\venv
 C:\TaskWeave\venv\Scripts\python.exe -m pip install C:\path\to\taskweave_mcp-0.1.0-py3-none-any.whl
 C:\TaskWeave\venv\Scripts\taskweave.exe --version
+C:\TaskWeave\venv\Scripts\taskweave.exe doctor
 ```
+
+`taskweave doctor [--profile NAME] [--config FILE] [--json]` runs the same checks as the
+control center's Health section: settings, each enabled CLI, the workspace, data folders and
+the jobs folder. It prints `ok`, `warn` or `fail` for each, then `Overall`. Exit codes: `0`
+ok or warnings only, `1` at least one failure, `2` the settings file or profile could not be
+read. `--json` prints the full report for scripts.
 
 macOS / Linux:
 
@@ -136,6 +154,7 @@ Settings come from environment variables, or from a named profile in a settings 
 | `TASKWEAVE_JOB_TIMEOUT_SECONDS` | `1800` | Hard limit per job, enforced by a background watchdog. |
 | `TASKWEAVE_MAX_PERMISSION_MODE` | `read_only` | Highest mode any caller may request: `read_only`, `read_write` or `full_repository`. **See Permission modes.** |
 | `TASKWEAVE_ALLOW_WEB` | `false` | `true` adds `WebSearch` and `WebFetch` to every mode. Web fetches can carry data out in URLs, so it is off by default. |
+| `TASKWEAVE_DESKTOP_NOTIFY` | `false` | `true` shows a desktop notification when a job finishes. Only the job ID and terminal status are sent; a missing tool or failed notification is logged and never affects the job. |
 | `TASKWEAVE_PASS_ENV` | empty | Comma-separated environment variable names to pass to Claude despite scrubbing (for example Bedrock/Vertex credentials). |
 | `MODEL_CLI_MAX_PERMISSION_MODE`, `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` | unset | **Deprecated.** Older names for the permission ceiling; must agree with every other permission setting supplied. |
 | `MODEL_CLI_ALLOW_EDITS`, `CLAUDE_BRIDGE_ALLOW_EDITS` | unset | **Deprecated boolean aliases.** `true` means `read_write`; `false` means `read_only`. |
@@ -184,7 +203,7 @@ Resource limits are configurable with `TASKWEAVE_MAX_STDOUT_BYTES` (default 10,0
 
 These output limits are intentional. `stdout` or `stderr` above its capture limit fails the job with `output_limit_exceeded`; the file is truncated with a visible marker and the job is never reported as a success. If the file cannot be inspected or truncated (for example it is locked), the job records `output_truncation_error` / `output_inspection_failed` and a completed run is downgraded rather than reported successful. An artifact over either inline limit returns the documented `too_large` shape with `content: null`; it is not silently shortened. If `report.txt` cannot be written, the job ends `failed` with reason `report_write_failed` and reports `report_persisted: false` / `report_persistence_error` instead of a false success.
 
-Command line: `taskweave --transport stdio|http [--host 127.0.0.1] [--port 8080] [--profile NAME] [--config FILE]` (stdio is the default; the HTTP endpoint is `/mcp`).
+Command line: `taskweave --transport stdio|http [--host 127.0.0.1] [--port 8080] [--profile NAME] [--config FILE]` (stdio is the default; the HTTP endpoint is `/mcp`). `taskweave doctor [--profile NAME] [--config FILE] [--json]` checks a setup without starting the server.
 
 ## Control center and settings profiles
 

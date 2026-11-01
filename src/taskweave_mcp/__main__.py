@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import logging
 import os
 import sys
 
-from . import __version__, httpapp, redaction, settings
-from .config import ENV_PROFILE, Config, ConfigError, load_config
+from . import __version__, health, httpapp, redaction, settings
+from .config import ENV_PROFILE, Config, ConfigError, jobs_dir_override, load_config
 from .jobs import JobManager
 from .server import create_server
 
@@ -25,7 +26,55 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--profile", help=f"settings profile to use (default: ${ENV_PROFILE}; none: environment only)")
     p.add_argument("--config", help="settings file (default: $TASKWEAVE_CONFIG or the per-user taskweave.toml)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    commands = p.add_subparsers(dest="command")
+    doctor = commands.add_parser(
+        "doctor",
+        help="check the settings, CLIs, workspace and jobs folder without starting the server",
+    )
+    # SUPPRESS keeps a top-level --profile/--config from being overwritten by the subparser.
+    doctor.add_argument("--profile", default=argparse.SUPPRESS,
+                        help="settings profile to check (default: $TASKWEAVE_PROFILE)")
+    doctor.add_argument("--config", default=argparse.SUPPRESS,
+                        help="settings file to read profiles from")
+    doctor.add_argument("--json", action="store_true", help="print the full report as JSON")
     return p
+
+
+def run_doctor(args: argparse.Namespace) -> int:
+    """Run the same health checks as the control center, for scripts and first-run setup."""
+    profile = (getattr(args, "profile", None) or (os.environ.get(ENV_PROFILE) or "").strip() or None)
+    try:
+        if profile:
+            path = settings.settings_path(os.environ, getattr(args, "config", None))
+            env = settings.environment_for(path, profile, os.environ)
+            values = settings.read_profiles(path)[profile]
+            report = health.run_checks(
+                env, kind="profile", jobs_dir=settings.jobs_dir_for(values)
+            )
+        else:
+            try:
+                jobs_dir = jobs_dir_override()
+            except ConfigError:
+                jobs_dir = None
+            report = health.run_checks(os.environ, kind="environment", jobs_dir=jobs_dir)
+    except settings.SettingsError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"Could not check this setup: {type(exc).__name__}", file=sys.stderr)
+        return 2
+
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        for check in report["checks"]:
+            print(f"[{check['status']}] {check['title']}: {check['summary']}")
+            for detail in check["details"]:
+                print(f"      {detail}")
+            if check["hint"]:
+                print(f"      -> {check['hint']}")
+        print(f"\nOverall: {report['overall']}")
+    return 0 if report["overall"] != health.FAIL else 1
 
 
 def load(args: argparse.Namespace) -> Config:
@@ -49,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
     handler.setFormatter(redaction.RedactingFormatter(
         "%(asctime)s %(levelname)s %(name)s: %(message)s", secrets))
     logging.basicConfig(level=logging.INFO, handlers=[handler])
+    if getattr(args, "command", None) == "doctor":
+        return run_doctor(args)
     try:
         config = load(args)
     except ConfigError as exc:
