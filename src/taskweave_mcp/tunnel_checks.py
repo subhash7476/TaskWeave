@@ -473,3 +473,80 @@ def ensure_profile(
         "profile_path": existing["path"], "port": existing["port"], "tunnel_id": existing["tunnel_id"],
         "key_reference": existing["api_key"], "listed": bool(names is not None and profile in names),
     }
+
+
+# ---------------------------------------------------------------- readiness and the first job
+
+READY_STATES = ("ready", "not_ready", "down")
+JOB_STATUSES = ("queued", "running", "completed", "failed", "timed_out", "cancelled")
+MAX_JOB_ENTRIES = 5000
+
+
+def readiness(
+    port: int, *, request: Callable[..., tuple[int, str]] = loopback_request,
+) -> dict[str, Any]:
+    """Ask the tunnel client's health listener whether it is ready. Advisory only: ``/readyz`` was verified on
+    0.0.17 and 0.0.18 and is not verified on newer versions (it needs a real key and tunnel), so anything
+    other than a plain ``200 ready`` is reported as "not ready yet" and never as a verdict on the setup."""
+    url = f"http://127.0.0.1:{int(port)}/readyz"
+    try:
+        status, body = request(url, timeout=3.0)
+    except OSError:
+        return {"state": "down", "status": None,
+                "reason": "Nothing is listening on that port: the tunnel client is not running, or it uses "
+                          "another port."}
+    except ValueError as exc:
+        return {"state": "down", "status": None, "reason": _scrub(str(exc))}
+    if status == 200 and body.strip().lower() == "ready":
+        return {"state": "ready", "status": 200, "reason": ""}
+    shown = _scrub(body)
+    if status == 200:
+        return {"state": "not_ready", "status": 200, "reason": f"It answered 200 with an unexpected body. {shown}"}
+    return {"state": "not_ready", "status": status, "reason": f"It answered {status}. {shown}".strip()}
+
+
+def jobs_since(jobs_dir: Path, since: Any, *, limit: int = 5) -> dict[str, Any]:
+    """Jobs in ``jobs_dir`` created after ``since`` (a datetime), newest first, from their metadata only.
+
+    Read-only, and it never opens a prompt, a report or an artifact: each row is rebuilt from three known
+    fields. The wizard's test job is not found, because it lives in its own subfolder, which does not look
+    like a job folder."""
+    from datetime import datetime, timezone
+
+    from .viewer import JOB_ID_RE, _meta
+
+    rows: list[tuple[datetime, dict[str, Any]]] = []
+    seen = 0
+    try:
+        entries = os.scandir(jobs_dir)
+    except OSError:
+        return {"folder_ok": False, "jobs": [], "count": 0, "completed": False}
+    with entries:
+        for entry in entries:
+            seen += 1
+            if seen > MAX_JOB_ENTRIES:
+                break
+            if not JOB_ID_RE.fullmatch(entry.name) or entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                continue
+            meta, _ = _meta(Path(entry.path))
+            created = meta.get("created_at")
+            if not isinstance(created, str):
+                continue
+            try:
+                moment = datetime.fromisoformat(created.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if moment.tzinfo is None:
+                moment = moment.replace(tzinfo=timezone.utc)
+            if moment <= since:
+                continue
+            status = meta.get("status") if meta.get("status") in JOB_STATUSES else "unknown"
+            mode = meta.get("permission_mode") or meta.get("mode")
+            rows.append((moment, {
+                "job_id": entry.name[:8], "status": status, "created_at": moment.isoformat(),
+                "mode": mode if mode in ("read_only", "read_write", "full_repository") else None,
+            }))
+    rows.sort(key=lambda r: r[0], reverse=True)
+    out = [row for _, row in rows]
+    return {"folder_ok": True, "jobs": out[:limit], "count": len(out),
+            "completed": any(r["status"] == "completed" for r in out)}

@@ -863,14 +863,67 @@ function renderWizard() {
 /* ---- connect to ChatGPT through the OpenAI tunnel client (control center only, Windows) ---- */
 let conn = null;
 async function connStart() {
+  if (conn && conn.timer) clearInterval(conn.timer);
   const {ok, data} = await wizCall("GET", "/api/connect");
   if (!ok) { $("#detail").replaceChildren(el("div", {class:"empty", text: data.error || "The Connect page could not load."})); return; }
   const profiles = data.profiles || [];
   conn = {info: data, profile: profiles.includes("taskweave") ? "taskweave" : (profiles[0] || ""), variant: "variables",
           folder: data.folder || "", clientPath: "", busy: "", launcher: null, proof: null, client: null, offline: null, notice: null,
           tp: {tunnelId: (data.tunnel_profile && data.tunnel_profile.tunnel_id) || "", keySource: "env", keyFile: "",
-               port: data.tunnel_profile && data.tunnel_profile.port ? String(data.tunnel_profile.port) : "", result: null, script: null}};
+               port: data.tunnel_profile && data.tunnel_profile.port ? String(data.tunnel_profile.port) : "", result: null, script: null},
+          watch: {ready: null, since: null, found: null, error: null}, timer: null, ticking: false};
+  if (data.windows) conn.timer = setInterval(connTick, 2500);
   renderConnect();
+}
+function connEnc(v) { return encodeURIComponent(v || ""); }
+async function connTick() {
+  if (!conn) return;
+  if (view !== "connect") { clearInterval(conn.timer); return; }
+  if (document.hidden || conn.ticking) return;
+  conn.ticking = true;
+  try {
+    if (conn.info.tunnel_profile) {
+      const port = conn.tp.port.trim();
+      const r = await wizCall("GET", "/api/connect/ready?folder=" + connEnc(conn.folder) + (port ? "&port=" + connEnc(port) : ""));
+      conn.watch.ready = r.ok ? r.data : {state: "error", reason: r.data.error || "The readiness check failed."};
+    }
+    if (conn.watch.since) {
+      const r = await wizCall("GET", "/api/connect/first-job?profile=" + connEnc(conn.profile) + "&folder=" + connEnc(conn.folder) + "&since=" + connEnc(conn.watch.since));
+      if (r.ok) { conn.watch.found = r.data; conn.watch.error = null; } else { conn.watch.error = r.data.error || "The jobs folder could not be read."; }
+    }
+    connPaint();
+  } finally { conn.ticking = false; }
+}
+async function connWatch() {
+  const r = await wizCall("GET", "/api/connect/first-job?profile=" + connEnc(conn.profile) + "&folder=" + connEnc(conn.folder));
+  if (!r.ok) { conn.watch.error = r.data.error || "Watching could not start."; renderConnect(); return; }
+  conn.watch.since = r.data.since; conn.watch.found = r.data; conn.watch.error = null;
+  renderConnect();
+}
+function connReadyView() {
+  const w = conn.watch.ready, kids = [];
+  if (!w) kids.push(el("div", {class:"help", style:"color:var(--muted)", text:"Create the tunnel profile first; then this light shows whether the tunnel client reports ready."}));
+  else if (w.state === "ready") kids.push(el("div", {class:"banner ok", text:"The tunnel client reports ready on port " + w.port + "."}));
+  else if (w.state === "down") kids.push(el("div", {class:"banner warn", text: "Not running: " + w.reason}));
+  else if (w.state === "not_ready") kids.push(el("div", {class:"banner warn", text:"Not ready yet. " + (w.reason || "") + " After starting the tunnel, wait a moment and retry; a new role can take up to 30 minutes."}));
+  else kids.push(el("div", {class:"banner bad", text: w.reason || "The readiness check failed."}));
+  return kids;
+}
+function connJobsView() {
+  const w = conn.watch, kids = [];
+  if (w.error) kids.push(el("div", {class:"banner bad", text: w.error}));
+  if (!w.since) { kids.push(el("div", {class:"help", style:"color:var(--muted)", text:"Not watching yet."})); return kids; }
+  const f = w.found || {jobs: [], count: 0};
+  kids.push(el("div", {class:"help", style:"color:var(--muted)", text:"Watching for jobs created after " + new Date(w.since).toLocaleTimeString() + ". " + (f.count || 0) + " found."}));
+  for (const j of f.jobs || []) kids.push(el("div", {class:"help", text: j.job_id + "  " + j.status + (j.mode ? "  " + j.mode : "") + "  " + new Date(j.created_at).toLocaleTimeString()}));
+  if (f.completed) kids.push(el("div", {class:"banner ok", text:"A job was created and completed after you pressed Watch. That shows something submitted a job and TaskWeave ran it. It counts as ChatGPT through the tunnel only if you sent the prompt from ChatGPT."}));
+  else if (!(f.jobs || []).length) kids.push(el("div", {class:"help", style:"color:var(--muted)", text:"Waiting for a job. Send the prompt below from ChatGPT."}));
+  return kids;
+}
+function connPaint() {
+  const a = $("#conn-ready"), b = $("#conn-jobs");
+  if (a) a.replaceChildren(...connReadyView());
+  if (b) b.replaceChildren(...connJobsView());
 }
 function connProfile() {
   const tp = conn.tp, body = {folder: conn.folder, path: conn.clientPath.trim(), tunnel_id: tp.tunnelId.trim(), key_source: tp.keySource};
@@ -896,7 +949,7 @@ function connScript(preview, overwrite) {
 function connSteps() {
   const box = $("#list");
   box.replaceChildren(el("div", {class:"count", text: "Connect to ChatGPT"}));
-  for (const [i, title] of ["Prepare on OpenAI", "Launcher", "Tunnel client", "Tunnel profile and start script"].entries()) {
+  for (const [i, title] of ["Prepare on OpenAI", "Launcher", "Tunnel client", "Tunnel profile and start script", "Start and watch"].entries()) {
     box.append(el("div", {class:"prof", onclick: () => { const t = $("#conn-step-" + i); if (t) t.scrollIntoView({block:"start"}); }},
       el("div", {}, el("b", {text: (i + 1) + ". " + title}))));
   }
@@ -1070,6 +1123,20 @@ function renderConnect() {
   }
   profKids.push(el("div", {class:"help", style:"color:var(--muted)", text:"Still done by hand for now: checking that the tunnel is running, and creating the connector in ChatGPT (README Steps 3g to 5)."}));
   form.append(connCard(3, "Tunnel profile and start script", ...profKids));
+  const prompts = [
+    "List the TaskWeave tools you can use.",
+    "Use TaskWeave start_research_job with the prompt: Read readme.txt in the workspace and summarize it in one sentence. Do not modify anything. Then check that job until it finishes and show me the result.",
+  ];
+  const watchKids = [
+    el("div", {class:"help", style:"color:var(--muted);margin-bottom:6px", text:"Run taskweave-tunnel.cmd in a window of its own and leave it open. The light below asks the tunnel client health listener on this computer only. It is advisory: it does not check your key, your roles or the connector, and a healthy tunnel does not create the connector. Create it in ChatGPT (README Step 4) while the tunnel is running."}),
+    el("div", {id:"conn-ready"}, ...connReadyView()),
+    el("div", {class:"actions", style:"margin-top:8px"}, el("button", {text: conn.watch.since ? "Watch again from now" : "Watch for a job", onclick: connWatch})),
+    el("div", {id:"conn-jobs"}, ...connJobsView()),
+    el("div", {class:"help", style:"color:var(--muted);margin-top:8px", text:"Prompts to send from ChatGPT (read-only):"}),
+  ];
+  for (const p of prompts) watchKids.push(el("div", {class:"actions"}, el("code", {class:"cmd", text: p}), copyBtn(() => p)));
+  watchKids.push(el("div", {class:"help", style:"color:var(--muted)", text:"From tunnel-client 0.0.19 a stopped TaskWeave process is restarted silently unless the start script sets the exit policy, which the generated script does. A job arriving is the only evidence for the key, the roles and the connector."}));
+  form.append(connCard(4, "Start and watch", ...watchKids));
   $("#detail").replaceChildren(form);
 }
 
