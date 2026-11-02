@@ -34,7 +34,7 @@ What no check can establish, and the page must say so: that the runtime key is v
 6. **A setup-check mode for TaskWeave itself.** Proving the launcher means starting TaskWeave through it, which today would recover queued jobs, mark dead ones `server_restarted` and write the heartbeat in the real jobs folder. A new `taskweave --transport stdio --setup-check` validates the whole configuration (workspace, CLI, limits) and serves the MCP handshake over a throwaway jobs folder that is deleted on exit. The generated launcher forwards extra arguments (`%*`) so the check runs the real launcher unchanged.
 7. **A version floor and a verified-with manifest** (section 4.5). Automation is refused below tunnel-client 0.0.17, allowed with a visible note on newer versions that are not in the manifest, and the detected version is recorded next to every green check.
 8. **A failing launcher must fail loudly.** From 0.0.19 the tunnel client restarts a stdio child that exits instead of shutting down, so a broken launcher can loop silently. The generated start script sets `MCP_STDIO_FAILURE_POLICY=exit` (the environment variable, never the flag or the YAML key, which older binaries reject), so the failure surfaces as it does on 0.0.17 and 0.0.18. A "child was restarted" log line is shown as a warning, never as success.
-9. **Two PRs.** PR A: generators, `--setup-check`, launcher proof, tunnel-client discovery, `dev proxy` check. PR B: tunnel profile, start script, readiness polling, first-job watcher, the page. Each leaves the product working and documented.
+9. **Three PRs** (amended after PR A; PR B is split into B1 and B2 in [`tunnel-pr-b-plan.md`](tunnel-pr-b-plan.md)). PR A: generators, `--setup-check`, launcher proof, tunnel-client discovery, `dev proxy` check. PR B: tunnel profile, start script, readiness polling, first-job watcher, the page. Each leaves the product working and documented.
 
 ## 4. Design
 
@@ -124,7 +124,7 @@ tunnel-client is pre-1.0 and changes between weekly releases (0.0.19, published 
 4. Output returned to the page is capped, redacted and scrubbed of host paths (the existing `redaction` helpers), and rebuilt field by field.
 5. Loopback only for every network request; the control center makes no other network call, including no download.
 6. Same token, origin, host and JSON guards as every other write route. The control center is still never exposed through a tunnel, and the page says the tunnel client's own admin page (`/ui`) must stay on loopback too.
-7. A generated file is never overwritten silently, and nothing is written outside the one folder the user chose.
+7. A generated file is never overwritten silently, and nothing is written outside the one folder the user chose. **One exception:** the tunnel client's own `init` writes its profile under its own directory (`%APPDATA%\tunnel-client`). TaskWeave does not write there itself, and only the files the fact-finding run listed as written by `init` are covered (PR B plan, section 3).
 
 ## 7. Risks and mitigations
 
