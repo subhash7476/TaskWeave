@@ -18,7 +18,9 @@ from dataclasses import dataclass
 from typing import Any
 
 FLOOR: tuple[int, int, int] = (0, 0, 17)
-VERIFIED_VERSIONS: tuple[str, ...] = ("0.0.17", "0.0.18")
+# 0.0.19 was run for --version and dev proxy only (2026-11-02, offline); the other surfaces below are still to be
+# re-run on it before the tunnel-profile and readiness steps ship (tests/test_tunnel_setup.py pins the gap).
+VERIFIED_VERSIONS: tuple[str, ...] = ("0.0.17", "0.0.18", "0.0.19")
 
 
 @dataclass(frozen=True)
@@ -29,7 +31,8 @@ class Surface:
 
 
 SURFACES: tuple[Surface, ...] = (
-    Surface("--version", "one line starting with the version number", ("0.0.17", "0.0.18")),
+    Surface("--version", "one line starting with the version number (0.0.19: version, a plus sign, the git sha)",
+            ("0.0.17", "0.0.18", "0.0.19")),
     Surface(
         "init --sample sample_mcp_stdio_local --profile P --tunnel-id T --mcp-command C",
         "creates the profile file and refuses to overwrite it", ("0.0.17", "0.0.18"),
@@ -37,8 +40,9 @@ SURFACES: tuple[Surface, ...] = (
     Surface("profiles list", "lists profile names and file paths", ("0.0.17", "0.0.18")),
     Surface(
         "dev proxy --mcp-command C --print-json --duration 60s",
-        "one JSON line with an mcp_url; 502 or 'stdio MCP command failed' when the command cannot start",
-        ("0.0.17", "0.0.18"),
+        "a JSON object with an mcp_url, on one line or indented over several (0.0.19 indents it); the client logs "
+        "heavily to stderr, which must be drained; 502 or 'stdio MCP command failed' when the command cannot start",
+        ("0.0.17", "0.0.18", "0.0.19"),
     ),
     Surface("listen_addr in the generated profile", "a quoted 127.0.0.1:<port> line", ("0.0.17", "0.0.18")),
     Surface("/readyz", "200 and body 'ready' only when ready; /healthz is liveness only", ("0.0.17", "0.0.18")),

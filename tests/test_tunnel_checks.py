@@ -298,7 +298,8 @@ def test_the_client_is_found_on_path_only_when_it_is_valid(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("version,supported,verified", [
-    ("0.0.18+fake", True, True), ("0.0.17", True, True), ("0.0.19", True, False), ("0.0.16", False, False),
+    ("0.0.18+fake", True, True), ("0.0.17", True, True), ("0.0.19", True, True), ("0.0.20", True, False),
+    ("0.0.16", False, False),
     ("not a version", False, False),
 ])
 def test_client_version_applies_the_manifest(tunnel_client, monkeypatch, version, supported, verified):
@@ -321,6 +322,14 @@ def test_a_tunnel_client_that_cannot_start_is_reported(tmp_path, monkeypatch):
 def test_the_offline_proof_succeeds_through_the_stub_and_the_real_server(tunnel_client, stub_env):
     result = tunnel_checks.dev_proxy_proof(tunnel_client, real_command(), duration=30)
     assert result["ok"] is True and result["server_name"] == "TaskWeave" and result["status"] == 200
+
+
+@pytest.mark.parametrize("shape", ["pretty", "line"])
+def test_the_address_may_be_one_line_or_pretty_printed(tunnel_client, stub_env, monkeypatch, shape):
+    """0.0.19 prints the proxy's JSON indented over several lines; earlier output was assumed to be one line."""
+    monkeypatch.setenv("FAKE_TC_JSON", shape)
+    result = tunnel_checks.dev_proxy_proof(tunnel_client, real_command(), duration=30)
+    assert result["ok"] is True and result["status"] == 200
 
 
 def test_a_command_that_cannot_start_gives_a_502_and_a_hint(tunnel_client, stub_env, tmp_path):
@@ -555,7 +564,7 @@ def test_the_dev_proxy_route_refuses_an_unsupported_version_and_runs_the_launche
     refused = post(client, "/api/connect/dev-proxy", body)
     assert refused.status_code == 422 and calls == [] and "older than 0.0.17" in refused.json()["reason"]
 
-    monkeypatch.setenv("FAKE_TC_VERSION", "0.0.19")
+    monkeypatch.setenv("FAKE_TC_VERSION", "0.0.20")
     ok = post(client, "/api/connect/dev-proxy", body).json()
     assert ok["ok"] is True and ok["verified"] is False and "newer than" in ok["note"]  # allowed, with a note
     assert calls[0].startswith("cmd.exe /d /c ") and calls[0].endswith("--setup-check") and "\\" not in calls[0]

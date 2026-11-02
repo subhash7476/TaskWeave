@@ -90,22 +90,22 @@ tunnel-client is pre-1.0 and changes between weekly releases (0.0.19, published 
 
 | Surface | What the code relies on | Verified on |
 |---|---|---|
-| `--version` | one line starting with the version number | 0.0.17, 0.0.18 |
+| `--version` | one line starting with the version number (0.0.19: version, a plus sign, the git sha) | 0.0.17, 0.0.18, 0.0.19 |
 | `init --sample sample_mcp_stdio_local --profile P --tunnel-id T --mcp-command C` | creates `%APPDATA%\tunnel-client\P.yaml`, refuses to overwrite | 0.0.17, 0.0.18 |
 | `profiles list` | lists profile names and file paths | 0.0.17, 0.0.18 |
-| `dev proxy --mcp-command C --print-json --duration 60s` | one JSON line with an `mcp_url`; `502` or `stdio MCP command failed` when the command cannot start | 0.0.17, 0.0.18 |
+| `dev proxy --mcp-command C --print-json --duration 60s` | a JSON object with an `mcp_url`, on one line or indented over several (0.0.19 indents it); heavy stderr logging that must be drained; `502` or `stdio MCP command failed` when the command cannot start | 0.0.17, 0.0.18, 0.0.19 |
 | `listen_addr` in the generated profile | a quoted `127.0.0.1:<port>` line | 0.0.17, 0.0.18 |
 | `/readyz` | `200` and body `ready` only when ready; `/healthz` is liveness only | 0.0.17, 0.0.18 |
 | Stdio child failure | 0.0.17/0.0.18: client exits; 0.0.19: child is restarted unless `MCP_STDIO_FAILURE_POLICY=exit` | 0.0.17, 0.0.18; 0.0.19 from its release notes only |
 | Tunnel ID format | `tunnel_` plus 32 lowercase letters or digits, optional 4-character namespace | 0.0.17, 0.0.18 |
 
-0.0.19 is **not yet verified** on any row. The rules:
+0.0.19 was run on 2026-11-02 for `--version` and `dev proxy` only (offline, from the official zip after its SHA-256 matched GitHub's digest). The other rows are still to be re-run on it before PR B merges. The rules:
 
 - **Floor:** 0.0.17. Below it the automated, launcher-dependent steps are refused with the reason (the command-splitting and namespaced-ID behavior this plan relies on); the manual README steps still work.
 - **Newer than the manifest:** allowed, with a visible note naming the newest verified version.
 - **The detected version** is shown next to every green check and recorded in the page's report, so "it broke after I updated the tunnel client" is diagnosable.
 - **The stub follows the manifest:** `tests/fake_tunnel_client.py` reads it, and a test fails when the stub, the manifest and the README's "verified" paragraph disagree, so raising the floor or adding a version forces all three to be touched (the same idea as `tests/test_azure_pipeline.py`).
-- **Re-verification:** before PR A merges, `--version` and `dev proxy` are re-run against 0.0.19 (and the manifest and README updated with what was actually seen). Before PR B merges, `init`, `profiles list`, `listen_addr`, `/readyz` and the stdio restart behavior (including `MCP_STDIO_FAILURE_POLICY=exit`) are re-run. Running those means downloading the official, unsigned release; that needs the owner's say-so each time.
+- **Re-verification:** `--version` and `dev proxy` were re-run against 0.0.19 before PR A merged, and the manifest and README updated with what was seen (done; see section 10). Before PR B merges, `init`, `profiles list`, `listen_addr`, `/readyz` and the stdio restart behavior (including `MCP_STDIO_FAILURE_POLICY=exit`) are re-run. Running those means downloading the official, unsigned release; that needs the owner's say-so each time.
 
 ## 5. Tests
 
@@ -148,5 +148,6 @@ Creating the tunnel, runtime key, roles or connector; waiting for or detecting r
 ## 10. Revision history
 
 - **As built, PR A:** the Connect page has the launcher, launcher proof, tunnel-client check and offline check (sections 4.1 to 4.4, steps 1 to 3; the profile, start script, readiness and first-job watcher are PR B). Where it differs from the plan: the offline check runs the launcher with `--setup-check` appended, so its command differs from the tunnel profile's by that one argument (the plan wanted the real launcher unchanged; the extra argument keeps the proxy from touching real job state, and the launcher proof covers the unchanged path); the default launcher folder is the folder that holds `venv` and falls back to a `TaskWeave` folder in the home directory, which the page shows before anything is written; `tool_names.py` holds the shared tool list so the control center never imports the job manager. Nothing was verified against tunnel-client 0.0.19 yet.
+- **Found by running the real 0.0.19 (2026-11-02):** the proxy's address is an indented, multi-line JSON object, not one line (the reader now accepts both); and the client writes a great deal to stderr at start-up, which blocks it if the pipe is not drained (the check now drains it, and the stub reproduces the noise so a regression fails a test). `--version` prints the version, a plus sign and the git sha. With both fixed, the real 0.0.19 `dev proxy` ran in front of a `cmd.exe` launcher with a space in its path and reached TaskWeave (`serverInfo`, status 200) without touching the real jobs folder. The surfaces PR B uses were not run.
 
 - Revised after review: the 0.0.19 stdio recovery change and development proxy change (decision 8, section 4.5, the hint table and risks); the verified-with manifest and version floor; the `listen_addr` line scan and its fallback; readiness polling without a proxy; the launcher proof using the server's own tool registry; the fate of the example launcher. The review's suggestion to refuse a loopback request redirected by a proxy became "bypass the proxy and prove it in a test", and re-verification of `--version` and `dev proxy` moved from before PR B to before PR A, because PR A ships that check.

@@ -239,7 +239,7 @@ def test_assess_applies_the_floor_and_the_newer_than_manifest_note():
     for version in verified_manifest.VERIFIED_VERSIONS:
         ok = verified_manifest.assess(version + "+x")
         assert ok["supported"] and ok["verified"] and ok["note"] == ""
-    newer = verified_manifest.assess("0.0.19")
+    newer = verified_manifest.assess("0.0.20")
     assert newer["supported"] is True and newer["verified"] is False
     assert verified_manifest.newest_verified() in newer["note"]
     unreadable = verified_manifest.assess("garbage")
@@ -266,6 +266,13 @@ def test_the_manifest_the_stub_and_the_readme_agree():
         default=None)
     assert newest_in_readme is not None
     assert verified_manifest.parse_version(verified_manifest.newest_verified()) >= newest_in_readme
+
+
+def test_0_0_19_is_verified_for_the_surfaces_that_ship_and_no_others_yet():
+    """The gap is pinned on purpose: the tunnel-profile, readiness and restart steps (PR B) must re-run their
+    surfaces on the newest client and update this list, which makes this test fail until they do."""
+    on_19 = {s.name for s in verified_manifest.SURFACES if "0.0.19" in s.verified_on}
+    assert on_19 == {"--version", "dev proxy --mcp-command C --print-json --duration 60s"}
 
 
 def test_the_manifest_summary_is_plain_data():

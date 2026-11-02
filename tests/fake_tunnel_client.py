@@ -10,6 +10,7 @@ It models only the surfaces tunnel_checks relies on (see verified_manifest.py):
                                          the trap the launcher generator exists to avoid), sends it the MCP
                                          handshake and relays its first reply; 502 when it cannot start.
 
+FAKE_TC_JSON: pretty (default, what 0.0.19 prints: an indented, multi-line object) | line (one line).
 FAKE_TC_MODE: ok (default) | hostile_url (reports an address that is not on this machine) | no_url (prints no
 JSON) | other_server (the reply names a different server).
 """
@@ -84,13 +85,20 @@ def main() -> int:
         command = argv[argv.index("--mcp-command") + 1]
         duration = float(argv[argv.index("--duration") + 1].rstrip("s")) if "--duration" in argv else 60.0
         mode = os.environ.get("FAKE_TC_MODE", "ok")
+        if os.environ.get("FAKE_TC_NOISE", "1") == "1":
+            # The real client logs about a hundred start-up lines to stderr before it prints the address, and
+            # blocks once an undrained pipe is full. Fill well past a 64 KB pipe buffer.
+            sys.stderr.write("[Fx] PROVIDE\tsomething <= github.com/openai/tunnel-client/pkg/app\n" * 2500)
+            sys.stderr.flush()
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(command, mode))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         port = server.server_address[1]
+        indent = 2 if os.environ.get("FAKE_TC_JSON", "pretty") == "pretty" else None
         if mode == "hostile_url":
-            print(json.dumps({"mcp_url": "http://10.1.2.3:8080/mcp"}), flush=True)
+            print(json.dumps({"mcp_url": "http://10.1.2.3:8080/mcp"}, indent=indent), flush=True)
         elif mode != "no_url":
-            print(json.dumps({"mcp_url": f"http://127.0.0.1:{port}/mcp"}), flush=True)
+            print(json.dumps({"tunnel_id": "t", "mcp_url": f"http://127.0.0.1:{port}/mcp", "backend": "stub"},
+                             indent=indent), flush=True)
         else:
             print("proxy starting", flush=True)
         time.sleep(duration)

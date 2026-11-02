@@ -9,6 +9,7 @@ host paths and capped (docs/architecture/tunnel-step-plan.md, sections 4.2 and 6
 
 from __future__ import annotations
 
+import collections
 import ipaddress
 import json
 import os
@@ -308,24 +309,41 @@ def dev_proxy_proof(
     ready = threading.Event()
 
     def read_stdout() -> None:
+        """Collect stdout until it holds a JSON object with ``mcp_url``. The object may be one line or
+        pretty-printed over several (0.0.19 prints it indented), so each new line is tried against the text
+        collected so far, from the first ``{``."""
         assert proc.stdout is not None
+        buffer = ""
         for line in proc.stdout:
             lines.append(line)
-            if "mcp_url" in line and not found:
-                try:
-                    value = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(value, dict) and "mcp_url" in value:
-                    found.update(value)
-                    ready.set()
+            if found:
+                continue
+            buffer += line
+            start = buffer.find("{")
+            if start < 0 or "mcp_url" not in buffer:
+                continue
+            try:
+                value = json.loads(buffer[start:])
+            except json.JSONDecodeError:
+                continue  # the object is not complete yet
+            if isinstance(value, dict) and "mcp_url" in value:
+                found.update(value)
+                ready.set()
+
+    err_tail: collections.deque[str] = collections.deque(maxlen=40)
+
+    def read_stderr() -> None:
+        """Drain stderr. The real client logs a great deal there (about 1.5 KB of start-up lines at once) and
+        blocks when the pipe is full, so it must be read even though only its tail is ever shown."""
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            err_tail.append(line)
 
     threading.Thread(target=read_stdout, daemon=True).start()
+    threading.Thread(target=read_stderr, daemon=True).start()
     try:
         if not ready.wait(min(timeout, 20.0)):
-            err = ""
-            if proc.poll() is not None and proc.stderr is not None:
-                err = proc.stderr.read()[-2000:]
+            err = "".join(err_tail)[-1500:] if proc.poll() is not None else ""
             return _fail(f"The proxy did not report an address. {err or ''.join(lines)}", hide=hide, version=version)
         url = found.get("mcp_url")
         try:
