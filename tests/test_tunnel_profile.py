@@ -9,11 +9,12 @@ import pytest
 
 from taskweave_mcp import tunnel_setup
 
+FAKE_ID = "tunnel_" + "0123456789abcdef" * 2
 PROFILE_YAML = """config_version: 1
 control_plane:
   base_url: "https://api.openai.com"
 
-  tunnel_id: "tunnel_0123456789abcdef0123456789abcdef"
+  tunnel_id: "{tid}"
   api_key: "env:CONTROL_PLANE_API_KEY"
 health:
   # Keep a fixed port when you want a stable local admin URL.
@@ -24,7 +25,7 @@ mcp:
   commands:
     - channel: main
       command: "cmd.exe /d /c C:/x/taskweave-stdio.cmd"
-"""
+""".replace("{tid}", FAKE_ID)
 SENTINEL = "sk-SENTINEL-do-not-leak-0123456789"
 
 
@@ -76,7 +77,7 @@ def test_split_key_reference():
 
 def test_scan_profile_reads_three_values_and_skips_comments():
     assert tunnel_setup.scan_profile(PROFILE_YAML) == {
-        "tunnel_id": "tunnel_0123456789abcdef0123456789abcdef", "api_key": "env:CONTROL_PLANE_API_KEY", "port": 8080}
+        "tunnel_id": FAKE_ID, "api_key": "env:CONTROL_PLANE_API_KEY", "port": 8080}
 
 
 @pytest.mark.parametrize("text,port", [

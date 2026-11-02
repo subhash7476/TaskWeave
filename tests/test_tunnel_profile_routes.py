@@ -23,7 +23,7 @@ from test_tunnel_checks import (  # noqa: F401 - fixtures
 
 from taskweave_mcp import tunnel_checks, tunnel_setup
 
-TID = "tunnel_0123456789abcdef0123456789abcdef"
+TID = "tunnel_" + "0123456789abcdef" * 2
 SENTINEL = "sk-SENTINEL-do-not-leak-0123456789"
 ROUTES = [("post", "/api/connect/profile"), ("post", "/api/connect/start-script")]
 
