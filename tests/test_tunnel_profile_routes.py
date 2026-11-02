@@ -85,11 +85,13 @@ def test_a_port_in_use_stops_before_the_tunnel_client_runs(tunnel_client, tmp_pa
     assert [r for r in record() if r["argv"][0] == "init"] == []
 
 
-def test_the_tunnel_id_and_paths_are_kept_out_of_failure_messages(tunnel_client, tmp_path, monkeypatch):
+def test_the_tunnel_id_and_the_profile_folder_are_kept_out_of_failure_messages(tunnel_client, tmp_path, monkeypatch):
+    folder = tmp_path / "launch dir" / "tunnel-profiles"  # what ensure() passes to the client, so what it may print
     monkeypatch.setattr(tunnel_checks, "_run_client",
-                        lambda exe, args, **kw: (1, f"rejected {TID} while writing {tmp_path}\\x.yaml"))
+                        lambda exe, args, **kw: (1, f"rejected {TID} while writing {folder}/x.yaml"))
     result = ensure(tunnel_client, tmp_path)
-    assert result["ok"] is False and TID not in result["reason"] and str(tmp_path) not in result["reason"]
+    assert result["ok"] is False and TID not in result["reason"] and str(folder) not in result["reason"]
+    assert "<path>" in result["reason"]
 
 
 def test_a_profile_without_a_key_reference_is_reported_not_defaulted(tunnel_client, tmp_path):
@@ -222,7 +224,9 @@ def test_a_profile_made_with_a_key_file_gets_a_script_that_never_prompts(make_cl
     key_file.parent.mkdir()
     key_file.write_text(SENTINEL, encoding="utf-8")
     body = {"path": str(tunnel_client), "folder": str(folder), "tunnel_id": TID,
-            "key_source": "file", "key_file": str(key_file)}
+            "key_source": "file",
+            # a Windows-absolute path is required, so off Windows a fixed one stands in (the file is never opened)
+            "key_file": str(key_file) if os.name == "nt" else "C:\\Keys\\runtime.txt"}
     made = post(client, "/api/connect/profile", body).json()
     assert made["ok"] and made["key_reference"].startswith("file:")
     script = post(client, "/api/connect/start-script", {"path": str(tunnel_client), "folder": str(folder), "preview": True}).json()
