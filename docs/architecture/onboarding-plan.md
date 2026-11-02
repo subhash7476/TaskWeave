@@ -80,6 +80,16 @@ The prompt follows the README's manual checklist pattern: reply with an exact ma
 
 Pytest for the folder-listing route (traversal, linked folders, guards), the `run-test` route (spawns the subcommand, one at a time, capped result) and `run-test` itself against the stub CLI (fixed reply, tool-free, timeout, cleanup, retention exclusion). The page-script guard test and a browser click-through, as for the live tail.
 
+### 4.4 As built
+
+Where the implementation differs from the plan above:
+
+- **Tool-free is a real policy, not a mode.** `read_only` still grants Read, Glob and Grep, so the test needs its own path: `JobRequest.tool_free` selects `claude_policy.policy_for(..., tool_free=True)`, which passes `--tools ""` and no allow list. `run-test` builds the command first and refuses to run unless it carries exactly that (`assert_tool_free`); a provider must advertise `ProviderCapabilities.tool_free`, and only the wizard sets the flag.
+- **The installer writes a starter profile**, so "opens when no profile exists" would never fire for an installer user. The installer starts the control center with `--setup` (it opens `#setup`), and the wizard starts from the starter profile's folders. A machine with no profile at all still opens it by itself.
+- **The picker falls back** to the nearest existing parent for a folder that does not exist yet (the suggested workspace), instead of an error.
+- **A failed test shows the CLI's own message** (an expired sign-in says so) before the status code; sign-in refresh, rate-limit and network wording is marked "try again".
+- **Not verified against a passing real CLI on the build machine:** the CLI there reported `loggedIn: false`. The command shape was accepted (the CLI went on to the API call and returned an authentication error, not a usage error); the passing path is covered with the stub and by README checklist item 14.
+
 ## 5. Stage 3 (separate plan): tunnel setup
 
 A "Connect to ChatGPT" step that generates the launcher script with correct forward-slash paths and shows the tunnel client's own readiness check. It can only cover the machine side. It cannot create the tunnel, wait for permission changes to propagate (up to 30 minutes), supply the runtime key (which must come from `env:` or `file:`, never be written into a profile or launcher), or create the connector in ChatGPT. The wizard must say so. Over stdio TaskWeave has no HTTP endpoint, so the readiness check refers to the tunnel client's `/readyz`, and a healthy tunnel does not make the connector appear by itself. This is the largest surface and the least automatable, so it waits until Stages 1 and 2 are merged.

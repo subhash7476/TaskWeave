@@ -69,6 +69,7 @@ class ClaudeProvider:
                 # write tool exists in that mode (verified with CLI 2.1.286, see
                 # docs/permission-modes.md). Never added to read_write or full_repository jobs.
                 read_only_data_dirs=True,
+                tool_free=True,  # --tools "" removes every built-in tool
             ),
         )
 
@@ -119,6 +120,11 @@ class ClaudeProvider:
                     "model must be a non-empty string of at most 200 characters without "
                     "leading/trailing whitespace or control characters.",
                 )
+        if request.tool_free and (mode != permissions.READ_ONLY or request.data_dirs or request.attachments):
+            raise ProviderError(
+                "permission_mode_rejected",
+                "A tool-free job is read_only and takes no data folders or attachments.",
+            )
         if request.data_dirs and mode != permissions.READ_ONLY:
             raise ProviderError(
                 "permission_mode_rejected",
@@ -160,7 +166,8 @@ class ClaudeProvider:
         return None if auth is None else AuthStatus(auth["logged_in"], auth["method"])
 
     def available_tools(self, request: JobRequest, config: Any) -> tuple[str, ...]:
-        return claude_policy.policy_for(request.permission_mode, config.allow_web).tools
+        return claude_policy.policy_for(
+            request.permission_mode, config.allow_web, request.tool_free).tools
 
     def build_launch(self, request: JobRequest, config: Any) -> LaunchSpec:
         cmd = runner.build_command(
@@ -169,6 +176,7 @@ class ClaudeProvider:
             request.permission_mode,
             config.allow_web,
             stream=bool(getattr(config, "stream_output", False)),
+            tool_free=request.tool_free,
         )
         # The --add-dir=<path> form: --add-dir takes several values and must not swallow
         # the flags that follow it.

@@ -78,14 +78,22 @@ class Policy:
 
     @property
     def cli_flags(self) -> list[str]:
+        if not self.tools:
+            # No tool exists at all (tool_free). An empty --allowedTools would swallow the flags
+            # after it, so it is left out; --tools "" is what removes every built-in tool.
+            return [*COMMON_FLAGS, "--tools", ""]
         flags = [*COMMON_FLAGS, "--tools", ",".join(self.tools), "--allowedTools", *self.allowed]
         if self.disallowed:
             flags += ["--disallowedTools", *self.disallowed]
         return flags
 
 
-def policy_for(mode: str, allow_web: bool = False) -> Policy:
+def policy_for(mode: str, allow_web: bool = False, tool_free: bool = False) -> Policy:
     mode = parse_mode(mode)
+    if tool_free:
+        if mode != READ_ONLY:
+            raise ValueError("A tool-free job is read_only.")  # never combined with a broader mode
+        return Policy(mode, (), (), ())
     web = WEB_TOOLS if allow_web else ()
     if mode == READ_ONLY:
         tools = (*_READ_TOOLS, *web)

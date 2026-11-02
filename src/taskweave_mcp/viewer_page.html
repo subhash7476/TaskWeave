@@ -122,6 +122,11 @@
   .hcheck .hint { margin-top:6px; font-size:12.5px; }
   .st-ok { color:var(--ok); } .st-warn { color:var(--warn); } .st-fail { color:var(--bad); }
   .group.hc-warn { border-left:4px solid var(--warn); } .group.hc-fail { border-left:4px solid var(--bad); }
+  .picker { border:1px solid var(--border); border-radius:6px; margin-top:6px; max-height:220px; overflow:auto; background:var(--bg); }
+  .picker .pk { padding:5px 10px; cursor:pointer; } .picker .pk:hover { background:var(--sel); }
+  .picker .pkh { padding:5px 10px; color:var(--muted); font-size:12px; border-bottom:1px solid var(--border); word-break:break-all; }
+  .rowbtns { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+  .stepdone { color:var(--ok); }
   .ajob { display:flex; gap:10px; align-items:center; padding:8px 14px; border-bottom:1px solid var(--border); }
   .ajob:last-child { border-bottom:none; }
   .ajob .pv { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -135,7 +140,7 @@
 <body>
 <header>
   <h1 id="title">TaskWeave Sessions</h1>
-  <nav id="nav" hidden><button class="navb on" data-view="jobs">Jobs</button><button class="navb" data-view="settings">Settings</button><button class="navb" data-view="health">Health</button></nav>
+  <nav id="nav" hidden><button class="navb on" data-view="jobs">Jobs</button><button class="navb" data-view="setup">Setup</button><button class="navb" data-view="settings">Settings</button><button class="navb" data-view="health">Health</button></nav>
   <span id="jobsbar" class="bar">
     <select id="folder" hidden title="Which jobs folder to show"></select>
     <input id="q" type="search" placeholder="Search prompts, reports, stderr, ids…  (press / to focus)">
@@ -619,6 +624,13 @@ function openJob(jobId) {
   $("#folder").value = jobsProfile; selected = null; thread = null;
   showView("jobs", jobId);
 }
+function healthCard(c) {
+  const body = el("div", {class:"hb"}, el("div", {class:"hs", text: c.summary}));
+  if (c.details.length) body.append(el("ul", {}, ...c.details.map(t => el("li", {text: t}))));
+  if (c.hint) body.append(el("div", {class:"hint", text: "What to do: " + c.hint}));
+  return el("div", {class: "group hcheck hc-" + c.status},
+    el("div", {class:"gh"}, el("span", {text: c.title}), el("span", {class: "badge st-" + c.status, text: STATUS_TEXT[c.status]})), body);
+}
 function renderHealth() {
   const root = $("#detail"), d = healthData, form = el("div", {class:"form"});
   form.append(el("div", {class:"actions", style:"margin:0 0 4px;justify-content:space-between"},
@@ -630,13 +642,7 @@ function renderHealth() {
   const verdict = d.overall === "ok" ? "Everything checked is ready."
     : d.overall === "warn" ? "Usable; take a look at: " + worst + "." : "Not ready: " + worst + ".";
   form.append(el("div", {class: "banner " + {ok: "ok", warn: "warn", fail: "bad"}[d.overall], text: verdict}));
-  for (const c of d.checks) {
-    const body = el("div", {class:"hb"}, el("div", {class:"hs", text: c.summary}));
-    if (c.details.length) body.append(el("ul", {}, ...c.details.map(t => el("li", {text: t}))));
-    if (c.hint) body.append(el("div", {class:"hint", text: "What to do: " + c.hint}));
-    form.append(el("div", {class: "group hcheck hc-" + c.status},
-      el("div", {class:"gh"}, el("span", {text: c.title}), el("span", {class: "badge st-" + c.status, text: STATUS_TEXT[c.status]})), body));
-  }
+  for (const c of d.checks) form.append(healthCard(c));
   if (d.active_jobs.length) {
     form.append(el("div", {class:"group"}, el("div", {class:"gh"}, el("span", {text: "Running and queued jobs"})),
       ...d.active_jobs.map(j => el("div", {class:"ajob"},
@@ -652,11 +658,218 @@ function renderHealth() {
   root.replaceChildren(form);
 }
 
+/* ---- first-run setup (control center only) ---- */
+const WIZ_STEPS = ["Folders", "Checks", "Test task", "Connect"];
+let wiz = null, wizTimer = null;
+const authHeaders = () => ({"Content-Type": "application/json", "X-TaskWeave-Token": BOOT.token || ""});
+async function wizCall(method, path, body) {
+  let data = {}, ok = false;
+  try {
+    const r = await fetch(path, {method, headers: authHeaders(), body: body ? JSON.stringify(body) : undefined});
+    ok = r.ok; data = await r.json();
+  } catch {}
+  return {ok, data};
+}
+function wizStart() {
+  const sug = settingsData.onboarding;
+  const pre = sug.prefill || {};
+  wiz = {step: 0, values: {workspace: pre.workspace || sug.suggested_workspace, jobs_dir: pre.jobs_dir || settingsData.default_jobs_dir || "", claude_bin: pre.claude_bin || ""},
+         errors: {}, notice: null, picker: null, check: null, busy: false, test: null, name: "taskweave", saved: null, client: "claude"};
+  renderWizard();
+}
+function wizValues() {
+  const v = {workspace: wiz.values.workspace.trim(), jobs_dir: wiz.values.jobs_dir.trim()};
+  if (wiz.values.claude_bin.trim()) v.claude_bin = wiz.values.claude_bin.trim();
+  return v;
+}
+function wizGo(step) { wiz.step = step; wiz.notice = null; renderWizard(); $("#detail").scrollTop = 0; }
+function renderWizardSteps() {
+  const box = $("#list");
+  box.replaceChildren(el("div", {class:"count", text: "First-run setup"}));
+  WIZ_STEPS.forEach((title, i) => {
+    const done = i < wiz.step;
+    box.append(el("div", {class: "prof" + (i === wiz.step ? " sel" : ""), onclick: () => { if (done) wizGo(i); }},
+      el("div", {}, el("b", {text: (i + 1) + ". " + title}), done ? el("span", {class:"stepdone", text: "  done"}) : null)));
+  });
+}
+async function wizPick(key, path) {
+  const {ok, data} = await wizCall("GET", "/api/onboarding/folders" + (path ? "?path=" + encodeURIComponent(path) : ""));
+  wiz.picker = ok ? {key, data} : {key, data: null, error: data.error || "That folder could not be listed."};
+  renderWizard();
+}
+async function wizCreate(key) {
+  const path = wiz.values[key].trim();
+  if (!path) { wiz.errors[key] = "Type a folder path first."; renderWizard(); return; }
+  const {ok, data} = await wizCall("POST", "/api/onboarding/folder", {path});
+  if (!ok) { wiz.errors[key] = data.error || "The folder could not be created."; renderWizard(); return; }
+  wiz.values[key] = data.path; delete wiz.errors[key];
+  wiz.notice = {kind: "ok", lines: ["Folder ready: " + data.path]};
+  renderWizard();
+}
+function joinPath(base, name) {
+  const sep = base.includes("\\") ? "\\" : "/";
+  return base + (/[\\/]$/.test(base) ? "" : sep) + name;
+}
+function wizFolderRow(key, label, help) {
+  const input = el("input", {type:"text", id: "w-" + key});
+  input.value = wiz.values[key];
+  input.addEventListener("input", e => { wiz.values[key] = e.target.value; });
+  const picker = wiz.picker && wiz.picker.key === key ? wiz.picker : null;
+  const browse = el("button", {text:"Browse…", onclick: () => picker ? (wiz.picker = null, renderWizard()) : wizPick(key, wiz.values[key].trim())});
+  const parts = [input, wiz.errors[key] ? el("div", {class:"err", text: wiz.errors[key]}) : null, el("div", {class:"help", text: help}),
+    el("div", {class:"rowbtns"}, browse, el("button", {text:"Create it for me", onclick: () => wizCreate(key)}))];
+  if (picker) {
+    const box = el("div", {class:"picker"});
+    if (!picker.data) box.append(el("div", {class:"pkh st-fail", text: picker.error}));
+    else {
+      box.append(el("div", {class:"pkh", text: picker.data.path}));
+      if (picker.data.parent) box.append(el("div", {class:"pk", text:".. (up)", onclick: () => wizPick(key, picker.data.parent)}));
+      for (const name of picker.data.folders) box.append(el("div", {class:"pk", text: name, onclick: () => wizPick(key, joinPath(picker.data.path, name))}));
+      if (!picker.data.folders.length) box.append(el("div", {class:"pkh", text:"No subfolders here."}));
+      if (picker.data.truncated) box.append(el("div", {class:"pkh", text:"Only the first folders are shown; type the path instead."}));
+    }
+    const use = el("button", {text:"Use this folder", onclick: () => { if (picker.data) { wiz.values[key] = picker.data.path; wiz.picker = null; delete wiz.errors[key]; renderWizard(); } }});
+    parts.push(box, el("div", {class:"rowbtns"}, use));
+  }
+  return el("div", {class:"row"}, el("label", {text: label, for: "w-" + key}), el("div", {}, ...parts));
+}
+function wizFolders() {
+  const form = el("div", {class:"form"}, el("h2", {text:"Choose your folders"}),
+    el("div", {class:"help", style:"color:var(--muted);margin-bottom:6px", text:"TaskWeave runs the coding agent inside one workspace folder and keeps each job under a jobs folder. Type a path, browse for one, or let TaskWeave create it."}));
+  if (wiz.notice) form.append(el("div", {class: "banner " + wiz.notice.kind}, ...wiz.notice.lines.map(l => el("div", {text: l}))));
+  if (wiz.errors._general) form.append(el("div", {class:"banner bad", text: wiz.errors._general}));
+  form.append(el("div", {class:"group"}, el("div", {class:"gh"}, el("span", {text:"Folders"})),
+    wizFolderRow("workspace", "Workspace", "The only folder the agent can read and, if you allow it later, change. A new empty folder is a good start."),
+    wizFolderRow("jobs_dir", "Jobs folder", "Where each job keeps its prompt, report and metadata."),
+    wizFolderRow("claude_bin", "Claude CLI (optional)", "Leave empty to use the claude command found on this computer.")));
+  const next = el("button", {class:"primary", text: wiz.busy ? "Checking…" : "Next: check the setup", onclick: wizRunChecks});
+  next.disabled = wiz.busy;
+  form.append(el("div", {class:"actions"}, next));
+  return form;
+}
+async function wizRunChecks() {
+  if (wiz.busy) return;
+  wiz.busy = true; wiz.errors = {}; wiz.notice = null; renderWizard();
+  const {ok, data} = await wizCall("POST", "/api/onboarding/check", {values: wizValues()});
+  wiz.busy = false;
+  if (!ok) {
+    wiz.errors = data.errors || {_general: data.error || "The setup could not be checked."};
+    wiz.step = 0; renderWizard();
+    return;
+  }
+  wiz.check = data; wiz.step = 1; renderWizard(); $("#detail").scrollTop = 0;
+}
+function wizChecks() {
+  const d = wiz.check, form = el("div", {class:"form"}, el("h2", {text:"Check the setup"}));
+  const worst = d.checks.filter(c => c.status === d.overall).map(c => c.title).join(", ");
+  form.append(el("div", {class: "banner " + {ok: "ok", warn: "warn", fail: "bad"}[d.overall],
+    text: d.overall === "ok" ? "Everything checked is ready." : d.overall === "warn" ? "Usable; take a look at: " + worst + "." : "Not ready: " + worst + "."}));
+  for (const c of d.checks) form.append(healthCard(c));
+  const again = el("button", {text: wiz.busy ? "Checking…" : "Check again", onclick: wizRunChecks});
+  const next = el("button", {class:"primary", text:"Next: test task", onclick: () => { wiz.test = null; wizGo(2); }});
+  again.disabled = wiz.busy; next.disabled = d.overall === "fail";
+  form.append(el("div", {class:"actions"}, el("button", {text:"Back", onclick: () => wizGo(0)}), again, next));
+  if (d.overall === "fail") form.append(el("div", {class:"help", style:"color:var(--muted);font-size:12px", text:"Fix the problems above, then check again."}));
+  return form;
+}
+async function wizStartTest() {
+  const {ok, data} = await wizCall("POST", "/api/onboarding/test", {values: wizValues()});
+  if (!ok && !(data && data.error === "A test is already running.")) {
+    wiz.test = {state: "done", result: {ok: false, retry: false, reason: data.error || "The test could not start.", reply: ""}};
+    renderWizard();
+    return;
+  }
+  wiz.test = {state: "running"}; renderWizard(); wizPoll();
+}
+function wizPoll() {
+  clearTimeout(wizTimer);
+  wizTimer = setTimeout(async () => {
+    if (view !== "setup" || !wiz || wiz.step !== 2) return;
+    const {ok, data} = await wizCall("GET", "/api/onboarding/test");
+    if (!ok) { wiz.test = {state: "done", result: {ok: false, retry: true, reason: data.error || "Lost contact with the control center.", reply: ""}}; renderWizard(); return; }
+    wiz.test = data; renderWizard();
+    if (data.state === "running") wizPoll();
+  }, 1500);
+}
+function wizTest() {
+  const sug = settingsData.onboarding, t = wiz.test, form = el("div", {class:"form"}, el("h2", {text:"Send a test task"}),
+    el("div", {class:"help", style:"color:var(--muted);margin-bottom:6px", text:`This sends one tiny read-only request with no tools to your signed-in coding agent and expects an exact reply. It spends a few cents of model usage (capped at $${sug.test_cost_usd}) and stops after ${sug.test_timeout_seconds} seconds.`}));
+  const running = t && t.state === "running", done = t && t.state === "done", r = done ? t.result : null;
+  if (running) form.append(el("div", {class:"banner", text:"Running the test… this usually takes under a minute."}));
+  if (r && r.ok) form.append(el("div", {class:"banner ok"}, el("div", {text:"Ready: the agent answered the test task."}), r.cli_version ? el("div", {class:"help", text:"Coding CLI " + r.cli_version}) : null));
+  if (r && !r.ok) form.append(el("div", {class:"banner bad"}, el("div", {text: r.retry ? "The test did not go through, but this looks temporary. Try again." : "The test failed."}),
+    r.reason ? el("div", {class:"help", text: r.reason}) : null));
+  const go = el("button", {class: r && r.ok ? "" : "primary", text: running ? "Running…" : r ? "Run the test again" : "Send the test task", onclick: wizStartTest});
+  go.disabled = running;
+  const actions = el("div", {class:"actions"}, el("button", {text:"Back", onclick: () => wizGo(1)}), go);
+  if (r && r.ok) actions.append(el("button", {class:"primary", text:"Next: connect a client", onclick: () => wizGo(3)}));
+  else if (r && !r.retry) actions.append(el("button", {text:"Continue without a passing test", onclick: () => wizGo(3)}));
+  form.append(actions);
+  return form;
+}
+function wizSnippet() {
+  const sug = settingsData.onboarding, name = wiz.saved;
+  const custom = settingsData.path !== sug.default_settings_path;
+  if (wiz.client === "claude") {
+    const args = ["--profile", name, ...(custom ? ["--config", settingsData.path] : []), "--transport", "stdio"];
+    return [JSON.stringify({mcpServers: {taskweave: {command: sug.taskweave_command, args}}}, null, 2),
+      "Add this under mcpServers in claude_desktop_config.json (Claude Desktop, Settings, Developer, Edit Config), then restart Claude Desktop."];
+  }
+  return ["taskweave --profile " + name + (custom ? " --config \"" + settingsData.path + "\"" : "") + " --transport http --port 8080",
+    "ChatGPT needs a public HTTPS address for the local endpoint 127.0.0.1:8080/mcp, so it needs a tunnel and a connector that you create yourself, plus TASKWEAVE_AUTH_TOKEN set to a secret of your own. TaskWeave does not automate that part yet; the README walks through it."];
+}
+async function wizSave() {
+  const name = wiz.name.trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(name)) { wiz.errors = {_name: "Use letters, digits, - and _ (up to 40)."}; renderWizard(); return; }
+  if (settingsData.profiles[name] && !confirm(`A profile named ${name} already exists. Replace its settings with these?`)) return;
+  wiz.errors = {};
+  const {ok, data} = await writeSettings("PUT", name, {values: wizValues()});
+  if (!ok) { wiz.errors = {_name: data.error || "Saving failed."}; renderWizard(); return; }
+  settingsData = data; fillFolderPicker(); wiz.saved = name; renderWizard();
+}
+function wizConnect() {
+  const form = el("div", {class:"form"}, el("h2", {text:"Save and connect a client"}));
+  if (!wiz.saved) {
+    const input = el("input", {type:"text", id:"w-name"});
+    input.value = wiz.name;
+    input.addEventListener("input", e => { wiz.name = e.target.value; });
+    form.append(el("div", {class:"group"}, el("div", {class:"gh"}, el("span", {text:"Profile"})),
+      el("div", {class:"row"}, el("label", {text:"Profile name", for:"w-name"}), el("div", {}, input,
+        wiz.errors._name ? el("div", {class:"err", text: wiz.errors._name}) : null,
+        el("div", {class:"help", text:"Saved to your settings file. You start the server with this name."})))));
+    form.append(el("div", {class:"actions"}, el("button", {text:"Back", onclick: () => wizGo(2)}), el("button", {class:"primary", text:"Save the profile", onclick: wizSave})));
+    return form;
+  }
+  const cmd = settingsData.launch[wiz.saved];
+  form.append(el("div", {class:"banner ok", text: `Profile ${wiz.saved} is saved.`}),
+    el("div", {class:"banner"}, el("div", {text:"Start the server with this command:"}), el("code", {class:"cmd", text: cmd}),
+      el("div", {class:"actions", style:"margin:8px 0 0"}, copyBtn(() => cmd))));
+  const tabs = el("div", {class:"actions", style:"margin-bottom:0"}, ...[["claude", "Claude Desktop"], ["chatgpt", "ChatGPT"]].map(([id, label]) =>
+    el("button", {class: wiz.client === id ? "primary" : "", text: label, onclick: () => { wiz.client = id; renderWizard(); }})));
+  const [snippet, note] = wizSnippet();
+  form.append(el("div", {class:"group"}, el("div", {class:"gh"}, el("span", {text:"Register TaskWeave with your client"})),
+    el("div", {class:"hb", style:"padding:10px 14px"}, tabs, el("pre", {class:"raw", style:"background:var(--code);border-radius:6px;margin-top:8px", text: snippet}),
+      el("div", {class:"actions", style:"margin:8px 0"}, copyBtn(() => snippet)), el("div", {class:"help", style:"color:var(--muted);font-size:12.5px", text: note}))));
+  form.append(el("div", {class:"actions"}, el("button", {class:"primary", text:"Open the control center", onclick: () => showView("jobs")}),
+    el("button", {text:"Review in Settings", onclick: () => showView("settings", wiz.saved)})));
+  return form;
+}
+function renderWizard() {
+  renderWizardSteps();
+  const body = [wizFolders, wizChecks, wizTest, wizConnect][wiz.step]();
+  $("#detail").replaceChildren(body);
+}
 /* ---- views ---- */
 async function showView(v, sub) {
   view = v;
   for (const b of document.querySelectorAll(".navb")) b.classList.toggle("on", b.dataset.view === v);
   $("#jobsbar").hidden = v !== "jobs";
+  if (v === "setup") {
+    await loadSettings();
+    history.replaceState(null, "", "#setup");
+    wizStart();
+    return;
+  }
   if (v === "health") {
     await loadSettings();
     const names = Object.keys(settingsData.profiles).sort();
@@ -685,6 +898,7 @@ setInterval(() => {
 }, 4000);
 const hashId = () => { const h = location.hash.slice(1); return /^[0-9a-f]{32}$/.test(h) ? h : null; };
 window.addEventListener("hashchange", () => {
+  if (CONTROL && location.hash.startsWith("#setup")) { if (view !== "setup") showView("setup"); return; }
   if (CONTROL && location.hash.startsWith("#settings")) { if (view !== "settings") showView("settings", location.hash.split("/")[1]); return; }
   if (CONTROL && location.hash.startsWith("#health")) { if (view !== "health") showView("health", decodeURIComponent(location.hash.split("/")[1] || "")); return; }
   const h = hashId();
@@ -696,8 +910,10 @@ if (CONTROL) {
   $("#nav").hidden = false;
   for (const b of document.querySelectorAll(".navb")) b.addEventListener("click", () => showView(b.dataset.view));
   $("#folder").addEventListener("change", e => { jobsProfile = e.target.value; selected = null; thread = null; showView("jobs"); });
-  const start = location.hash.match(/^#(settings|health)(?:\/(.*))?$/);
-  loadSettings().then(() => start ? showView(start[1], start[2] && decodeURIComponent(start[2])) : showView("jobs", hashId()));
+  const start = location.hash.match(/^#(settings|health|setup)(?:\/(.*))?$/);
+  // With no profile yet, the first thing to show is the setup wizard.
+  loadSettings().then(() => start ? showView(start[1], start[2] && decodeURIComponent(start[2]))
+    : (!Object.keys(settingsData.profiles).length && !settingsData.error && !hashId()) ? showView("setup") : showView("jobs", hashId()));
 } else {
   loadList().then(() => { const h = hashId(); if (h) select(h); else if (listData.threads.length) select(listData.threads[0].thread_id); });
 }

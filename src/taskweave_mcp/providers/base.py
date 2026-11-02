@@ -50,6 +50,8 @@ class ProviderCapabilities:
     # The adapter can let read_only jobs read the operator's data folders (Config.data_dirs)
     # and nothing else outside the workspace. Advertise only when verified with the real CLI.
     read_only_data_dirs: bool = False
+    # The adapter can run a job with no tools at all (used only by the first-run test task).
+    tool_free: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -65,6 +67,7 @@ class ProviderCapabilities:
             "enforces_cost_cap": self.enforces_cost_cap,
             "fallback_model": self.fallback_model,
             "read_only_data_dirs": self.read_only_data_dirs,
+            "tool_free": self.tool_free,
         }
 
 
@@ -147,6 +150,8 @@ class JobRequest:
     # Folders the job may read besides the workspace. Only ever set for read_only jobs on a
     # provider with ProviderCapabilities.read_only_data_dirs.
     data_dirs: tuple[Path, ...] = ()
+    # No tools at all (read_only only). Set by the first-run test task, never by an MCP client.
+    tool_free: bool = False
 
 
 @dataclass(frozen=True)

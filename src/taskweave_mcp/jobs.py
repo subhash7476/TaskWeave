@@ -644,6 +644,7 @@ class JobManager:
                 max_cost_usd=meta.get("max_cost_usd") if isinstance(meta.get("max_cost_usd"), (int, float)) else None,
                 fallback_model=meta.get("fallback_model") if valid_model_name(meta.get("fallback_model")) else None,
                 data_dirs=data_dirs,
+                tool_free=meta.get("tool_free") is True,
             )
             provider.validate(request, self.config)
         except permissions.ModeError as exc:
@@ -1248,7 +1249,11 @@ class JobManager:
         thread_id: str | None = None,
         effort: str | None = None,
         carry_context: bool = False,
+        tool_free: bool = False,
+        max_cost_usd: float | None = None,
     ) -> dict[str, Any]:
+        """Queue a job. ``tool_free`` and ``max_cost_usd`` are for the first-run test task only
+        (see onboarding); the MCP tools never pass them. ``max_cost_usd`` replaces the profile's cap."""
         try:  # validated before anything is created or launched
             mode = permissions.parse_mode(permission_mode)
             permissions.check_allowed(mode, self.config.max_permission_mode)
@@ -1282,8 +1287,18 @@ class JobManager:
             adapter = self.providers.get(provider_id)
         except ProviderError as exc:
             raise _provider_job_error(exc) from None
+        if tool_free and (
+            mode != permissions.READ_ONLY
+            or not adapter.descriptor().capabilities.tool_free
+        ):
+            raise JobError(
+                f"{adapter.spec.display_name} cannot run a job with no tools here.",
+                code="tool_free_unavailable",
+            )
         policy = self.policy(provider_id)
         model, effort = self._apply_policy(policy, model, effort, adapter.spec)
+        if max_cost_usd is not None:
+            policy = {**policy, "max_cost_usd": max_cost_usd}
         max_cost = self._cost_cap(policy, adapter.spec, provider_id)
         carry_from = None
         carry_chars = 0
@@ -1306,6 +1321,7 @@ class JobManager:
                 effort=effort,
                 max_cost_usd=max_cost,
                 fallback_model=policy["fallback_model"] if adapter.spec.fallback_model else None,
+                tool_free=tool_free,
             )
             request = adapter.validate(request, self.config)
         except ProviderError as exc:
@@ -1381,6 +1397,7 @@ class JobManager:
                     "carry_context_from": carry_from,
                     "carry_context_chars": carry_chars,
                     "carry_context_from_mode": carry_mode,
+                    **({"tool_free": True} if tool_free else {}),
                 }
                 try:
                     self._save(job_id)
