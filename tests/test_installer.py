@@ -273,7 +273,7 @@ def test_an_already_running_control_center_is_reused_not_started_twice(monkeypat
         server.listen()
         port = server.getsockname()[1]
         ti.open_control_center(Path("control"), Path("settings.toml"), port=port)
-    assert opened == [f"http://127.0.0.1:{port}/"]
+    assert opened == [f"http://127.0.0.1:{port}/#setup"]
 
 
 def test_control_center_is_started_detached_with_the_settings_file(monkeypatch):
@@ -286,7 +286,7 @@ def test_control_center_is_started_detached_with_the_settings_file(monkeypatch):
     monkeypatch.setattr(ti, "control_running", lambda port=ti.CONTROL_PORT: False)
     monkeypatch.setattr(ti.subprocess, "Popen", FakeProcess)
     ti.open_control_center(Path("control"), Path("settings.toml"), port=18765)
-    assert seen["cmd"] == ["control", "--config", "settings.toml", "--port", "18765"]
+    assert seen["cmd"] == ["control", "--config", "settings.toml", "--port", "18765", "--setup"]
     assert seen["kwargs"]["stdin"] == subprocess.DEVNULL
     assert ("creationflags" in seen["kwargs"]) == (os.name == "nt")
     assert seen["kwargs"].get("start_new_session", False) == (os.name != "nt")

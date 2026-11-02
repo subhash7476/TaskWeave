@@ -82,13 +82,14 @@ def build_command(
     mode: str = permissions.DEFAULT_MODE,
     allow_web: bool = False,
     stream: bool = False,
+    tool_free: bool = False,
 ) -> list[str]:
     """The full CLI invocation. Permissions come only from `mode` (validated by the caller).
 
     `stream` asks for one JSON event per line while the job runs (`--verbose` is required by the CLI
     for that format) instead of a single document at the end.
     """
-    policy = claude_policy.policy_for(mode, allow_web)
+    policy = claude_policy.policy_for(mode, allow_web, tool_free)
     output = ["--output-format", "stream-json", "--verbose"] if stream else ["--output-format", "json"]
     return [*launcher(claude_bin), "-p", prompt, *output, *policy.cli_flags]
 

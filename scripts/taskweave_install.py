@@ -262,7 +262,8 @@ def control_running(port: int = CONTROL_PORT) -> bool:
 
 
 def open_control_center(control: Path, settings: Path, port: int = CONTROL_PORT) -> None:
-    url = f"http://127.0.0.1:{port}/"
+    # A fresh install lands in the control center's first-run setup (folders, checks, test task).
+    url = f"http://127.0.0.1:{port}/#setup"
     if control_running(port):
         note(f"A control center is already running at {url}")
         webbrowser.open(url)
@@ -274,11 +275,11 @@ def open_control_center(control: Path, settings: Path, port: int = CONTROL_PORT)
     else:
         kwargs["start_new_session"] = True
     try:
-        subprocess.Popen([str(control), "--config", str(settings), "--port", str(port)], **kwargs)
+        subprocess.Popen([str(control), "--config", str(settings), "--port", str(port), "--setup"], **kwargs)
     except OSError as exc:
         raise InstallError(f"Could not start the control center: {exc}") from None
-    note(f"It opens in your browser at {url} (it keeps running in the background; stop it from Task Manager "
-         "or `taskweave-control` Ctrl+C in a terminal).")
+    note(f"It opens in your browser at {url.split('#')[0]} (it keeps running in the background; stop it from "
+         "Task Manager or `taskweave-control` Ctrl+C in a terminal).")
 
 
 def run_install(args: argparse.Namespace) -> int:

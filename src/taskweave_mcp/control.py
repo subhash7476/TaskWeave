@@ -26,8 +26,16 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import cancel_requests, health, settings, stream_output
-from .config import EFFORTS, ConfigError, jobs_dir_override, resolve_default_jobs_dir
+from . import cancel_requests, health, onboarding, settings, stream_output
+from .config import (
+    EFFORTS,
+    ENV_CLAUDE_BIN,
+    ENV_JOBS_DIR,
+    ENV_WORKSPACE,
+    ConfigError,
+    jobs_dir_override,
+    resolve_default_jobs_dir,
+)
 from .pathing import is_link_like, is_safe_regular_file
 from .permissions import MODES
 from .providers import catalog
@@ -93,6 +101,18 @@ def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, to
         name = request.path_params["name"]
         return name if settings.PROFILE_NAME_RE.fullmatch(name) else None
 
+    def prefill(profiles: dict[str, dict[str, Any]]) -> dict[str, str]:
+        """The wizard's starting values: the installer's starter profile when there is one."""
+        starter = profiles.get(onboarding.STARTER_PROFILE)
+        if not starter:
+            return {}
+        env = settings.profile_env(starter)
+        found = {
+            "workspace": env.get(ENV_WORKSPACE), "jobs_dir": env.get(ENV_JOBS_DIR),
+            "claude_bin": env.get(ENV_CLAUDE_BIN),
+        }
+        return {key: value for key, value in found.items() if value}
+
     def overview(profiles: dict[str, dict[str, Any]], error: str | None) -> dict[str, Any]:
         return {
             "path": str(settings_file),
@@ -106,6 +126,7 @@ def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, to
             "modes": list(MODES),
             "model_suggestions": [{"id": m, "label": label} for m, label in settings.MODEL_SUGGESTIONS],
             "default_jobs_dir": str(default_jobs_dir) if default_jobs_dir else None,
+            "onboarding": {**onboarding.suggestions(), "prefill": prefill(profiles)},
         }
 
     async def get_settings(request: Request) -> Response:
@@ -230,7 +251,87 @@ def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, to
         body = await run_in_threadpool(stream_output.tail, path, after)
         return _json({"streaming": True, "status": meta.get("status"), **body})
 
+    test_runner = onboarding.TestRunner()
+
+    async def candidate(request: Request) -> tuple[dict[str, Any] | None, Response | None]:
+        """The wizard's profile values from a JSON body, validated like a saved profile."""
+        body = await request.body()
+        if len(body) > MAX_BODY_BYTES:
+            return None, _json({"error": "request too large"}, 413)
+        try:
+            payload = json.loads(body)
+        except json.JSONDecodeError:
+            return None, _json({"error": "invalid JSON"}, 400)
+        raw = payload.get("values") if isinstance(payload, dict) else None
+        if not isinstance(raw, dict):
+            return None, _json({"error": "expected {\"values\": {...}}"}, 400)
+        values, errors = settings.normalize_profile(raw)
+        if not errors:
+            errors = settings.validate_profile(values)
+        if errors:
+            return None, _json({"error": "Fix the highlighted settings.", "errors": errors}, 422)
+        return values, None
+
+    async def onboarding_folders(request: Request) -> Response:
+        if (bad := token_guard(request)) is not None:
+            return bad
+        try:
+            return _json(await run_in_threadpool(onboarding.list_folders, request.query_params.get("path")))
+        except onboarding.OnboardingError as exc:
+            return _json({"error": str(exc)}, 400)
+
+    async def onboarding_create_folder(request: Request) -> Response:
+        if (bad := write_guard(request)) is not None:
+            return bad
+        try:
+            payload = json.loads(await request.body())
+        except json.JSONDecodeError:
+            return _json({"error": "invalid JSON"}, 400)
+        path = payload.get("path") if isinstance(payload, dict) else None
+        if not isinstance(path, str) or not path.strip() or len(path) > 1000:
+            return _json({"error": "expected {\"path\": \"...\"}"}, 400)
+        try:
+            return _json({"path": await run_in_threadpool(onboarding.create_folder, path.strip())})
+        except onboarding.OnboardingError as exc:
+            return _json({"error": str(exc)}, 400)
+
+    async def onboarding_check(request: Request) -> Response:
+        """Health checks for values that are not saved yet (the wizard's Checks step)."""
+        if (bad := write_guard(request)) is not None:
+            return bad
+        values, bad = await candidate(request)
+        if bad is not None:
+            return bad
+        report = await run_in_threadpool(
+            health.run_checks, settings.profile_env(values), kind="profile",
+            jobs_dir=settings.jobs_dir_for(values) or default_jobs_dir)
+        return _json({"target": {"kind": "profile", "name": None}, **report})
+
+    async def onboarding_start_test(request: Request) -> Response:
+        if (bad := write_guard(request)) is not None:
+            return bad
+        values, bad = await candidate(request)
+        if bad is not None:
+            return bad
+        jobs_dir = settings.jobs_dir_for(values) or default_jobs_dir
+        workspace = settings.profile_env(values).get(ENV_WORKSPACE)
+        if jobs_dir is None or not workspace:
+            return _json({"error": "Choose a workspace and a jobs folder first."}, 422)
+        if not test_runner.start(workspace, str(jobs_dir), values.get("claude_bin")):
+            return _json({"error": "A test is already running."}, 409)
+        return _json({"started": True}, 202)
+
+    async def onboarding_test_state(request: Request) -> Response:
+        if (bad := token_guard(request)) is not None:
+            return bad
+        return _json(test_runner.snapshot())
+
     routes = [
+        Route("/api/onboarding/folders", onboarding_folders, methods=["GET"]),
+        Route("/api/onboarding/folder", onboarding_create_folder, methods=["POST"]),
+        Route("/api/onboarding/check", onboarding_check, methods=["POST"]),
+        Route("/api/onboarding/test", onboarding_start_test, methods=["POST"]),
+        Route("/api/onboarding/test", onboarding_test_state, methods=["GET"]),
         Route("/api/jobs/{job_id}/cancel", cancel_job, methods=["POST"]),
         Route("/api/jobs/{job_id}/live", live_job, methods=["GET"]),
         Route("/api/health", get_health, methods=["GET"]),
@@ -253,6 +354,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--jobs-dir", help="jobs folder shown first (default: $TASKWEAVE_JOBS_DIR or the per-user default)")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-open", action="store_true", help="do not open a browser window")
+    p.add_argument("--setup", action="store_true", help="open the first-run setup page (used by the installer)")
     args = p.parse_args(argv)
 
     settings_file = settings.settings_path(override=args.config)
@@ -265,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         jobs_dir = None
-    url = f"http://127.0.0.1:{args.port}/"
+    url = f"http://127.0.0.1:{args.port}/" + ("#setup" if args.setup else "")
     print(f"Settings file: {settings_file}\nJobs folder: {jobs_dir or '(none)'}\nOpen {url}  (Ctrl+C to stop)",
           file=sys.stderr)
     if not args.no_open:

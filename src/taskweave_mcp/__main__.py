@@ -9,7 +9,7 @@ import logging
 import os
 import sys
 
-from . import __version__, health, httpapp, redaction, settings
+from . import __version__, health, httpapp, onboarding, redaction, settings
 from .config import ENV_PROFILE, Config, ConfigError, jobs_dir_override, load_config
 from .jobs import JobManager
 from .server import create_server
@@ -37,7 +37,31 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--config", default=argparse.SUPPRESS,
                         help="settings file to read profiles from")
     doctor.add_argument("--json", action="store_true", help="print the full report as JSON")
+    run_test = commands.add_parser(
+        "run-test",
+        help="run the first-run test task (read-only, no tools, a few cents) and print a JSON result",
+    )
+    run_test.add_argument("--workspace", required=True, help="the folder the agent works in")
+    run_test.add_argument("--jobs-dir", required=True, help="the jobs folder; the test uses a subfolder of it")
+    run_test.add_argument("--claude-bin", help="path to the Claude CLI (default: found on PATH)")
+    run_test.add_argument("--timeout", type=int, default=onboarding.DEFAULT_TIMEOUT,
+                          help="seconds before the test is stopped")
+    run_test.add_argument("--max-cost", type=float, default=onboarding.DEFAULT_MAX_COST_USD,
+                          help="spending cap in USD passed to the CLI")
     return p
+
+
+def run_run_test(args: argparse.Namespace) -> int:
+    """Run the onboarding test in this process and print one JSON line. Exit 0 only on a pass."""
+    if not 1 <= args.timeout <= 600 or not 0 < args.max_cost <= 5:
+        print(json.dumps({"ok": False, "status": "not_started", "reply": "", "cli_version": None,
+                          "retry": False,
+                          "reason": "--timeout is 1-600 seconds and --max-cost is above 0 and at most 5."}))
+        return 2
+    result = onboarding.run_test(
+        args.workspace, args.jobs_dir, args.claude_bin, args.timeout, args.max_cost)
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["ok"] else 1
 
 
 def run_doctor(args: argparse.Namespace) -> int:
@@ -100,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     if getattr(args, "command", None) == "doctor":
         return run_doctor(args)
+    if getattr(args, "command", None) == "run-test":
+        return run_run_test(args)
     try:
         config = load(args)
     except ConfigError as exc:
