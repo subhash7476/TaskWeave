@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PureWindowsPath
 
 from .pathing import is_link_like
@@ -423,3 +424,47 @@ def hint_for(text: object, version: object = None) -> str | None:
             return hint.text
     return None
 
+
+
+# ---------------------------------------------------------------- readiness and the first job (PR B2)
+
+def launcher_jobs_dir(text: object) -> str | None:
+    """The jobs folder a generated *variables* launcher sets, or None (the profile launcher has no such line:
+    TaskWeave reads its settings file, so the saved profile's folder is the one in use)."""
+    if not isinstance(text, str):
+        return None
+    for line in text[:_SCAN_LIMIT].splitlines():
+        match = re.fullmatch(r'set "TASKWEAVE_JOBS_DIR=(.*)"', line.strip())
+        if match:
+            return match.group(1).replace("%%", "%")
+    return None
+
+
+def same_folder(a: object, b: object) -> bool:
+    """Whether two Windows folder names are the same place, ignoring case, slash style and a trailing slash."""
+    if not isinstance(a, str) or not isinstance(b, str) or not a or not b:
+        return False
+    norm = [str(PureWindowsPath(x.replace("/", "\\"))).rstrip("\\").lower() for x in (a, b)]
+    return norm[0] == norm[1]
+
+
+def parse_since(value: object, *, now: datetime | None = None) -> datetime:
+    """A UTC time from an ISO-8601 string (``Z`` allowed), at most a few minutes ahead of ``now``. Raises
+    LauncherError, which the route turns into a 400."""
+    if not isinstance(value, str) or not 10 <= len(value.strip()) <= 40:
+        raise LauncherError("since must be an ISO-8601 time.")
+    text = value.strip()
+    if "T" not in text.upper():  # a bare date would mean midnight and sweep in older jobs
+        raise LauncherError("since must include a time.")
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        raise LauncherError("since must be an ISO-8601 time.") from None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    moment = moment.astimezone(timezone.utc)
+    if moment > (now or datetime.now(timezone.utc)) + timedelta(minutes=5):
+        raise LauncherError("since is in the future.")
+    return moment

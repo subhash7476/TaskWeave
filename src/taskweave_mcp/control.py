@@ -18,6 +18,7 @@ import secrets
 import sys
 import threading
 import webbrowser
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -621,7 +622,61 @@ def create_control_app(
             return _json({"error": str(exc)}, 422)
         return _json({**out, "written": True, "replaced": replaced})
 
+    async def connect_ready(request: Request) -> Response:
+        """Ask the tunnel client's health listener (loopback only, no proxy) whether it is ready. Advisory."""
+        if (bad := token_guard(request)) is not None or (bad := windows_only()) is not None:
+            return bad
+        folder = connect_folder(request.query_params.get("folder"))
+        existing = tunnel_checks.read_profile(
+            tunnel_setup.profile_dir_for(folder), tunnel_setup.DEFAULT_PROFILE) if folder else None
+        try:
+            port = tunnel_setup.validate_port(
+                request.query_params.get("port") or (existing or {}).get("port") or tunnel_setup.DEFAULT_HEALTH_PORT)
+        except tunnel_setup.LauncherError as exc:
+            return _json({"error": str(exc)}, 400)
+        result = await run_in_threadpool(tunnel_checks.readiness, port)
+        return _json({**result, "port": port})
+
+    async def connect_first_job(request: Request) -> Response:
+        """Jobs created after ``since`` in the jobs folder the launcher uses. Read-only; without ``since`` it only
+        returns the server's clock so the page can start watching from now."""
+        if (bad := token_guard(request)) is not None or (bad := windows_only()) is not None:
+            return bad
+        profiles, error = profiles_or_error()
+        name = request.query_params.get("profile") or ""
+        if error or name not in profiles:
+            return _json({"error": error or "Choose a saved profile first."}, 422)
+        env = settings.profile_env(profiles[name])
+        saved = env.get(ENV_JOBS_DIR)
+        folder = connect_folder(request.query_params.get("folder"))
+        launcher = folder / tunnel_setup.LAUNCHER_NAME if folder else None
+        used = None
+        if launcher is not None and launcher.is_file() and not is_link_like(launcher):
+            try:
+                used = tunnel_setup.launcher_jobs_dir(launcher.read_bytes()[:MAX_BODY_BYTES].decode("ascii", "replace"))
+            except OSError:
+                used = None
+        if used and saved and not tunnel_setup.same_folder(used, saved):
+            return _json({"error": "The launcher uses a different jobs folder than the saved profile, so a job "
+                                   "from ChatGPT would not appear here. Write the launcher again from this "
+                                   "profile (step 2), or choose the profile the launcher was made from."}, 409)
+        watched = used or saved
+        if not watched:
+            return _json({"error": "The profile has no jobs folder."}, 422)
+        raw = request.query_params.get("since")
+        now = datetime.now(timezone.utc)
+        if not raw:
+            return _json({"since": now.isoformat(), "jobs": [], "count": 0, "completed": False, "folder_ok": True})
+        try:
+            since = tunnel_setup.parse_since(raw, now=now)
+        except tunnel_setup.LauncherError as exc:
+            return _json({"error": str(exc)}, 400)
+        found = await run_in_threadpool(tunnel_checks.jobs_since, Path(watched), since)
+        return _json({**found, "since": since.isoformat()})
+
     routes = [
+        Route("/api/connect/ready", connect_ready, methods=["GET"]),
+        Route("/api/connect/first-job", connect_first_job, methods=["GET"]),
         Route("/api/connect/profile", connect_profile, methods=["POST"]),
         Route("/api/connect/start-script", connect_start_script, methods=["POST"]),
         Route("/api/connect", connect_state, methods=["GET"]),
