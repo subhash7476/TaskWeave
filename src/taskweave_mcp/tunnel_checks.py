@@ -1,0 +1,376 @@
+"""Process checks for the Connect page: prove a launcher, find the tunnel client, run its offline proxy.
+
+The control center runs only a short list of things here, always as an argument list and never through a
+shell: the generated launcher (through ``cmd.exe /d /c``, exactly as the tunnel client will), and the
+tunnel client the user pointed at with ``--version`` or ``dev proxy``. Children get an environment without
+keys, tokens or ``CONTROL_PLANE*`` variables. Every result is rebuilt field by field, redacted, scrubbed of
+host paths and capped (docs/architecture/tunnel-step-plan.md, sections 4.2 and 6).
+"""
+
+from __future__ import annotations
+
+import collections
+import ipaddress
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+from . import runner, tunnel_setup, verified_manifest
+from .pathing import is_link_like
+from .redaction import is_secret_name, redact, secret_values
+from .tool_names import TOOL_NAMES
+
+ALLOWED_SUFFIXES: tuple[str, ...] = ("", ".exe")
+CLIENT_STEM = "tunnel-client"
+MAX_TEXT = 400
+MAX_BODY_BYTES = 64_000
+MCP_HEADERS = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+INITIALIZE = {
+    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+    "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "check", "version": "0"}},
+}
+HANDSHAKE_LINES = (
+    json.dumps(INITIALIZE),
+    json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+)
+
+
+def child_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """This process's environment without anything that looks like a key, token or tunnel credential."""
+    out: dict[str, str] = {}
+    for name, value in (os.environ if base is None else base).items():
+        up = name.upper()
+        if is_secret_name(name) or up.startswith("CONTROL_PLANE") or up.startswith("OPENAI_"):
+            continue
+        out[name] = value
+    return out
+
+
+def _scrub(text: object, hide: Sequence[str] = ()) -> str:
+    text = text if isinstance(text, str) else ""
+    text = redact(text, secret_values())
+    for value in sorted({h for h in [*hide, str(Path.home())] if h and len(h) > 3}, key=len, reverse=True):
+        text = text.replace(value, "<path>")
+    text = " ".join(text.split())
+    return text if len(text) <= MAX_TEXT else text[: MAX_TEXT - 1] + "…"
+
+
+def _fail(reason: str, *, version: object = None, hide: Sequence[str] = (), **extra: Any) -> dict[str, Any]:
+    reason = _scrub(reason, hide)
+    return {"ok": False, "reason": reason, "hint": tunnel_setup.hint_for(reason, version), **extra}
+
+
+# ---------------------------------------------------------------- loopback requests
+
+def check_loopback_url(url: object) -> urllib.parse.SplitResult:
+    """The parsed URL, or raises ValueError unless it is plain http to this machine on a real port."""
+    if not isinstance(url, str) or len(url) > 300:
+        raise ValueError("not a URL")
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    try:
+        port = parts.port
+    except ValueError:
+        raise ValueError("bad port") from None
+    if parts.scheme != "http" or parts.username or parts.password:
+        raise ValueError("only plain http to this machine is allowed")
+    if host != "localhost":
+        try:
+            if not ipaddress.ip_address(host).is_loopback:
+                raise ValueError("not a loopback address")
+        except ValueError:
+            raise ValueError("not a loopback address") from None
+    if port is None or not 1024 <= port <= 65535:
+        raise ValueError("the port must be between 1024 and 65535")
+    return parts
+
+
+def loopback_request(
+    url: str, *, data: bytes | None = None, headers: dict[str, str] | None = None, timeout: float = 10.0,
+) -> tuple[int, str]:
+    """GET or POST to a loopback URL: no proxy (HTTP_PROXY and system proxies are ignored), no redirects,
+    body capped. Returns (status, body text). Connection errors raise OSError."""
+    check_loopback_url(url)
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):  # noqa: D102
+            return None
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+    request = urllib.request.Request(url, data=data, headers=headers or {}, method="POST" if data else "GET")
+    try:
+        with opener.open(request, timeout=timeout) as response:  # noqa: S310 - checked above
+            return response.status, response.read(MAX_BODY_BYTES).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(MAX_BODY_BYTES).decode("utf-8", "replace")
+    except urllib.error.URLError as exc:
+        raise OSError(str(exc.reason)) from None
+
+
+def _server_info(body: str) -> dict[str, Any] | None:
+    """``serverInfo`` from a JSON or event-stream reply to ``initialize``."""
+    for chunk in body.splitlines():
+        chunk = chunk.strip()
+        if chunk.startswith("data:"):
+            chunk = chunk[5:].strip()
+        if not chunk.startswith("{"):
+            continue
+        try:
+            info = json.loads(chunk).get("result", {}).get("serverInfo")
+        except (json.JSONDecodeError, AttributeError):
+            continue
+        if isinstance(info, dict):
+            return info
+    return None
+
+
+# ---------------------------------------------------------------- the launcher
+
+def prove_launcher(
+    argv: Sequence[str], *, log_path: Path | None = None, timeout: float = 60.0,
+    expected_tools: Sequence[str] = TOOL_NAMES, hide: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Start ``argv`` the way the tunnel client will and require exactly two MCP replies on stdout.
+
+    Sends ``initialize``, ``initialized`` and ``tools/list`` and keeps stdin open until both replies have
+    arrived (a server that sees end-of-input at once may exit before it answers the last request), waits a
+    moment for any extra output, then closes stdin. A different number of stdout lines means something other
+    than MCP messages reached stdout (or nothing started).
+    """
+    try:
+        proc = subprocess.Popen(
+            list(argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=child_env(), text=True, encoding="utf-8", errors="replace",
+        )
+    except OSError as exc:
+        return _fail(f"The launcher could not be started ({type(exc).__name__}).", hide=hide, lines=0)
+    out_lines: list[str] = []
+    err_lines: list[str] = []
+    got_two = threading.Event()
+    killed = False
+
+    def pump(stream, sink, count_to_two=False):
+        for line in stream:
+            sink.append(line)
+            if count_to_two and len([ln for ln in sink if ln.strip()]) >= 2:
+                got_two.set()
+
+    readers = [
+        threading.Thread(target=pump, args=(proc.stdout, out_lines, True), daemon=True),
+        threading.Thread(target=pump, args=(proc.stderr, err_lines), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        try:
+            proc.stdin.write("\n".join(HANDSHAKE_LINES) + "\n")
+            proc.stdin.flush()
+        except OSError:
+            pass  # it exited already; what it printed is judged below
+        deadline = time.monotonic() + timeout
+        while not got_two.is_set() and proc.poll() is None and time.monotonic() < deadline:
+            got_two.wait(0.05)
+        timed_out = not got_two.is_set() and proc.poll() is None
+        if got_two.is_set():
+            time.sleep(0.5)  # anything else the launcher prints shows up as an extra line
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=0.1 if timed_out else 10)
+        except subprocess.TimeoutExpired:
+            pass
+    finally:
+        if proc.poll() is None:
+            killed = True  # it did not exit when its input ended; that is not a failed proof
+            runner.terminate_tree_verified(proc.pid)
+        for reader in readers:
+            reader.join(timeout=2)
+    if timed_out:
+        return _fail("The launcher did not answer in time.", hide=hide, lines=0)
+    out, err = "".join(out_lines), "".join(err_lines)
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    log_tail = ""
+    if log_path is not None:
+        try:
+            log_tail = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+        except OSError:
+            pass
+    detail = _scrub(err or log_tail, hide)
+    if len(lines) != 2:
+        what = ("It printed nothing." if not lines else
+                f"It printed {len(lines)} lines instead of 2: something other than MCP replies reaches stdout "
+                "(an echo in the launcher?).")
+        if not lines:
+            what += " Read taskweave-stderr.log next to the launcher."
+        return _fail(f"{what} {detail}".strip(), hide=hide, lines=len(lines))
+    try:
+        first, second = (json.loads(ln) for ln in lines)
+    except json.JSONDecodeError:
+        return _fail("A line on stdout is not JSON, so the MCP client could not read it.", hide=hide, lines=2)
+    info = (first.get("result") or {}).get("serverInfo") if isinstance(first, dict) else None
+    tools = (second.get("result") or {}).get("tools") if isinstance(second, dict) else None
+    names = sorted(t.get("name") for t in tools if isinstance(t, dict)) if isinstance(tools, list) else []
+    if not isinstance(info, dict) or info.get("name") != "TaskWeave":
+        return _fail("The launcher started something that is not TaskWeave.", hide=hide, lines=2)
+    missing = sorted(set(expected_tools) - set(names))
+    extra = sorted(set(names) - set(expected_tools))
+    exited_badly = not killed and proc.returncode not in (0, None)
+    ok = not missing and not exited_badly
+    result: dict[str, Any] = {
+        "ok": ok, "lines": 2, "server_name": "TaskWeave",
+        "server_version": _scrub(info.get("version"), hide)[:40], "tools": len(names),
+        "tools_missing": missing, "tools_extra": extra, "reason": "", "hint": None,
+    }
+    if not ok:
+        result["reason"] = "Some tools are missing from the reply." if missing else "TaskWeave exited with an error."
+    return result
+
+
+# ---------------------------------------------------------------- the tunnel client
+
+def check_client_path(path: object) -> Path:
+    """A regular file named ``tunnel-client`` (or ``tunnel-client.exe``), not a link. Raises ValueError."""
+    if not isinstance(path, str) or not path.strip() or len(path) > 1000:
+        raise ValueError("Enter the full path of tunnel-client.exe.")
+    candidate = Path(path.strip().strip('"')).expanduser()
+    if not candidate.is_absolute():
+        raise ValueError("Use the full path, including the drive letter.")
+    if candidate.stem.lower() != CLIENT_STEM or candidate.suffix.lower() not in ALLOWED_SUFFIXES:
+        raise ValueError("The file must be named tunnel-client.exe (the one from the openai/tunnel-client release).")
+    if is_link_like(candidate) or not candidate.is_file():
+        raise ValueError("That file does not exist, or it is a link.")
+    return candidate
+
+
+def find_client(path: object = None) -> Path | None:
+    """The tunnel client: the given path (validated), else the first ``tunnel-client`` on PATH."""
+    if path:
+        return check_client_path(path)
+    found = shutil.which(CLIENT_STEM)
+    if found:
+        try:
+            return check_client_path(found)
+        except ValueError:
+            return None
+    return None
+
+
+def client_version(exe: Path, *, timeout: float = 15.0) -> dict[str, Any]:
+    """Run ``tunnel-client --version`` and say whether automation may use that version."""
+    hide = [str(exe)]
+    try:
+        done = subprocess.run(
+            [*runner.launcher(str(exe)), "--version"], capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=timeout, env=child_env(), stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {**_fail(f"tunnel-client could not be started ({type(exc).__name__}).", hide=hide),
+                **verified_manifest.assess(None)}
+    text = (done.stdout or done.stderr or "").strip().splitlines()
+    line = text[0] if text else ""
+    assessment = verified_manifest.assess(line)
+    return {"ok": done.returncode == 0 and assessment["version"] is not None, "reason": "", "hint": None,
+            "version_line": _scrub(line, hide)[:80], **assessment}
+
+
+def dev_proxy_proof(
+    exe: Path, mcp_command: str, *, version: object = None, duration: int = 60, timeout: float = 45.0,
+    post: Callable[..., tuple[int, str]] = loopback_request,
+) -> dict[str, Any]:
+    """Run ``tunnel-client dev proxy`` offline for ``mcp_command`` and send it an MCP ``initialize``.
+
+    It needs no key, tunnel or network. The proxy's reported URL is data, not an instruction: it is used only
+    if it is plain http to this machine. The proxy and its process tree are always stopped.
+    """
+    hide = [str(exe)]
+    argv = [*runner.launcher(str(exe)), "dev", "proxy", "--mcp-command", mcp_command, "--print-json",
+            "--duration", f"{int(duration)}s"]
+    try:
+        proc = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=child_env(), text=True, encoding="utf-8", errors="replace",
+        )
+    except OSError as exc:
+        return _fail(f"The proxy could not be started ({type(exc).__name__}).", hide=hide, version=version)
+    found: dict[str, Any] = {}
+    lines: list[str] = []
+    ready = threading.Event()
+
+    def read_stdout() -> None:
+        """Collect stdout until it holds a JSON object with ``mcp_url``. The object may be one line or
+        pretty-printed over several (0.0.19 prints it indented), so each new line is tried against the text
+        collected so far, from the first ``{``."""
+        assert proc.stdout is not None
+        buffer = ""
+        for line in proc.stdout:
+            lines.append(line)
+            if found:
+                continue
+            buffer += line
+            start = buffer.find("{")
+            if start < 0 or "mcp_url" not in buffer:
+                continue
+            try:
+                value = json.loads(buffer[start:])
+            except json.JSONDecodeError:
+                continue  # the object is not complete yet
+            if isinstance(value, dict) and "mcp_url" in value:
+                found.update(value)
+                ready.set()
+
+    err_tail: collections.deque[str] = collections.deque(maxlen=40)
+
+    def read_stderr() -> None:
+        """Drain stderr. The real client logs a great deal there (about 1.5 KB of start-up lines at once) and
+        blocks when the pipe is full, so it must be read even though only its tail is ever shown."""
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            err_tail.append(line)
+
+    threading.Thread(target=read_stdout, daemon=True).start()
+    threading.Thread(target=read_stderr, daemon=True).start()
+    try:
+        if not ready.wait(min(timeout, 20.0)):
+            # The tail of what the client logged says why (the start of its log is only start-up noise).
+            tail = " | ".join(line.strip() for line in list(err_tail)[-3:])
+            state = "It was still running." if proc.poll() is None else f"It exited with code {proc.returncode}."
+            return _fail(f"The proxy did not report an address. {state} {tail or ''.join(lines)}",
+                         hide=hide, version=version)
+        url = found.get("mcp_url")
+        try:
+            check_loopback_url(url)
+        except ValueError:
+            return _fail("The proxy reported an address that is not on this machine, so it was not used.",
+                         hide=hide, version=version)
+        deadline = time.monotonic() + max(5.0, timeout - 20.0)
+        status, body = 0, ""
+        while time.monotonic() < deadline:
+            try:
+                status, body = post(url, data=json.dumps(INITIALIZE).encode(), headers=MCP_HEADERS, timeout=15.0)
+                break
+            except OSError:
+                time.sleep(0.3)
+        info = _server_info(body) if status == 200 else None
+        if info and info.get("name") == "TaskWeave":
+            return {"ok": True, "reason": "", "hint": None, "server_name": "TaskWeave",
+                    "server_version": _scrub(info.get("version"), hide)[:40], "status": status}
+        reason = (f"The proxy answered {status}. {body}" if status else "The proxy did not answer.")
+        return _fail(reason, hide=hide, version=version, status=status)
+    finally:
+        runner.terminate_tree_verified(proc.pid)
+        try:
+            proc.communicate(timeout=5)
+        except Exception:  # best effort; the tree was already stopped
+            pass

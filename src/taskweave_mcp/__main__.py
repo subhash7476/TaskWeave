@@ -7,7 +7,10 @@ import dataclasses
 import json
 import logging
 import os
+import shutil
 import sys
+import tempfile
+from pathlib import Path
 
 from . import __version__, health, httpapp, onboarding, redaction, settings
 from .config import ENV_PROFILE, Config, ConfigError, jobs_dir_override, load_config
@@ -26,6 +29,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--profile", help=f"settings profile to use (default: ${ENV_PROFILE}; none: environment only)")
     p.add_argument("--config", help="settings file (default: $TASKWEAVE_CONFIG or the per-user taskweave.toml)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    p.add_argument(
+        "--setup-check", action="store_true",
+        help="stdio only: check the whole configuration and serve over a temporary jobs folder that is "
+             "deleted on exit, so a launcher can be proved without touching real job state",
+    )
     commands = p.add_subparsers(dest="command")
     doctor = commands.add_parser(
         "doctor",
@@ -126,6 +134,9 @@ def main(argv: list[str] | None = None) -> int:
         return run_doctor(args)
     if getattr(args, "command", None) == "run-test":
         return run_run_test(args)
+    if args.setup_check and args.transport != "stdio":
+        print("--setup-check works with --transport stdio only.", file=sys.stderr)
+        return 2
     try:
         config = load(args)
     except ConfigError as exc:
@@ -144,6 +155,14 @@ def main(argv: list[str] | None = None) -> int:
             logging.getLogger("taskweave_mcp").warning(
                 "Listening on non-loopback host %s. Put TLS (a tunnel or reverse proxy) in front of it.",
                 args.host)
+
+    check_dir: Path | None = None
+    if args.setup_check:
+        # Everything else in the configuration is the real one; only the jobs folder is thrown away, so
+        # no heartbeat, recovery or queued job of the real folder is touched.
+        check_dir = Path(tempfile.mkdtemp(prefix="taskweave-setup-check-"))
+        config = dataclasses.replace(config, jobs_dir=check_dir)
+        logging.getLogger("taskweave_mcp").warning("Setup check: using a temporary jobs folder.")
 
     try:
         manager = JobManager(config)
@@ -166,6 +185,8 @@ def main(argv: list[str] | None = None) -> int:
             create_server(manager).run(transport="stdio")
     finally:
         manager.close()
+        if check_dir is not None:
+            shutil.rmtree(check_dir, ignore_errors=True)
     return 0
 
 

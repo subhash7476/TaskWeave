@@ -17,5 +17,5 @@ set "TASKWEAVE_MAX_CONCURRENT=1"
 set "TASKWEAVE_JOB_TIMEOUT_SECONDS=1800"
 
 rem Startup errors and warnings (stderr) are appended to a log file next to this launcher.
-"%ROOT%venv\Scripts\taskweave.exe" --transport stdio 2>>"%ROOT%taskweave-stderr.log"
+"%ROOT%venv\Scripts\taskweave.exe" --transport stdio %* 2>>"%ROOT%taskweave-stderr.log"
 exit /b %ERRORLEVEL%

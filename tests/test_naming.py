@@ -189,7 +189,7 @@ def test_windows_launcher_template_matches_the_readme():
     assert lines[0] == "@echo off"
     # stdout carries the MCP protocol: the launcher must never print to it.
     assert not any(re.match(r"\s*echo\b", line, re.I) for line in lines[1:])
-    assert '"%ROOT%venv\\Scripts\\taskweave.exe" --transport stdio 2>>' in text
+    assert '"%ROOT%venv\\Scripts\\taskweave.exe" --transport stdio %* 2>>' in text
     assert 'set "TASKWEAVE_MAX_PERMISSION_MODE=read_only"' in text
     block = next(b for h, b in readme_code_blocks() if b.startswith("@echo off"))
     assert block == text.rstrip("\n")

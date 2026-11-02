@@ -26,7 +26,16 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import cancel_requests, health, onboarding, settings, stream_output
+from . import (
+    cancel_requests,
+    health,
+    onboarding,
+    settings,
+    stream_output,
+    tunnel_checks,
+    tunnel_setup,
+    verified_manifest,
+)
 from .config import (
     EFFORTS,
     ENV_CLAUDE_BIN,
@@ -39,6 +48,7 @@ from .config import (
 from .pathing import is_link_like, is_safe_regular_file
 from .permissions import MODES
 from .providers import catalog
+from .tool_names import TOOL_NAMES
 from .viewer import JOB_ID_RE, _headers, _meta, create_viewer_app, is_local_host
 
 TOKEN_HEADER = "X-TaskWeave-Token"
@@ -49,7 +59,10 @@ def _json(body: Any, status: int = 200) -> JSONResponse:
     return JSONResponse(body, status_code=status, headers=_headers())
 
 
-def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, token: str | None = None):
+def create_control_app(
+    settings_file: Path, default_jobs_dir: Path | None, *, token: str | None = None,
+    windows: bool | None = None,
+):
     settings_file = Path(settings_file)
     token = token or secrets.token_urlsafe(32)
 
@@ -326,7 +339,185 @@ def create_control_app(settings_file: Path, default_jobs_dir: Path | None, *, to
             return bad
         return _json(test_runner.snapshot())
 
+    # ---- Connect (ChatGPT through the OpenAI tunnel client): the machine side only, Windows only ----
+    is_windows = (os.name == "nt") if windows is None else windows
+    connect_lock = threading.Lock()
+
+    def taskweave_exe() -> str | None:
+        exe = onboarding.suggestions()["taskweave_command"]
+        return exe if Path(exe).is_absolute() and Path(exe).is_file() else None
+
+    def connect_folder(raw: object) -> Path | None:
+        if raw is None or raw == "":
+            return tunnel_setup.default_folder(taskweave_exe())
+        if not isinstance(raw, str) or len(raw) > 1000 or not Path(raw).expanduser().is_absolute():
+            return None
+        return Path(raw).expanduser()
+
+    async def json_body(request: Request) -> dict[str, Any] | Response:
+        body = await request.body()
+        if len(body) > MAX_BODY_BYTES:
+            return _json({"error": "request too large"}, 413)
+        try:
+            payload = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            return _json({"error": "invalid JSON"}, 400)
+        return payload if isinstance(payload, dict) else _json({"error": "expected a JSON object"}, 400)
+
+    def windows_only() -> Response | None:
+        if is_windows:
+            return None
+        return _json({"error": "This step is only available on Windows. See the README for other systems."}, 400)
+
+    async def connect_state(request: Request) -> Response:
+        if (bad := token_guard(request)) is not None:
+            return bad
+        folder = connect_folder(request.query_params.get("folder"))
+        exe = taskweave_exe()
+        return _json({
+            "windows": is_windows, "taskweave_exe": exe is not None, "folder": str(folder) if folder else None,
+            "launcher_name": tunnel_setup.LAUNCHER_NAME,
+            "launcher_exists": bool(folder and (folder / tunnel_setup.LAUNCHER_NAME).is_file()),
+            "profiles": sorted(profiles_or_error()[0]), "tools": list(TOOL_NAMES),
+            "manifest": verified_manifest.summary(),
+        })
+
+    async def connect_launcher(request: Request) -> Response:
+        """Generate (and, unless ``preview``, write) taskweave-stdio.cmd from a saved profile."""
+        if (bad := write_guard(request)) is not None or (bad := windows_only()) is not None:
+            return bad
+        payload = await json_body(request)
+        if isinstance(payload, Response):
+            return payload
+        profiles, error = profiles_or_error()
+        name = payload.get("profile")
+        if error or not isinstance(name, str) or name not in profiles:
+            return _json({"error": error or "Choose a saved profile first."}, 422)
+        folder = connect_folder(payload.get("folder"))
+        exe = taskweave_exe()
+        if folder is None:
+            return _json({"error": "Use a full folder path."}, 400)
+        if exe is None:
+            return _json({"error": "The taskweave command was not found next to this control center."}, 422)
+        values, env = profiles[name], settings.profile_env(profiles[name])
+        local = os.environ.get("LOCALAPPDATA")
+        try:
+            text = tunnel_setup.launcher_text(
+                taskweave_exe=exe, workspace=env.get(ENV_WORKSPACE), jobs_dir=env.get(ENV_JOBS_DIR),
+                claude_bin=env.get(ENV_CLAUDE_BIN),
+                max_permission_mode=values.get("max_permission_mode") or "read_only",
+                max_concurrent=values.get("max_concurrent") or 1,
+                timeout_seconds=values.get("job_timeout_seconds") or 1800,
+                profile=name, config_path=str(settings_file),
+                variant="profile" if payload.get("variant") == "profile" else "variables",
+                local_appdata=local,
+            )
+        except tunnel_setup.LauncherError as exc:
+            return _json({"error": str(exc)}, 422)
+        path = folder / tunnel_setup.LAUNCHER_NAME
+        warnings = []
+        jobs = env.get(ENV_JOBS_DIR)
+        if local and jobs and tunnel_setup.is_inside(jobs, local):
+            warnings.append("The jobs folder is under %LOCALAPPDATA%. A tunnel client started from the Microsoft "
+                            "Store version of PowerShell cannot see files there; choose another folder.")
+        try:
+            command = tunnel_setup.tunnel_command(str(path))
+        except tunnel_setup.LauncherError as exc:
+            return _json({"error": str(exc)}, 422)
+        out = {"text": text, "path": str(path), "tunnel_command": command, "warnings": warnings,
+               "exists": path.exists()}
+        if payload.get("preview") is True:
+            return _json({**out, "written": False})
+        try:
+            _, replaced = await run_in_threadpool(
+                tunnel_setup.write_launcher, folder, text, overwrite=payload.get("overwrite") is True)
+        except FileExistsError:
+            return _json({**out, "written": False, "error": "A launcher is already there. Replace it?"}, 409)
+        except tunnel_setup.LauncherError as exc:
+            return _json({"error": str(exc)}, 422)
+        return _json({**out, "written": True, "replaced": replaced, "exists": True})
+
+    async def connect_prove(request: Request) -> Response:
+        """Start the launcher the way the tunnel client will and require exactly two MCP replies."""
+        if (bad := write_guard(request)) is not None or (bad := windows_only()) is not None:
+            return bad
+        payload = await json_body(request)
+        if isinstance(payload, Response):
+            return payload
+        folder = connect_folder(payload.get("folder"))
+        launcher = folder / tunnel_setup.LAUNCHER_NAME if folder else None
+        if launcher is None or not launcher.is_file() or is_link_like(launcher):
+            return _json({"error": "Write the launcher first."}, 422)
+        if not connect_lock.acquire(blocking=False):
+            return _json({"error": "Another check is still running."}, 409)
+        try:
+            path = str(launcher).replace("\\", "/")
+            argv = ["cmd.exe", "/d", "/c", path, "--setup-check"]
+            result = await run_in_threadpool(
+                tunnel_checks.prove_launcher, argv, log_path=folder / tunnel_setup.LOG_NAME, hide=[str(folder)])
+        finally:
+            connect_lock.release()
+        return _json(result)
+
+    async def connect_client(request: Request) -> Response:
+        """Find the tunnel client (given path, else PATH) and read its version."""
+        if (bad := write_guard(request)) is not None or (bad := windows_only()) is not None:
+            return bad
+        payload = await json_body(request)
+        if isinstance(payload, Response):
+            return payload
+        try:
+            exe = tunnel_checks.find_client(payload.get("path") or None)
+        except ValueError as exc:
+            return _json({"error": str(exc)}, 400)
+        if exe is None:
+            return _json({"found": False})
+        if not connect_lock.acquire(blocking=False):
+            return _json({"error": "Another check is still running."}, 409)
+        try:
+            result = await run_in_threadpool(tunnel_checks.client_version, exe)
+        finally:
+            connect_lock.release()
+        return _json({"found": True, "path": str(exe), **result})
+
+    async def connect_dev_proxy(request: Request) -> Response:
+        """tunnel-client dev proxy, offline, in front of the launcher (with --setup-check)."""
+        if (bad := write_guard(request)) is not None or (bad := windows_only()) is not None:
+            return bad
+        payload = await json_body(request)
+        if isinstance(payload, Response):
+            return payload
+        try:
+            exe = tunnel_checks.find_client(payload.get("path") or None)
+        except ValueError as exc:
+            return _json({"error": str(exc)}, 400)
+        folder = connect_folder(payload.get("folder"))
+        launcher = folder / tunnel_setup.LAUNCHER_NAME if folder else None
+        if exe is None:
+            return _json({"error": "Choose the tunnel client first."}, 422)
+        if launcher is None or not launcher.is_file() or is_link_like(launcher):
+            return _json({"error": "Write the launcher first."}, 422)
+        if not connect_lock.acquire(blocking=False):
+            return _json({"error": "Another check is still running."}, 409)
+        try:
+            version = await run_in_threadpool(tunnel_checks.client_version, exe)
+            if not version.get("supported"):
+                return _json({"ok": False, "reason": version.get("note"), "hint": None, **{
+                    k: version.get(k) for k in ("version", "supported", "verified", "note")}}, 422)
+            command = tunnel_setup.tunnel_command(str(launcher), ("--setup-check",))
+            result = await run_in_threadpool(
+                tunnel_checks.dev_proxy_proof, exe, command, version=version.get("version_line"))
+        finally:
+            connect_lock.release()
+        return _json({**result, "version": version.get("version"), "verified": version.get("verified"),
+                      "note": version.get("note")})
+
     routes = [
+        Route("/api/connect", connect_state, methods=["GET"]),
+        Route("/api/connect/launcher", connect_launcher, methods=["POST"]),
+        Route("/api/connect/prove", connect_prove, methods=["POST"]),
+        Route("/api/connect/tunnel-client", connect_client, methods=["POST"]),
+        Route("/api/connect/dev-proxy", connect_dev_proxy, methods=["POST"]),
         Route("/api/onboarding/folders", onboarding_folders, methods=["GET"]),
         Route("/api/onboarding/folder", onboarding_create_folder, methods=["POST"]),
         Route("/api/onboarding/check", onboarding_check, methods=["POST"]),
