@@ -140,7 +140,7 @@
 <body>
 <header>
   <h1 id="title">TaskWeave Sessions</h1>
-  <nav id="nav" hidden><button class="navb on" data-view="jobs">Jobs</button><button class="navb" data-view="setup">Setup</button><button class="navb" data-view="settings">Settings</button><button class="navb" data-view="health">Health</button></nav>
+  <nav id="nav" hidden><button class="navb on" data-view="jobs">Jobs</button><button class="navb" data-view="setup">Setup</button><button class="navb" data-view="connect">Connect</button><button class="navb" data-view="settings">Settings</button><button class="navb" data-view="health">Health</button></nav>
   <span id="jobsbar" class="bar">
     <select id="folder" hidden title="Which jobs folder to show"></select>
     <input id="q" type="search" placeholder="Search prompts, reports, stderr, ids…  (press / to focus)">
@@ -849,7 +849,8 @@ function wizConnect() {
   const [snippet, note] = wizSnippet();
   form.append(el("div", {class:"group"}, el("div", {class:"gh"}, el("span", {text:"Register TaskWeave with your client"})),
     el("div", {class:"hb", style:"padding:10px 14px"}, tabs, el("pre", {class:"raw", style:"background:var(--code);border-radius:6px;margin-top:8px", text: snippet}),
-      el("div", {class:"actions", style:"margin:8px 0"}, copyBtn(() => snippet)), el("div", {class:"help", style:"color:var(--muted);font-size:12.5px", text: note}))));
+      el("div", {class:"actions", style:"margin:8px 0"}, copyBtn(() => snippet)), el("div", {class:"help", style:"color:var(--muted);font-size:12.5px", text: note}),
+      wiz.client === "chatgpt" ? el("div", {class:"actions"}, el("button", {text:"Open the Connect page", onclick: () => showView("connect")})) : null)));
   form.append(el("div", {class:"actions"}, el("button", {class:"primary", text:"Open the control center", onclick: () => showView("jobs")}),
     el("button", {text:"Review in Settings", onclick: () => showView("settings", wiz.saved)})));
   return form;
@@ -859,11 +860,163 @@ function renderWizard() {
   const body = [wizFolders, wizChecks, wizTest, wizConnect][wiz.step]();
   $("#detail").replaceChildren(body);
 }
+/* ---- connect to ChatGPT through the OpenAI tunnel client (control center only, Windows) ---- */
+let conn = null;
+async function connStart() {
+  const {ok, data} = await wizCall("GET", "/api/connect");
+  if (!ok) { $("#detail").replaceChildren(el("div", {class:"empty", text: data.error || "The Connect page could not load."})); return; }
+  const profiles = data.profiles || [];
+  conn = {info: data, profile: profiles.includes("taskweave") ? "taskweave" : (profiles[0] || ""), variant: "variables",
+          folder: data.folder || "", clientPath: "", busy: "", launcher: null, proof: null, client: null, offline: null, notice: null};
+  renderConnect();
+}
+function connSteps() {
+  const box = $("#list");
+  box.replaceChildren(el("div", {class:"count", text: "Connect to ChatGPT"}));
+  for (const [i, title] of ["Prepare on OpenAI", "Launcher", "Tunnel client"].entries()) {
+    box.append(el("div", {class:"prof", onclick: () => { const t = $("#conn-step-" + i); if (t) t.scrollIntoView({block:"start"}); }},
+      el("div", {}, el("b", {text: (i + 1) + ". " + title}))));
+  }
+}
+function connResult(r) {
+  if (!r) return null;
+  if (r.ok) return el("div", {class:"banner ok"}, el("div", {text: r.message || "Passed."}), r.note ? el("div", {class:"help", text: r.note}) : null);
+  return el("div", {class:"banner bad"}, el("div", {text: r.reason || r.error || "The check failed."}),
+    r.hint ? el("div", {class:"help", style:"color:var(--text)", text: "What to do: " + r.hint}) : null,
+    r.note ? el("div", {class:"help", text: r.note}) : null);
+}
+async function connRun(key, path, body, apply) {
+  if (conn.busy) return;
+  conn.busy = key; conn.notice = null; renderConnect();
+  const {ok, data} = await wizCall("POST", path, body);
+  conn.busy = "";
+  apply(ok, data);
+  renderConnect();
+}
+function connButton(label, key, onclick, cls) {
+  const b = el("button", {class: cls || "", text: conn.busy === key ? "Working…" : label, onclick});
+  b.disabled = !!conn.busy;
+  return b;
+}
+function connLauncherBody(extra) {
+  return Object.assign({profile: conn.profile, variant: conn.variant, folder: conn.folder}, extra || {});
+}
+function connPreview() {
+  connRun("preview", "/api/connect/launcher", connLauncherBody({preview: true}), (ok, d) => {
+    conn.launcher = ok ? {preview: d} : {error: d.error || "The launcher could not be generated."};
+  });
+}
+function connWrite(overwrite) {
+  connRun("write", "/api/connect/launcher", connLauncherBody({overwrite: overwrite === true}), (ok, d) => {
+    if (ok) { conn.launcher = {preview: d, written: true}; conn.info.launcher_exists = true; conn.proof = null; return; }
+    if (d && d.exists !== undefined && d.written === false && d.error) { conn.launcher = {preview: d, askReplace: true}; return; }
+    conn.launcher = {error: d.error || "The launcher could not be written."};
+  });
+}
+function connProve() {
+  connRun("prove", "/api/connect/prove", {folder: conn.folder}, (ok, d) => {
+    conn.proof = ok ? Object.assign({}, d, {message: "The launcher answered like TaskWeave should: two MCP replies and " + (d.tools || 0) + " tools."})
+                    : {ok: false, reason: d.error || "The launcher could not be checked."};
+  });
+}
+function connFindClient() {
+  connRun("client", "/api/connect/tunnel-client", {path: conn.clientPath.trim()}, (ok, d) => {
+    if (!ok) { conn.client = {ok: false, reason: d.error || "The tunnel client could not be checked."}; return; }
+    if (!d.found) { conn.client = {ok: false, reason: "tunnel-client was not found on this computer. Download it (step 1) and enter its full path."}; return; }
+    if (d.path && !conn.clientPath.trim()) conn.clientPath = d.path;
+    conn.client = Object.assign({message: "tunnel-client " + (d.version || "") + " found."}, d, {ok: d.ok && d.supported, reason: d.reason || d.note});
+  });
+}
+function connOffline() {
+  connRun("offline", "/api/connect/dev-proxy", {path: conn.clientPath.trim(), folder: conn.folder}, (ok, d) => {
+    conn.offline = Object.assign({message: "The tunnel client reached TaskWeave through your launcher, offline."}, ok ? d : {ok: false, reason: d.reason || d.error || "The offline check failed.", hint: d.hint, note: d.note});
+  });
+}
+function connCard(index, title, ...kids) {
+  return el("div", {class:"group", id: "conn-step-" + index}, el("div", {class:"gh"}, el("span", {text: (index + 1) + ". " + title})),
+    el("div", {class:"hb", style:"padding:10px 14px"}, ...kids));
+}
+function renderConnect() {
+  connSteps();
+  const info = conn.info, form = el("div", {class:"form"}, el("h2", {text:"Connect to ChatGPT"}),
+    el("div", {class:"help", style:"color:var(--muted);margin-bottom:6px", text:"ChatGPT reaches TaskWeave through the OpenAI tunnel client, which starts TaskWeave itself. This page prepares and checks the part on this computer. It cannot create the tunnel, supply your runtime key or create the connector in ChatGPT, and a green check here does not prove those."}));
+  if (!info.windows) {
+    form.append(el("div", {class:"banner warn", text:"These steps were verified on Windows only. On macOS and Linux follow the manual steps in the README."}));
+    $("#detail").replaceChildren(form);
+    return;
+  }
+  if (!info.taskweave_exe) form.append(el("div", {class:"banner warn", text:"The taskweave command was not found next to this control center, so a launcher cannot be generated. Install TaskWeave in its own virtual environment first."}));
+  const m = info.manifest;
+  form.append(connCard(0, "Prepare on OpenAI (nothing to check here)",
+    el("ul", {style:"margin:0 0 0 18px;padding:0"},
+      el("li", {text:"A tunnel in your OpenAI organization, and its tunnel ID."}),
+      el("li", {text:"A runtime API key for the tunnel client (never an admin key). It is never typed into this page."}),
+      el("li", {text:"The Tunnels Read + Use roles. A new role can take up to 30 minutes to take effect."}),
+      el("li", {text:"A ChatGPT plan and workspace that allow custom MCP connectors, with the tunnel associated with that workspace."}))));
+  const profile = el("select", {id:"conn-profile", onchange: e => { conn.profile = e.target.value; conn.launcher = null; }},
+    ...(info.profiles.length ? info.profiles : [""]).map(p => el("option", {value: p, text: p || "(save a profile in Setup first)"})));
+  profile.value = conn.profile;
+  const variant = el("select", {id:"conn-variant", onchange: e => { conn.variant = e.target.value; conn.launcher = null; renderConnect(); }},
+    el("option", {value:"variables", text:"Settings written into the launcher (most robust)"}),
+    el("option", {value:"profile", text:"Use the profile (model and effort changes apply live)"}));
+  variant.value = conn.variant;
+  const folder = el("input", {type:"text", id:"conn-folder"});
+  folder.value = conn.folder;
+  folder.addEventListener("input", e => { conn.folder = e.target.value; });
+  const launcher = [
+    el("div", {class:"row"}, el("label", {text:"Profile", for:"conn-profile"}), el("div", {}, profile)),
+    el("div", {class:"row"}, el("label", {text:"Launcher type", for:"conn-variant"}), el("div", {}, variant,
+      el("div", {class:"help", text:"The profile type needs a settings file outside %LOCALAPPDATA%, because a tunnel client started from the Microsoft Store PowerShell cannot see that folder."}))),
+    el("div", {class:"row"}, el("label", {text:"Folder", for:"conn-folder"}), el("div", {}, folder,
+      el("div", {class:"help", text:"Where " + info.launcher_name + " is written. Plain ASCII path; a launcher cannot hold other characters safely."}))),
+  ];
+  const l = conn.launcher;
+  const actions = el("div", {class:"actions"}, connButton("Preview", "preview", connPreview), connButton("Write the launcher", "write", () => connWrite(false), "primary"));
+  if (l && l.askReplace) actions.append(connButton("Replace the existing launcher (keeps a .bak)", "write", () => connWrite(true)));
+  if (info.launcher_exists) actions.append(connButton("Prove the launcher", "prove", connProve));
+  launcher.push(actions);
+  if (l && l.error) launcher.push(el("div", {class:"banner bad", text: l.error}));
+  if (l && l.askReplace) launcher.push(el("div", {class:"banner warn", text:"A launcher is already there."}));
+  if (l && l.preview) {
+    for (const w of l.preview.warnings || []) launcher.push(el("div", {class:"banner warn", text: w}));
+    if (l.written) launcher.push(el("div", {class:"banner ok", text: "Written: " + l.preview.path}));
+    launcher.push(el("pre", {class:"raw", style:"background:var(--code);border-radius:6px", text: l.preview.text}),
+      el("div", {class:"help", style:"color:var(--muted)", text:"The tunnel client takes this command (forward slashes are required, because it splits the command like a Unix shell):"}),
+      el("code", {class:"cmd", text: l.preview.tunnel_command}), el("div", {class:"actions", style:"margin:8px 0"}, copyBtn(() => l.preview.tunnel_command)));
+  }
+  const proof = connResult(conn.proof);
+  if (proof) launcher.push(proof);
+  launcher.push(el("div", {class:"help", style:"color:var(--muted)", text:"Proving starts the launcher exactly as the tunnel client will, with --setup-check, so your real jobs folder is not touched, and expects exactly two MCP replies."}));
+  form.append(connCard(1, "Launcher", ...launcher));
+  const path = el("input", {type:"text", id:"conn-client", placeholder:"C:\\TaskWeave\\tunnel-client\\tunnel-client.exe"});
+  path.value = conn.clientPath;
+  path.addEventListener("input", e => { conn.clientPath = e.target.value; });
+  const clientKids = [
+    el("div", {class:"help", style:"color:var(--muted);margin-bottom:6px", text:"Download the full tunnel-client zip for Windows from the openai/tunnel-client releases page, extract it, and compare its SHA-256 with the one GitHub shows. TaskWeave never downloads or starts it on its own. Checked versions: " + m.verified.join(", ") + "; at least " + m.floor + " is needed."}),
+    el("div", {class:"row", style:"padding:0 0 6px"}, el("label", {text:"tunnel-client.exe", for:"conn-client"}), el("div", {}, path)),
+    el("div", {class:"actions"}, connButton("Find and check the version", "client", connFindClient),
+      connButton("Offline check through the launcher", "offline", connOffline)),
+  ];
+  const c = connResult(conn.client);
+  if (c) clientKids.push(c);
+  const o = connResult(conn.offline);
+  if (o) clientKids.push(o);
+  clientKids.push(el("div", {class:"help", style:"color:var(--muted)", text:"The offline check runs tunnel-client dev proxy: no key, no tunnel and no network. The next steps (tunnel profile, starting the tunnel, the connector) are still done by hand from the README for now."}));
+  form.append(connCard(2, "Tunnel client", ...clientKids));
+  $("#detail").replaceChildren(form);
+}
+
 /* ---- views ---- */
 async function showView(v, sub) {
   view = v;
   for (const b of document.querySelectorAll(".navb")) b.classList.toggle("on", b.dataset.view === v);
   $("#jobsbar").hidden = v !== "jobs";
+  if (v === "connect") {
+    await loadSettings();
+    history.replaceState(null, "", "#connect");
+    await connStart();
+    return;
+  }
   if (v === "setup") {
     await loadSettings();
     history.replaceState(null, "", "#setup");
@@ -898,6 +1051,7 @@ setInterval(() => {
 }, 4000);
 const hashId = () => { const h = location.hash.slice(1); return /^[0-9a-f]{32}$/.test(h) ? h : null; };
 window.addEventListener("hashchange", () => {
+  if (CONTROL && location.hash.startsWith("#connect")) { if (view !== "connect") showView("connect"); return; }
   if (CONTROL && location.hash.startsWith("#setup")) { if (view !== "setup") showView("setup"); return; }
   if (CONTROL && location.hash.startsWith("#settings")) { if (view !== "settings") showView("settings", location.hash.split("/")[1]); return; }
   if (CONTROL && location.hash.startsWith("#health")) { if (view !== "health") showView("health", decodeURIComponent(location.hash.split("/")[1] || "")); return; }
@@ -910,7 +1064,7 @@ if (CONTROL) {
   $("#nav").hidden = false;
   for (const b of document.querySelectorAll(".navb")) b.addEventListener("click", () => showView(b.dataset.view));
   $("#folder").addEventListener("change", e => { jobsProfile = e.target.value; selected = null; thread = null; showView("jobs"); });
-  const start = location.hash.match(/^#(settings|health|setup)(?:\/(.*))?$/);
+  const start = location.hash.match(/^#(settings|health|setup|connect)(?:\/(.*))?$/);
   // With no profile yet, the first thing to show is the setup wizard.
   loadSettings().then(() => start ? showView(start[1], start[2] && decodeURIComponent(start[2]))
     : (!Object.keys(settingsData.profiles).length && !settingsData.error && !hashId()) ? showView("setup") : showView("jobs", hashId()));
