@@ -343,8 +343,11 @@ def dev_proxy_proof(
     threading.Thread(target=read_stderr, daemon=True).start()
     try:
         if not ready.wait(min(timeout, 20.0)):
-            err = "".join(err_tail)[-1500:] if proc.poll() is not None else ""
-            return _fail(f"The proxy did not report an address. {err or ''.join(lines)}", hide=hide, version=version)
+            # The tail of what the client logged says why (the start of its log is only start-up noise).
+            tail = " | ".join(line.strip() for line in list(err_tail)[-3:])
+            state = "It was still running." if proc.poll() is None else f"It exited with code {proc.returncode}."
+            return _fail(f"The proxy did not report an address. {state} {tail or ''.join(lines)}",
+                         hide=hide, version=version)
         url = found.get("mcp_url")
         try:
             check_loopback_url(url)

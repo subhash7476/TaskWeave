@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 import shutil
+import socketserver
 import sys
 import threading
 import time
@@ -69,9 +70,15 @@ def test_other_urls_are_refused(url):
         tunnel_checks.check_loopback_url(url)
 
 
+class QuietServer(http.server.ThreadingHTTPServer):
+    def server_bind(self):  # skip the resolver lookup of this machine's name (slow on some macOS runners)
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class Server:
     def __init__(self, handler):
-        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.httpd = QuietServer(("127.0.0.1", 0), handler)
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 

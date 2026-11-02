@@ -18,6 +18,7 @@ JSON) | other_server (the reply names a different server).
 import json
 import os
 import shlex
+import socketserver
 import subprocess
 import sys
 import threading
@@ -29,6 +30,15 @@ INITIALIZE = {
     "jsonrpc": "2.0", "id": 1, "method": "initialize",
     "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub", "version": "0"}},
 }
+
+
+class QuietServer(ThreadingHTTPServer):
+    """HTTPServer.server_bind asks the resolver for this machine's full name, which can take many seconds on
+    a macOS runner; nothing here needs the name, so bind without it."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def start_child(command: str):
@@ -90,7 +100,7 @@ def main() -> int:
             # blocks once an undrained pipe is full. Fill well past a 64 KB pipe buffer.
             sys.stderr.write("[Fx] PROVIDE\tsomething <= github.com/openai/tunnel-client/pkg/app\n" * 2500)
             sys.stderr.flush()
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(command, mode))
+        server = QuietServer(("127.0.0.1", 0), make_handler(command, mode))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         port = server.server_address[1]
         indent = 2 if os.environ.get("FAKE_TC_JSON", "pretty") == "pretty" else None
