@@ -1,0 +1,147 @@
+# Stage 3, PR B: tunnel profile, start script, readiness, first-job watcher
+
+Status: plan for independent review, no code written. Parent plan: [`tunnel-step-plan.md`](tunnel-step-plan.md) (sections 3, 4.1 to 4.5, 6). PR A (PR 24, merged as 899b119) delivered the launcher, `--setup-check`, launcher proof, tunnel-client discovery and the offline `dev proxy` check.
+
+This document narrows the parent plan's PR B scope into something reviewable, says what is **not known** and how each unknown gets resolved before code depends on it, and lists the questions the reviewer is asked to answer.
+
+## 1. Goal
+
+After PR A the Connect page can prove that a tunnel client, started offline, reaches TaskWeave through the generated launcher. PR B closes the machine side: create the tunnel profile, give the user a start script that keeps the runtime key out of TaskWeave, show live readiness, and show the first real job arriving from ChatGPT. When PR B is done the only things the user does outside TaskWeave are the OpenAI-side steps (tunnel, key, roles, connector) that no check can reach.
+
+## 2. Proposal: split into B1 and B2
+
+Recommendation: two PRs, because their risk is different.
+
+| | B1: profile and start script | B2: readiness and first-job watcher |
+|---|---|---|
+| New behavior | Runs the third-party `init` and `profiles list`; writes two files; shows the tunnel command and key handling | Polls one loopback URL; reads the jobs folder read-only; UI states |
+| Risk | Third-party executable with a new argument list; file writes; key handling | Loopback networking; correctness of "first job after ready" |
+| Needs real tunnel-client facts | `init`, `profiles list`, `listen_addr`, `doctor`, stdio failure policy | `/readyz` (cannot be exercised offline, see 4.1) |
+| Leaves the product | Working: a user can create the profile and start script, then follow the README for the rest | Working: readiness and watcher are additive |
+
+The parent plan's decision 9 said "two PRs: A and B". Splitting B changes that count to three, and the reviewer should say whether that is wanted or whether B should be one PR.
+
+## 3. Facts that are not known yet, and how they get resolved
+
+PR B depends on tunnel-client behavior that was verified only on 0.0.17 and 0.0.18, from the README's manual run. 0.0.19 is verified for `--version` and `dev proxy` only. Code must not be written against a guess. The first task of B1 is a **fact-finding step**, run against the newest official tunnel-client release, whose results are written into the manifest and this plan before any code depends on them.
+
+Each item below states what is unknown, how it is checked, and what the plan does if the answer is bad.
+
+| # | Unknown | How it is checked | Offline? | If the answer is bad |
+|---|---|---|---|---|
+| F1 | Exact `init` argument list on the newest version, the path of the file it writes, and whether it refuses to overwrite | Run `init` into a throwaway `%APPDATA%` (set `APPDATA` for the child to a scratch folder), with a fake tunnel ID | yes | Fall back to documenting `init` as a manual step; B1 ships the start script only |
+| F2 | What the generated profile says about the runtime key (a variable name, a `file:` form, nothing) | Read the generated file from F1 | yes | The start script must set whatever the file names; if it names nothing, the script sets `CONTROL_PLANE_API_KEY` as in the README. Do not guess: the answer decides the start script |
+| F3 | `listen_addr` line shape | Same file | yes | Ask the user for the port (parent plan, section 4.2.4) |
+| F4 | `profiles list` output shape | Run in the scratch `APPDATA` | yes | Detect an existing profile by checking for the file path from F1 instead |
+| F5 | Whether `MCP_STDIO_FAILURE_POLICY=exit` makes a failing stdio child end the client, and whether `dev proxy` honors it | Run `dev proxy` in front of a launcher that exits immediately, with and without the variable | yes | If `dev proxy` ignores it, the broken-launcher proof moves to the manual checklist and the start script still sets it |
+| F6 | `/readyz` and `/healthz` behavior | **Cannot be checked offline.** They exist only while `tunnel-client run` runs, which needs a real key and reaches OpenAI | **no** | See 4.1 |
+| F7 | `doctor --profile P --explain` output and its `RESULT fail` marker on the newest version | Run `doctor` against the F1 profile with no key set (a guaranteed, harmless failure, which is also what a user sees without a key) | yes | The start script stops on a nonzero exit code only, and prints the output unchanged |
+
+Running F1 to F5 and F7 means downloading and running the unsigned third-party release. As in PR A: the owner is asked first, the zip's SHA-256 is compared to GitHub's digest, it is extracted into its own empty folder, run only with a scratch `APPDATA`, no network use is intended, and the folder is deleted afterwards. The owner's OK is requested **each time**, and the plan does not assume it.
+
+## 4. Design
+
+### 4.1 The readiness endpoint cannot be verified without the user's credentials
+
+`/readyz` is served by the running tunnel client. Exercising it for real needs a real tunnel, key and network. Neither CI nor the maintainer's offline fact-finding can do it. Decisions:
+
+1. The code treats `/readyz` as **advisory**: `200` with body `ready` is shown as green; connection refused as "the tunnel client is not running"; anything else as "not ready yet, here is what it returned (capped)". Nothing is ever concluded from a non-200 other than "not ready yet".
+2. The manifest row for `/readyz` stays at 0.0.17 and 0.0.18 and is **not** extended to the newest version by this PR. A test keeps that gap pinned, as PR A did for 0.0.19.
+3. The README's checklist gets a manual item: with a real tunnel and key, confirm green on the newest version, and update the manifest when done. This is the only place the endpoint is truly exercised.
+4. The first-job watcher (4.3) is the real end-to-end evidence and does not depend on `/readyz`: it can be started by the user without readiness (a "watch for a job now" button), so a wrong readiness assumption cannot block the user.
+
+### 4.2 B1: profile and start script
+
+**Profile creation** (`POST /api/connect/profile`, Windows only, write guard, one operation at a time):
+
+- Inputs: tunnel ID (validated by `validate_tunnel_id`), profile name (fixed default `taskweave`; if a field is offered it must match `^[a-z0-9][a-z0-9_-]{0,31}$`).
+- Runs `tunnel-client profiles list` first. If the profile exists: report it and **never** pass `--force`. Reuse is the default.
+- Otherwise runs the F1-verified `init` argument list, built from fixed strings plus the validated tunnel ID, profile name and `tunnel_command(launcher)` (the same single-source command PR A uses, without `--setup-check`). No shell. Child environment from `child_env`, which drops keys, tokens, `OPENAI_*` and `CONTROL_PLANE*`.
+- `init` writes under the tunnel client's own directory (`%APPDATA%\tunnel-client`), not under the folder the user chose. The parent plan's guardrail 7 ("nothing written outside the one folder the user chose") therefore needs an explicit exception: that file is written by the tunnel client, not by TaskWeave, and only through `init`. The reviewer should say whether that wording is acceptable.
+- The tunnel ID is configuration, not a secret, but is treated as private: never logged, never in an error message (scrubbed with `_scrub`), never written to TaskWeave's own settings. The page holds it in memory for the session so the connector step can show it for copying; reloading the page asks again. This is deliberate, to keep TaskWeave from becoming a second place the ID lives.
+- Result fields rebuilt by name: `created` or `exists`, profile name, profile path (shown relative to `%APPDATA%` form), the port from the F3 line scan or `null`, the tunnel-client version and `verified`.
+
+**Start script** (`POST /api/connect/start-script`, preview and write, same guard and file-writer rules as the launcher):
+
+- Two files with fixed names in the chosen folder: `taskweave-tunnel.ps1` and `taskweave-tunnel.cmd` (a one-line wrapper that runs the `.ps1` with `-NoProfile -ExecutionPolicy Bypass -File`, because a user double-clicking a `.ps1` would otherwise get nothing). Same writer as the launcher: fixed names, no overwrite without confirm, `.bak`, links refused, ASCII with CRLF.
+- Script content, in order:
+  1. Set `MCP_STDIO_FAILURE_POLICY=exit` for this process (the environment variable only; never the flag or YAML key).
+  2. Obtain the key. `env:` mode: prompt with `Read-Host -AsSecureString` and convert in memory with `[System.Net.NetworkCredential]`, which works in Windows PowerShell 5.1 and PowerShell 7 (the README's `-MaskInput` is 7 only). Set the variable named by F2 for this process only. `file:` mode: no prompt, and TaskWeave never reads the file. The file path is validated only as a syntactically safe absolute path.
+  3. Run `doctor --profile <name> --explain` (F7); stop with a clear message on failure.
+  4. Run `run --profile <name>`.
+- The key never appears in any generated text, on any command line, in a file, or in the output. A test asserts this by generating the script with a sentinel string as the "key" and the key-source value and checking the sentinel is absent.
+- The script prints a plain line telling the user to leave the window open, and what the exit policy means.
+- The script path with spaces is quoted; `%`, quotes and non-ASCII paths follow the launcher's refusal rules.
+
+**Page:** Connect steps 4 and 5 from the parent plan become real: tunnel ID field, key-source choice with the reason for each, *Create profile*, *Write start script*, then the instructions.
+
+### 4.3 B2: readiness and the first-job watcher
+
+**Readiness** (`GET /api/connect/ready?port=N`):
+
+- Loopback only, fixed path `/readyz`, port an integer 1024 to 65535, the default taken from the profile scan or 8080. Reuses `loopback_request` (no proxy handler, no redirects, capped body), so `HTTP_PROXY` cannot divert it.
+- The route returns a rebuilt `{state: ready | not_ready | down | error, status, reason}`; the page polls every two seconds only while the Connect page is visible and the tab is foregrounded, and stops otherwise.
+- The control center makes no request of its own to anything but loopback (parent guardrail 5, unchanged).
+
+**First-job watcher** (`GET /api/connect/first-job?since=<iso>`):
+
+- "First job after" means a job whose `created_at` is later than the moment the user pressed *Watch*, **not** the moment `/readyz` turned green. This removes the dependency on readiness (4.1.4) and avoids missing a job created in the gap between the two.
+- Reads the jobs folder read-only through the existing thread/job listing helpers; it never opens a job's output. It returns only fields it rebuilds: job id (or a short prefix), status, created time, and the mode the job ran in. No prompt text and no result text are relayed.
+- A job created by the wizard's test task, by `taskweave run-test`, by the Claude Desktop path or by the user's own `curl` would also satisfy "a job arrived". The page therefore says plainly that a job in the folder shows that **something** submitted a job; it counts as ChatGPT-through-the-tunnel only if the user ran the Step 5 prompt from ChatGPT. This is a limit of the evidence, stated in the UI, not hidden. (The `onboarding-test` subfolder is already ignored by the listing, so wizard tests do not trigger it.)
+- Refuses with an explanation when the launcher's jobs folder and the folder being watched differ (parent plan, 4.3), by comparing the launcher's `TASKWEAVE_JOBS_DIR` line (read from the generated file, which TaskWeave itself wrote) with the profile's.
+- A completed job ends the journey; failed, timed-out and cancelled jobs are shown as what they are and the watcher keeps waiting for a later one.
+
+### 4.4 Manifest, README, CLAUDE.md
+
+- `verified_manifest.py` gains the newest verified version for exactly the surfaces F1 to F5 and F7 touched; `/readyz` and the full stdio-restart-through-`run` behavior stay unextended. The existing test that pins the 0.0.19 gap is updated to the new, smaller gap, in the same PR.
+- README: Steps 2, 3c to 3g and 5 each get a "or use Connect" line; the verified paragraph, the "tunnel client shuts itself down" sentence in Step 3g and the `exit status 2` row are updated with what F5 actually showed. A manual checklist item is added for `/readyz` and the wrong-key case.
+- CLAUDE.md "Current modules": `tunnel_setup.py` additions, the start-script rule (never contains or reads the key), and the watcher's read-only rule.
+
+## 5. Tests
+
+- **Everywhere:** the start script text for both key sources against exact expected text; the sentinel test (the key never appears); path edge cases (space, `%`, `&`, parentheses, UNC and non-ASCII refusals); the profile-name and tunnel-ID validators; the writer rules (fixed names, `.bak`, no overwrite without confirm, links refused) for the two new files; the manifest and README agreement test with the new version; the hint table for the new signatures (F5, F7).
+- **Control-center routes, stubbed tunnel client** (`tests/fake_tunnel_client.py` gains `init`, `profiles list`, `doctor`, shaped by what F1 to F7 actually showed, never by this plan's guesses): guards on every new route; `init` argument list asserted exactly; no `--force`; existing profile reused; one operation at a time; child environment stripped of key-like variables (a test sets `CONTROL_PLANE_API_KEY` and `OPENAI_API_KEY` in the parent and the stub reports what it received); tunnel ID absent from every response and log line that is not the intended echo; readiness against a local stub server for 200, 503, refused and a hostile port; a proxy environment variable not diverting the request; the watcher with job folders written by the test, including a job created before *Watch*, one wizard test job, and one failed job followed by a completed one.
+- **Windows-only, local:** the start script through a real PowerShell (5.1 and 7 if both exist): the `.cmd` wrapper runs, the prompt path is exercised by piping a sentinel, and the child receives `MCP_STDIO_FAILURE_POLICY=exit`. Run on 3.10, 3.12 and 3.13 with results posted per the CI policy.
+- **Page:** the inline-script guard and a browser click-through on a throwaway settings file, stubbed tunnel client and a scratch home folder (the PR A trap: tests must never write into the real home folder).
+- **Manual, needs real OpenAI credentials, not done by this PR:** the full flow with a deliberately wrong key; `/readyz` green on the newest version; the first-job watcher turning green after the Step 5 prompt from ChatGPT.
+
+## 6. Safety checklist for this PR
+
+1. The runtime key is not a parameter of any route, is never read by TaskWeave, never appears in generated text, logs or responses, and the sentinel test proves the generator side.
+2. The control center runs only the allow-listed invocations: `--version`, `profiles list`, `init`, `dev proxy` (and `doctor`/`run` only inside the generated script, run by the user). It never starts `run`.
+3. Every child environment comes from `child_env`.
+4. Output is capped, redacted and rebuilt field by field. Tunnel client output is data, not instructions.
+5. The watcher never relays prompts or results.
+6. No download by the product. The fact-finding download is a maintainer action done under the owner's per-time approval, not product behavior.
+7. The control center is still never exposed through a tunnel; the page repeats that the tunnel client's own `/ui` page must stay on loopback.
+
+## 7. Risks
+
+- **Real behavior differs from the plan.** Mitigation: F1 to F7 are resolved first, results written into this document, and tests are shaped by observed output.
+- **`/readyz` shape changed in a newer release.** Mitigation: advisory only (4.1), manifest gap pinned, manual item.
+- **The watcher over-claims.** Mitigation: the UI says what the evidence is.
+- **Key handling regressions.** Mitigation: the sentinel test, the stripped child environment test, and the route that has no key field.
+- **Start script prompts differ between PowerShell 5.1 and 7.** Mitigation: `-AsSecureString` path, tested in both where installed.
+
+## 8. Process
+
+- Branch from `main`; B1 first. Each PR updates README, CLAUDE.md and these docs in the same PR. Windows tests run locally on 3.10, 3.12 and 3.13; Linux and Azure macOS run only when the owner starts them; results are posted on the PR with the tested commit.
+- Merge with a merge commit, no force-push, after the owner says so.
+- Hygiene scan (`D:\`, `C:\Users`, `tunnel_[a-z0-9]{8}`, key-shaped strings) before each push.
+- No new runtime dependency.
+
+## 9. Questions for the independent reviewer
+
+1. **Split.** Is B1/B2 the right cut, or should B be one PR? Is anything in B1 better placed in B2?
+2. **Fact-finding first.** Is it acceptable to write the code only after F1 to F7 are resolved, even though that delays B1 by one owner-approved download? Is there any fact in section 3 that should be on the list and is not?
+3. **`/readyz` as advisory.** Is it safe to ship the readiness light without a real-credential verification of the newest version, given the pinned manifest gap and the manual checklist item? Or should B2 wait for the manual run?
+4. **Watcher evidence.** Is "a job created after *Watch*" an honest enough signal, given that anything can create a job? Is the UI wording in 4.3 enough, or should the watcher also check the job's origin if the job metadata records one (the plan has not confirmed that it does)?
+5. **Guardrail 7 exception.** Is it acceptable that `init` writes under `%APPDATA%\tunnel-client` through the third-party tool, with the wording proposed in 4.2?
+6. **Tunnel ID in memory only.** Is holding the ID in the page's memory only, and asking again after a reload, the right trade-off against convenience?
+7. **Start script and execution policy.** Is `-ExecutionPolicy Bypass` on the generated wrapper's own `.ps1` acceptable (it affects only that process and only that file), or should the wrapper avoid it?
+8. **`doctor` in the script.** Should the script run `doctor` at all, given 0.0.19's output format is unverified, or go straight to `run` and rely on the client's own start-up errors?
+9. **Anything this plan trusts that it should not.**
+
+## 10. Revision history
+
+- Draft for independent review. No code written. Nothing in section 3 has been run yet.

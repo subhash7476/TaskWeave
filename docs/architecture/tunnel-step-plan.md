@@ -1,6 +1,6 @@
 # Stage 3: connect to ChatGPT through the OpenAI tunnel client
 
-Status: plan, not started; revised after review (section 10). Stage 3 of [`onboarding-plan.md`](onboarding-plan.md); Stages 1 (installer, PR 22) and 2 (setup wizard, PR 23) are merged.
+Status: PR A merged; PR B is planned in [`tunnel-pr-b-plan.md`](tunnel-pr-b-plan.md) (out for independent review); revised after review (section 10). Stage 3 of [`onboarding-plan.md`](onboarding-plan.md); Stages 1 (installer, PR 22) and 2 (setup wizard, PR 23) are merged.
 
 ## 1. Problem
 
