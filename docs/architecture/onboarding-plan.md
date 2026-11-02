@@ -92,7 +92,7 @@ Where the implementation differs from the plan above:
 
 ## 5. Stage 3 (separate plan): tunnel setup
 
-A "Connect to ChatGPT" step that generates the launcher script with correct forward-slash paths and shows the tunnel client's own readiness check. It can only cover the machine side. It cannot create the tunnel, wait for permission changes to propagate (up to 30 minutes), supply the runtime key (which must come from `env:` or `file:`, never be written into a profile or launcher), or create the connector in ChatGPT. The wizard must say so. Over stdio TaskWeave has no HTTP endpoint, so the readiness check refers to the tunnel client's `/readyz`, and a healthy tunnel does not make the connector appear by itself. This is the largest surface and the least automatable, so it waits until Stages 1 and 2 are merged.
+A "Connect to ChatGPT" step that generates the launcher script with correct forward-slash paths and shows the tunnel client's own readiness check. It can only cover the machine side. It cannot create the tunnel, wait for permission changes to propagate (up to 30 minutes), supply the runtime key (which must come from `env:` or `file:`, never be written into a profile or launcher), or create the connector in ChatGPT. The wizard must say so. Over stdio TaskWeave has no HTTP endpoint, so the readiness check refers to the tunnel client's `/readyz`, and a healthy tunnel does not make the connector appear by itself. This is the largest surface and the least automatable, so it waits until Stages 1 and 2 are merged. The full plan is in [`tunnel-step-plan.md`](tunnel-step-plan.md).
 
 ## 6. Process
 
