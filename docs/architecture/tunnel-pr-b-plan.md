@@ -1,6 +1,6 @@
 # Stage 3, PR B: tunnel profile, start script, readiness, first-job watcher
 
-Status: reviewed and approved with the changes listed in section 10; no code written. Parent plan: [`tunnel-step-plan.md`](tunnel-step-plan.md) (sections 3, 4.1 to 4.5, 6). PR A (PR 24, merged as 899b119) delivered the launcher, `--setup-check`, launcher proof, tunnel-client discovery and the offline `dev proxy` check.
+Status: reviewed and approved with the changes listed in section 10; fact-finding run done (section 3.1); no code written. Parent plan: [`tunnel-step-plan.md`](tunnel-step-plan.md) (sections 3, 4.1 to 4.5, 6). PR A (PR 24, merged as 899b119) delivered the launcher, `--setup-check`, launcher proof, tunnel-client discovery and the offline `dev proxy` check.
 
 This document narrows the parent plan's PR B scope into something reviewable, says what is **not known** and how each unknown gets resolved before code depends on it, and lists the questions the reviewer is asked to answer.
 
@@ -41,6 +41,31 @@ Each item below states what is unknown, how it is checked, and what the plan doe
 F1 also records **everything `init` wrote**, not only the profile: the scratch `APPDATA` is listed before and after, and every new file or folder is noted (logs, state, other directories). The guardrail 7 exception (section 4.2) is granted only for what that listing shows.
 
 Running F1 to F5 and F7 means downloading and running the unsigned third-party release. As in PR A: the owner is asked first, the zip's SHA-256 is compared to GitHub's digest, it is extracted into its own empty folder, run only with a scratch `APPDATA`, no network use is intended, and the folder is deleted afterwards. The owner's OK is requested **each time**, and the plan does not assume it.
+
+### 3.1 Results of the fact-finding run (2026-11-02, tunnel-client 0.0.19)
+
+Run offline from the official zip (size and SHA-256 matched GitHub's digest), extracted into its own folder, with no key set and no network use intended. Everything downloaded and created was deleted afterwards. Observations, not guesses:
+
+- **F1, `init`.** `init --sample sample_mcp_stdio_local --profile P --tunnel-id T --mcp-command C` works and exits 0, printing "Created profile P at <path>" and setup links. Run again it exits 1 with `profile "P" already exists; pass --force to replace it`. It wrote exactly one file, the profile. **The profile directory on 0.0.19 is `~/.config/tunnel-client` (`$XDG_CONFIG_HOME/tunnel-client` when set), not `%APPDATA%\tunnel-client` as on 0.0.17 and 0.0.18.** It can be overridden with `--profile-dir` (also on `profiles` and `doctor` and `run`) or `TUNNEL_CLIENT_PROFILE_DIR`. Overriding `APPDATA` or `USERPROFILE` in the child environment does **not** redirect it. `init` also takes `--health-listen-addr`, `--control-plane-api-key-ref` (default `env:CONTROL_PLANE_API_KEY`), `--control-plane-base-url`, `--open-web-ui` and `--force`.
+- **F2, key reference.** The generated profile has `control_plane:` with `tunnel_id: "..."` and `api_key: "env:CONTROL_PLANE_API_KEY"` (quoted), so the variable name can be line-scanned from `api_key:`. The sample is multi-section YAML with comments and blank lines; the scan must tolerate them.
+- **F3, port.** `health:` has `listen_addr: "127.0.0.1:8080"`, as on 0.0.17 and 0.0.18. `init --health-listen-addr` sets it, and `run` supports `health.url-file` (writes the health base URL after start-up). B1 can therefore choose the port itself rather than only scan for it.
+- **F4, `profiles list`.** Plain output is `name<TAB>path`; `--json` gives `[{"name": ..., "path": ...}]`. B1 uses `--json`.
+- **F5, stdio failure policy.** `MCP_STDIO_FAILURE_POLICY` is a documented environment variable of `run` (values `restart`, the default, and `exit`). With `dev proxy` in front of a command that exits at once, the default logs "stdio MCP command failed; restarting child" in a loop and the proxy stays up answering 502; with `exit` it logs "stdio MCP command failed; requesting tunnel-client shutdown". The proxy process was still alive 3 seconds later, so how quickly the client ends was not established.
+- **F7, `doctor`.** `doctor --profile P --explain` prints `CHECK name PASS|FAIL|SKIP` lines, then `RESULT fail` and `EXIT_CODE 2`, and the process exits 2. With no key it fails on `control_plane_api_key`. It also prints a `codex_plugin SKIP` line that is irrelevant here. Run with the control-plane URL pointed at a closed loopback port so it could not reach OpenAI.
+- **F8, `run`.** `init` prints the next step as `tunnel-client run --profile P`; `run --help` documents `--profile`, `--profile-dir`, `--health.url-file` and `--mcp.stdio-failure-policy` (the flag form, which the plan still avoids in favor of the environment variable).
+- **F6, `/readyz`:** not checked, as planned (needs a real key).
+
+**Not established, and open for B1:** whether 0.0.19 also reads the old `%APPDATA%\tunnel-client` directory (the test replaced `APPDATA`, so an existing 0.0.17/0.0.18 profile was never visible to it). The owner's machine has such a directory from earlier versions, and it was not touched.
+
+**Effects on the design:**
+
+1. **Always pass `--profile-dir` explicitly** to `init`, `profiles list`, `doctor` and the generated start script, and show that folder to the user. A fixed, TaskWeave-chosen folder removes the version difference. Candidate: a `tunnel-profiles` folder inside the folder the user chose for the launcher, which also brings the profile **inside** the one folder guardrail 7 already allows. If that holds, the guardrail 7 exception for `init` is no longer needed. This is recommended; the cost is that a user with an existing profile elsewhere has to create a fresh one, which is cheap.
+2. The start script uses `run --profile P --profile-dir D` and `doctor --profile P --profile-dir D --explain`.
+3. B1 chooses the health port (default 8080, free-port checked) and writes it with `--health-listen-addr`, so the line scan for `listen_addr` is only a fallback for a reused profile.
+4. `profiles list` detection uses `--json`.
+5. `doctor` success/failure is the exit code (0 against 2); the `RESULT` text is shown, not parsed.
+6. The manifest gains 0.0.19 for `init`, `profiles list`, the profile layout (`api_key`, `listen_addr`, `tunnel_id`), `doctor` and the stdio failure policy (as an environment variable with `dev proxy`), not for `/readyz`. The manifest's directory row changes: 0.0.17 and 0.0.18 `%APPDATA%\tunnel-client`, 0.0.19 `~/.config/tunnel-client`.
+7. A mistake made during the run, recorded so it is not repeated: the first `init` was run with `APPDATA` and `USERPROFILE` overridden and still wrote its profile into the real home folder. It was found at once, the file and the folder it had created were removed, and the run was repeated with `--profile-dir`. B1's tests must pass `--profile-dir` to the stub for the same reason, and the stub should fail loudly if it is not given.
 
 ## 4. Design
 
@@ -149,6 +174,8 @@ Running F1 to F5 and F7 means downloading and running the unsigned third-party r
 9. **Anything this plan trusts that it should not.**
 
 ## 10. Revision history
+
+- **Fact-finding done (2026-11-02, 0.0.19).** Section 3.1 records the results. Main finding: the profile directory moved to `~/.config/tunnel-client` in 0.0.19 and the plan's `%APPDATA%` assumption was wrong for it; the design now passes `--profile-dir` explicitly, which may also remove the need for the guardrail 7 exception. `/readyz` is still unchecked.
 
 - Draft for independent review. No code written. Nothing in section 3 has been run yet.
 - **Review applied (approved, B1 may start after the owner approves the fact-finding download).** Answers to section 9: split B1/B2 is right (three PRs overall, recorded in the parent plan); fact-finding first is required; `/readyz` advisory is acceptable because the watcher is readiness-independent; the watcher's evidence is honest as worded; the guardrail 7 exception is accepted and now defined once in the parent plan; the tunnel ID is read back from the profile after `init` instead of living only in page memory; `-ExecutionPolicy Bypass` is accepted with a hint for Group Policy; `doctor` stays in the script. Changes made: F8 added (`run` argument shape); F1 lists everything `init` wrote; F2 became an invariant (variable name from the profile, never a silent default); the `env:` prompt test removed from automation (`Read-Host` does not read piped stdin); the profile-variant launcher compares against the saved profile's jobs folder; `since` is validated server-side; the watcher caption reuses the manifest's restart note. Whether job metadata records an origin that the watcher could use (question 4) is still unchecked and is part of B2's first task.
