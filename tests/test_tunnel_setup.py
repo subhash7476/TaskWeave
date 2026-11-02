@@ -268,11 +268,23 @@ def test_the_manifest_the_stub_and_the_readme_agree():
     assert verified_manifest.parse_version(verified_manifest.newest_verified()) >= newest_in_readme
 
 
-def test_0_0_19_is_verified_for_the_surfaces_that_ship_and_no_others_yet():
-    """The gap is pinned on purpose: the tunnel-profile, readiness and restart steps (PR B) must re-run their
-    surfaces on the newest client and update this list, which makes this test fail until they do."""
+def test_0_0_19_is_verified_for_exactly_the_surfaces_that_were_run_on_it():
+    """Pinned on purpose: adding 0.0.19 to a row means it was run on that release. /readyz is deliberately absent
+    (it needs a real key and tunnel); the manual README checklist covers it."""
     on_19 = {s.name for s in verified_manifest.SURFACES if "0.0.19" in s.verified_on}
-    assert on_19 == {"--version", "dev proxy --mcp-command C --print-json --duration 60s"}
+    assert on_19 == {
+        "--version",
+        "init --profile-dir D --sample sample_mcp_stdio_local --profile P --tunnel-id T --mcp-command C "
+        "--health-listen-addr A [--control-plane-api-key-ref R]",
+        "profiles list --profile-dir D --json",
+        "profile lines tunnel_id, api_key and listen_addr",
+        "doctor --profile P --profile-dir D --explain",
+        "dev proxy --mcp-command C --print-json --duration 60s",
+        "listen_addr in the generated profile",
+        "stdio child failure",
+    }
+    readyz = next(s for s in verified_manifest.SURFACES if s.name == "/readyz")
+    assert "0.0.19" not in readyz.verified_on
 
 
 def test_the_manifest_summary_is_plain_data():

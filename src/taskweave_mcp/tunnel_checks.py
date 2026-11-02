@@ -374,3 +374,102 @@ def dev_proxy_proof(
             proc.communicate(timeout=5)
         except Exception:  # best effort; the tree was already stopped
             pass
+
+
+# ---------------------------------------------------------------- the tunnel profile
+
+PROFILE_TIMEOUT = 30.0
+
+
+def port_is_free(port: int) -> bool:
+    """Whether 127.0.0.1:port can be bound right now (the tunnel client's health listener needs it)."""
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def _run_client(exe: Path, args: Sequence[str], *, timeout: float = PROFILE_TIMEOUT) -> tuple[int | None, str]:
+    """Run one allow-listed tunnel-client command (argument list, no shell, key-free environment).
+    Returns (exit code or None on timeout/failure to start, combined output capped)."""
+    try:
+        done = subprocess.run(
+            [*runner.launcher(str(exe)), *args], capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=timeout, env=child_env(), stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "The tunnel client did not finish in time."
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"tunnel-client could not be started ({type(exc).__name__})."
+    return done.returncode, ((done.stdout or "") + "\n" + (done.stderr or ""))[:MAX_BODY_BYTES]
+
+
+def list_profiles(exe: Path, profile_dir: Path) -> list[str] | None:
+    """Profile names in ``profile_dir`` (``profiles list --json``), or None when the answer is unusable."""
+    code, text = _run_client(exe, ["profiles", "list", "--profile-dir", str(profile_dir), "--json"], timeout=15.0)
+    if code != 0:
+        return None
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(rows, list):
+        return None
+    return [r["name"] for r in rows if isinstance(r, dict) and isinstance(r.get("name"), str)]
+
+
+def read_profile(profile_dir: Path, profile: str) -> dict[str, Any] | None:
+    """The three scanned values of ``<profile_dir>/<profile>.yaml``, or None when it is absent or a link."""
+    path = profile_dir / f"{profile}.yaml"
+    if is_link_like(path) or not path.is_file():
+        return None
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read(tunnel_setup._SCAN_LIMIT)
+    except OSError:
+        return None
+    return {**tunnel_setup.scan_profile(text), "path": str(path)}
+
+
+def ensure_profile(
+    exe: Path, *, profile: str, tunnel_id: str, mcp_command: str, profile_dir: Path, port: int, key_ref: str,
+    version: object = None,
+) -> dict[str, Any]:
+    """Create the tunnel profile with ``tunnel-client init`` (never ``--force``), or report the one that is
+    already there. The tunnel ID is configuration, not a secret, but it is kept out of every message."""
+    hide = [str(exe), str(profile_dir), tunnel_id]
+    try:
+        profile_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return _fail(f"The profile folder could not be created ({exc.strerror or type(exc).__name__}).", hide=hide)
+    if is_link_like(profile_dir):
+        return _fail("The profile folder is a link; choose another folder.", hide=hide)
+    existing = read_profile(profile_dir, profile)
+    created = False
+    if existing is None:
+        if not port_is_free(port):
+            return _fail(f"Port {port} is already in use on this computer, usually by a tunnel client that is "
+                         "already running. Choose another port.", hide=hide, version=version)
+        args = tunnel_setup.init_args(profile=profile, tunnel_id=tunnel_id, mcp_command=mcp_command,
+                                      profile_dir=str(profile_dir), port=port, key_ref=key_ref)
+        code, text = _run_client(exe, args)
+        if code != 0:
+            return _fail(text or "tunnel-client init failed.", hide=hide, version=version)
+        created = True
+        existing = read_profile(profile_dir, profile)
+        if existing is None:
+            return _fail("tunnel-client reported success but no profile file was found.", hide=hide, version=version)
+    try:
+        tunnel_setup.split_key_reference(existing["api_key"])
+    except tunnel_setup.LauncherError as exc:
+        return _fail(str(exc), hide=hide, version=version)
+    names = list_profiles(exe, profile_dir)
+    return {
+        "ok": True, "reason": "", "hint": None, "created": created, "profile": profile,
+        "profile_path": existing["path"], "port": existing["port"], "tunnel_id": existing["tunnel_id"],
+        "key_reference": existing["api_key"], "listed": bool(names is not None and profile in names),
+    }

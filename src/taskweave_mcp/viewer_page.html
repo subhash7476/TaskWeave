@@ -867,13 +867,36 @@ async function connStart() {
   if (!ok) { $("#detail").replaceChildren(el("div", {class:"empty", text: data.error || "The Connect page could not load."})); return; }
   const profiles = data.profiles || [];
   conn = {info: data, profile: profiles.includes("taskweave") ? "taskweave" : (profiles[0] || ""), variant: "variables",
-          folder: data.folder || "", clientPath: "", busy: "", launcher: null, proof: null, client: null, offline: null, notice: null};
+          folder: data.folder || "", clientPath: "", busy: "", launcher: null, proof: null, client: null, offline: null, notice: null,
+          tp: {tunnelId: (data.tunnel_profile && data.tunnel_profile.tunnel_id) || "", keySource: "env", keyFile: "",
+               port: data.tunnel_profile && data.tunnel_profile.port ? String(data.tunnel_profile.port) : "", result: null, script: null}};
   renderConnect();
+}
+function connProfile() {
+  const tp = conn.tp, body = {folder: conn.folder, path: conn.clientPath.trim(), tunnel_id: tp.tunnelId.trim(), key_source: tp.keySource};
+  if (tp.keySource === "file") body.key_file = tp.keyFile.trim();
+  if (tp.port.trim()) body.port = tp.port.trim();
+  connRun("profile", "/api/connect/profile", body, (ok, d) => {
+    if (!ok) { tp.result = {ok: false, reason: d.reason || d.error || "The profile could not be created.", hint: d.hint, note: d.note}; return; }
+    tp.result = Object.assign({message: d.created ? "Profile created in " + d.profile_dir : "The profile was already there and is being reused (" + d.profile_dir + ")."}, d);
+    if (d.tunnel_id) tp.tunnelId = d.tunnel_id;
+    if (d.port) tp.port = String(d.port);
+    conn.info.tunnel_profile = {name: d.profile, port: d.port, tunnel_id: d.tunnel_id, key_reference: d.key_reference};
+    tp.script = null;
+  });
+}
+function connScript(preview, overwrite) {
+  const body = {folder: conn.folder, path: conn.clientPath.trim(), preview: preview === true, overwrite: overwrite === true};
+  connRun(preview ? "scriptpreview" : "script", "/api/connect/start-script", body, (ok, d) => {
+    if (ok) { conn.tp.script = {data: d, written: d.written === true}; if (d.written) conn.info.start_script_exists = true; return; }
+    if (d && d.written === false && d.ps1_path) { conn.tp.script = {data: d, askReplace: true}; return; }
+    conn.tp.script = {error: d.error || "The start script could not be made."};
+  });
 }
 function connSteps() {
   const box = $("#list");
   box.replaceChildren(el("div", {class:"count", text: "Connect to ChatGPT"}));
-  for (const [i, title] of ["Prepare on OpenAI", "Launcher", "Tunnel client"].entries()) {
+  for (const [i, title] of ["Prepare on OpenAI", "Launcher", "Tunnel client", "Tunnel profile and start script"].entries()) {
     box.append(el("div", {class:"prof", onclick: () => { const t = $("#conn-step-" + i); if (t) t.scrollIntoView({block:"start"}); }},
       el("div", {}, el("b", {text: (i + 1) + ". " + title}))));
   }
@@ -1001,8 +1024,52 @@ function renderConnect() {
   if (c) clientKids.push(c);
   const o = connResult(conn.offline);
   if (o) clientKids.push(o);
-  clientKids.push(el("div", {class:"help", style:"color:var(--muted)", text:"The offline check runs tunnel-client dev proxy: no key, no tunnel and no network. The next steps (tunnel profile, starting the tunnel, the connector) are still done by hand from the README for now."}));
+  clientKids.push(el("div", {class:"help", style:"color:var(--muted)", text:"The offline check runs tunnel-client dev proxy: no key, no tunnel and no network."}));
   form.append(connCard(2, "Tunnel client", ...clientKids));
+  const tp = conn.tp;
+  const tid = el("input", {type:"text", id:"conn-tid", placeholder:"tunnel_ followed by 32 letters or digits", autocomplete:"off"});
+  tid.value = tp.tunnelId;
+  tid.addEventListener("input", e => { tp.tunnelId = e.target.value; });
+  const tport = el("input", {type:"text", id:"conn-port", placeholder:"8080"});
+  tport.value = tp.port;
+  tport.addEventListener("input", e => { tp.port = e.target.value; });
+  const ksrc = el("select", {id:"conn-keysrc", onchange: e => { tp.keySource = e.target.value; renderConnect(); }},
+    el("option", {value:"env", text:"Ask me for the key each time I start the tunnel (recommended)"}),
+    el("option", {value:"file", text:"The key is in a file I keep (TaskWeave never opens it)"}));
+  ksrc.value = tp.keySource;
+  const profKids = [
+    el("div", {class:"help", style:"color:var(--muted);margin-bottom:6px", text:"Needs tunnel-client 0.0.19 or newer, and a written launcher. The profile is created by the tunnel client itself, in a tunnel-profiles folder next to the launcher. The runtime key is never typed on this page: the start script asks for it in its own window."}),
+    el("div", {class:"row"}, el("label", {text:"Tunnel ID", for:"conn-tid"}), el("div", {}, tid,
+      el("div", {class:"help", text:"From Tunnels management on the OpenAI Platform. It is not a secret, but keep it private."}))),
+    el("div", {class:"row"}, el("label", {text:"Runtime key", for:"conn-keysrc"}), el("div", {}, ksrc)),
+  ];
+  if (tp.keySource === "file") {
+    const kf = el("input", {type:"text", id:"conn-keyfile", placeholder:"C:\\Keys\\tunnel-runtime-key.txt"});
+    kf.value = tp.keyFile;
+    kf.addEventListener("input", e => { tp.keyFile = e.target.value; });
+    profKids.push(el("div", {class:"row"}, el("label", {text:"Key file", for:"conn-keyfile"}), el("div", {}, kf,
+      el("div", {class:"help", text:"Only the path is used. If the profile format for a file is not accepted by your tunnel-client version, the check in the start script will say so."}))));
+  }
+  profKids.push(el("div", {class:"row"}, el("label", {text:"Port", for:"conn-port"}), el("div", {}, tport,
+    el("div", {class:"help", text:"The tunnel client health listener, on this computer only. Empty means 8080."}))));
+  profKids.push(el("div", {class:"actions"}, connButton("Create the tunnel profile", "profile", connProfile, "primary")));
+  const pr = connResult(tp.result);
+  if (pr) profKids.push(pr);
+  if (info.tunnel_profile) {
+    const s = tp.script;
+    const acts = el("div", {class:"actions"}, connButton("Preview the start script", "scriptpreview", () => connScript(true)),
+      connButton("Write the start script", "script", () => connScript(false), "primary"));
+    if (s && s.askReplace) acts.append(connButton("Replace the existing start script (keeps a .bak)", "script", () => connScript(false, true)));
+    profKids.push(el("div", {class:"help", style:"color:var(--muted);margin-top:8px", text:"The start script asks for your runtime key, runs the tunnel client check, and then starts the tunnel. It sets MCP_STDIO_FAILURE_POLICY to exit, so a broken launcher stops the tunnel client instead of being restarted silently."}), acts);
+    if (s && s.error) profKids.push(el("div", {class:"banner bad", text: s.error}));
+    if (s && s.askReplace) profKids.push(el("div", {class:"banner warn", text:"A start script is already there."}));
+    if (s && s.data) {
+      if (s.written) profKids.push(el("div", {class:"banner ok", text:"Written: " + s.data.cmd_path + " (double-click it, and leave its window open while ChatGPT uses TaskWeave)."}));
+      profKids.push(el("pre", {class:"raw", style:"background:var(--code);border-radius:6px", text: s.data.text}));
+    }
+  }
+  profKids.push(el("div", {class:"help", style:"color:var(--muted)", text:"Still done by hand for now: checking that the tunnel is running, and creating the connector in ChatGPT (README Steps 3g to 5)."}));
+  form.append(connCard(3, "Tunnel profile and start script", ...profKids));
   $("#detail").replaceChildren(form);
 }
 
