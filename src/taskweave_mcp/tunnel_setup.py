@@ -162,33 +162,210 @@ def default_folder(taskweave_exe: str | os.PathLike | None, home: str | os.PathL
     return Path(home or Path.home()) / "TaskWeave"
 
 
-def write_launcher(folder: str | os.PathLike, text: str, *, overwrite: bool = False) -> tuple[Path, bool]:
-    """Write ``taskweave-stdio.cmd`` into ``folder`` (fixed name, never a link, never silently over a file).
+def write_files(
+    folder: str | os.PathLike, files: dict[str, str], *, overwrite: bool = False, what: str = "file",
+) -> tuple[list[Path], bool]:
+    """Write fixed-name ASCII files into ``folder`` (never a link, never silently over a file).
 
-    Returns the path and whether an earlier file was replaced; the previous version is kept as ``.bak``.
+    Nothing is written when any target exists and ``overwrite`` is false (FileExistsError). Returns the paths
+    and whether an earlier file was replaced; each previous version is kept as ``.bak``.
     """
     folder = Path(folder)
     if not folder.is_absolute():
         raise LauncherError("Use a full folder path.")
     if is_link_like(folder):
         raise LauncherError("That folder is a link; choose a real folder.")
-    target = folder / LAUNCHER_NAME
-    if is_link_like(target):
-        raise LauncherError("The launcher path is a link; remove it first.")
-    replaced = target.exists()
-    if replaced and not overwrite:
-        raise FileExistsError(str(target))
+    targets = {folder / name: text for name, text in files.items()}
+    for target in targets:
+        if is_link_like(target):
+            raise LauncherError(f"The {what} path is a link; remove it first.")
+    existing = [t for t in targets if t.exists()]
+    if existing and not overwrite:
+        raise FileExistsError(str(existing[0]))
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        if replaced:
-            backup = target.with_name(target.name + ".bak")
-            if is_link_like(backup):
-                raise LauncherError("The backup path is a link; remove it first.")
-            backup.write_bytes(target.read_bytes())
-        target.write_bytes(text.encode("ascii"))
+        for target, text in targets.items():
+            if target in existing:
+                backup = target.with_name(target.name + ".bak")
+                if is_link_like(backup):
+                    raise LauncherError("The backup path is a link; remove it first.")
+                backup.write_bytes(target.read_bytes())
+            target.write_bytes(text.encode("ascii"))
     except OSError as exc:
-        raise LauncherError(f"Could not write the launcher ({exc.strerror or type(exc).__name__}).") from None
-    return target, replaced
+        raise LauncherError(f"Could not write the {what} ({exc.strerror or type(exc).__name__}).") from None
+    return list(targets), bool(existing)
+
+
+def write_launcher(folder: str | os.PathLike, text: str, *, overwrite: bool = False) -> tuple[Path, bool]:
+    """Write ``taskweave-stdio.cmd`` into ``folder``. Returns the path and whether a file was replaced."""
+    paths, replaced = write_files(folder, {LAUNCHER_NAME: text}, overwrite=overwrite, what="launcher")
+    return paths[0], replaced
+
+
+# ---------------------------------------------------------------- tunnel profile and start script
+
+PROFILE_DIR_NAME = "tunnel-profiles"
+DEFAULT_PROFILE = "taskweave"
+START_PS1 = "taskweave-tunnel.ps1"
+START_CMD = "taskweave-tunnel.cmd"
+DEFAULT_HEALTH_PORT = 8080
+# --profile-dir exists from 0.0.19 (the profile folder also moved there); older versions are manual (README).
+PROFILE_DIR_FLAG_SINCE: tuple[int, int, int] = (0, 0, 19)
+PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_SCAN_LIMIT = 64_000
+
+
+def validate_profile_name(text: object) -> str:
+    value = text.strip() if isinstance(text, str) else ""
+    if not PROFILE_NAME_RE.fullmatch(value):
+        raise LauncherError("Profile names use lowercase letters, digits, - and _ (up to 32), starting with a "
+                            "letter or digit.")
+    return value
+
+
+def profile_dir_for(folder: str | os.PathLike) -> Path:
+    """The folder that holds the tunnel profile: inside the folder the user chose, so TaskWeave never writes
+    (or asks the tunnel client to write) anywhere else, and so it does not depend on which release made it."""
+    return Path(folder) / PROFILE_DIR_NAME
+
+
+def validate_port(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise LauncherError("The port must be a number from 1024 to 65535.")
+    try:
+        port = int(value)
+    except ValueError:
+        raise LauncherError("The port must be a number from 1024 to 65535.") from None
+    if not 1024 <= port <= 65535:
+        raise LauncherError("The port must be a number from 1024 to 65535.")
+    return port
+
+
+def key_reference(source: object, key_file: object = None) -> str:
+    """The ``--control-plane-api-key-ref`` to create the profile with. ``env`` keeps the client's default
+    (an environment variable, asked for by the start script). ``file`` names a file the user keeps the key in;
+    TaskWeave only checks the path is well formed and never opens it."""
+    if source in (None, "", "env"):
+        return "env:CONTROL_PLANE_API_KEY"
+    if source != "file":
+        raise LauncherError("The key source must be env or file.")
+    path = _check_text("The key file path", key_file if isinstance(key_file, str) else "").replace("\\", "/")
+    if not PureWindowsPath(path).is_absolute() or path.startswith("//"):
+        raise LauncherError("Use the full path of a key file on a local drive.")
+    return "file:" + path
+
+
+def split_key_reference(ref: object) -> tuple[str, str]:
+    """``("env", NAME)`` or ``("file", PATH)`` from a profile's ``api_key`` value. Raises LauncherError."""
+    if isinstance(ref, str) and ref.startswith("env:") and _ENV_NAME_RE.fullmatch(ref[4:]):
+        return "env", ref[4:]
+    if isinstance(ref, str) and ref.startswith("file:") and len(ref) > 5:
+        return "file", _check_text("The key file path", ref[5:])
+    raise LauncherError(
+        "The tunnel profile does not name where the runtime key comes from (an api_key line such as "
+        "env:CONTROL_PLANE_API_KEY). Create the profile again from this page, or add that line.")
+
+
+def scan_profile(text: object) -> dict[str, object]:
+    """Pick three values out of a machine-generated tunnel profile with a line scan, not a YAML parser:
+    ``tunnel_id``, ``api_key`` (the key reference) and the port of ``listen_addr``. A missing value is None."""
+    out: dict[str, object] = {"tunnel_id": None, "api_key": None, "port": None}
+    if not isinstance(text, str):
+        return out
+    for line in text[:_SCAN_LIMIT].splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        if out["tunnel_id"] is None and (m := re.fullmatch(r'tunnel_id:\s*"([^"]*)"\s*', stripped)):
+            out["tunnel_id"] = m.group(1)
+        elif out["api_key"] is None and (m := re.fullmatch(r'api_key:\s*"([^"]*)"\s*', stripped)):
+            out["api_key"] = m.group(1)
+        elif out["port"] is None and (m := re.fullmatch(r'listen_addr:\s*"127\.0\.0\.1:(\d{1,5})"\s*', stripped)):
+            port = int(m.group(1))
+            out["port"] = port if 1024 <= port <= 65535 else None
+    return out
+
+
+def init_args(
+    *, profile: str, tunnel_id: str, mcp_command: str, profile_dir: str, port: int, key_ref: str,
+) -> list[str]:
+    """The arguments (after the executable) for ``tunnel-client init``. Fixed words plus values that were
+    validated by the caller; never ``--force``."""
+    args = ["init", "--profile-dir", profile_dir, "--sample", "sample_mcp_stdio_local", "--profile", profile,
+            "--tunnel-id", tunnel_id, "--mcp-command", mcp_command, "--health-listen-addr", f"127.0.0.1:{port}"]
+    if key_ref != "env:CONTROL_PLANE_API_KEY":
+        args += ["--control-plane-api-key-ref", key_ref]
+    return args
+
+
+def _ps(label: str, value: str) -> str:
+    """A PowerShell single-quoted literal."""
+    return "'" + _check_text(label, value).replace("'", "''") + "'"
+
+
+def start_script_text(*, client: str, profile: str, profile_dir: str, key_ref: str) -> str:
+    """``taskweave-tunnel.ps1``: asks for the runtime key in the user's own window, checks the setup with
+    ``doctor`` and starts ``run``. The key is read into this process's environment only. It is never a
+    parameter of this function, never written, never on a command line and never echoed.
+
+    ``key_ref`` is the profile's own ``api_key`` value: the variable that gets set is the one the profile
+    names, never a default (a variable the profile does not name would be set and silently unused)."""
+    kind, target = split_key_reference(key_ref)
+    profile = validate_profile_name(profile)
+    lines = [
+        "# TaskWeave tunnel start script (generated by the control center).",
+        "# Leave this window open while ChatGPT uses TaskWeave. Close it to stop the tunnel.",
+        "# The runtime key is typed here, kept in this window only, and never saved by TaskWeave.",
+        f"$client = {_ps('The tunnel client path', client)}",
+        f"$profileDir = {_ps('The profile folder', profile_dir)}",
+        f"$profileName = '{profile}'",
+        "",
+        "# From tunnel-client 0.0.19 a stdio child that exits is restarted silently unless this is set.",
+        "# Set as an environment variable only: older versions reject the flag and the YAML key.",
+        "$env:MCP_STDIO_FAILURE_POLICY = 'exit'",
+        "",
+    ]
+    if kind == "env":
+        lines += [
+            "$secure = Read-Host -AsSecureString 'Runtime API key (typed here, not saved)'",
+            "$plain = (New-Object System.Net.NetworkCredential('', $secure)).Password",
+            "if ([string]::IsNullOrWhiteSpace($plain)) { Write-Host 'No key was entered.'; exit 1 }",
+            f"[Environment]::SetEnvironmentVariable('{target}', $plain, 'Process')",
+            "$plain = $null",
+            "",
+        ]
+    else:
+        lines += ["Write-Host 'The runtime key is read by tunnel-client from the file named in the profile.'", ""]
+    lines += [
+        "Write-Host 'Checking the setup...'",
+        "& $client doctor --profile $profileName --profile-dir $profileDir --explain",
+        "if ($LASTEXITCODE -ne 0) {",
+        "  Write-Host 'The check failed (see above). Fix it and run this script again.'",
+        "  exit $LASTEXITCODE",
+        "}",
+        "Write-Host 'Starting the tunnel. Leave this window open.'",
+        "& $client run --profile $profileName --profile-dir $profileDir",
+        "exit $LASTEXITCODE",
+        "",
+    ]
+    return "\r\n".join(lines)
+
+
+def start_wrapper_text() -> str:
+    """``taskweave-tunnel.cmd``: double-click to run the script (a ``.ps1`` would only open in an editor)."""
+    return "\r\n".join([
+        "@echo off",
+        "rem Starts the tunnel client with the profile TaskWeave created. Generated by the control center.",
+        f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0{START_PS1}"',
+        "if errorlevel 1 (",
+        "  echo.",
+        "  echo The tunnel start script stopped. If nothing was shown, your administrator may restrict scripts:",
+        f"  echo open PowerShell and run {START_PS1} from there.",
+        ")",
+        "pause",
+        "",
+    ])
 
 
 # ---------------------------------------------------------------- hints

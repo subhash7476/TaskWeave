@@ -18,8 +18,9 @@ from dataclasses import dataclass
 from typing import Any
 
 FLOOR: tuple[int, int, int] = (0, 0, 17)
-# 0.0.19 was run for --version and dev proxy only (2026-11-02, offline); the other surfaces below are still to be
-# re-run on it before the tunnel-profile and readiness steps ship (tests/test_tunnel_setup.py pins the gap).
+# 0.0.19 was run offline on 2026-11-02 for every surface below that lists it. Not run on it: /readyz (it needs a
+# real key and tunnel) and the stdio restart policy through `run` itself (only through `dev proxy`).
+# tests/test_tunnel_setup.py pins exactly which surfaces are verified on 0.0.19.
 VERIFIED_VERSIONS: tuple[str, ...] = ("0.0.17", "0.0.18", "0.0.19")
 
 
@@ -34,22 +35,45 @@ SURFACES: tuple[Surface, ...] = (
     Surface("--version", "one line starting with the version number (0.0.19: version, a plus sign, the git sha)",
             ("0.0.17", "0.0.18", "0.0.19")),
     Surface(
-        "init --sample sample_mcp_stdio_local --profile P --tunnel-id T --mcp-command C",
-        "creates the profile file and refuses to overwrite it", ("0.0.17", "0.0.18"),
+        "init --sample sample_mcp_stdio_local --profile P --tunnel-id T --mcp-command C (no --profile-dir)",
+        "creates the profile in the %APPDATA% tunnel-client folder and refuses to overwrite it "
+        "(the manual README path)",
+        ("0.0.17", "0.0.18"),
     ),
+    Surface(
+        "init --profile-dir D --sample sample_mcp_stdio_local --profile P --tunnel-id T --mcp-command C "
+        "--health-listen-addr A [--control-plane-api-key-ref R]",
+        "creates D/P.yaml only; exits 1 with 'already exists; pass --force' when it is there. Without "
+        "--profile-dir the 0.0.19 profile folder is ~/.config/tunnel-client and APPDATA/USERPROFILE overrides do "
+        "not move it",
+        ("0.0.19",),
+    ),
+    Surface("profiles list --profile-dir D --json", "a JSON array of {name, path}", ("0.0.19",)),
     Surface("profiles list", "lists profile names and file paths", ("0.0.17", "0.0.18")),
+    Surface(
+        "profile lines tunnel_id, api_key and listen_addr",
+        "quoted values on their own lines: tunnel_id: \"...\", api_key: \"env:NAME\" (or file:PATH), "
+        "listen_addr: \"127.0.0.1:PORT\"",
+        ("0.0.19",),
+    ),
+    Surface(
+        "doctor --profile P --profile-dir D --explain",
+        "exit code 0 when every check passes and 2 when one fails; prints CHECK lines and RESULT",
+        ("0.0.19",),
+    ),
     Surface(
         "dev proxy --mcp-command C --print-json --duration 60s",
         "a JSON object with an mcp_url, on one line or indented over several (0.0.19 indents it); the client logs "
         "heavily to stderr, which must be drained; 502 or 'stdio MCP command failed' when the command cannot start",
         ("0.0.17", "0.0.18", "0.0.19"),
     ),
-    Surface("listen_addr in the generated profile", "a quoted 127.0.0.1:<port> line", ("0.0.17", "0.0.18")),
+    Surface("listen_addr in the generated profile", "a quoted 127.0.0.1:<port> line", ("0.0.17", "0.0.18", "0.0.19")),
     Surface("/readyz", "200 and body 'ready' only when ready; /healthz is liveness only", ("0.0.17", "0.0.18")),
     Surface(
         "stdio child failure",
-        "0.0.17 and 0.0.18: the client exits; 0.0.19: the child is restarted unless MCP_STDIO_FAILURE_POLICY=exit",
-        ("0.0.17", "0.0.18"),
+        "0.0.17 and 0.0.18: the client exits; 0.0.19: the child is restarted unless MCP_STDIO_FAILURE_POLICY=exit "
+        "(seen with dev proxy; how fast `run` then ends was not measured)",
+        ("0.0.17", "0.0.18", "0.0.19"),
     ),
     Surface(
         "tunnel ID format",

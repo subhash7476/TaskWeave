@@ -374,10 +374,15 @@ def create_control_app(
             return bad
         folder = connect_folder(request.query_params.get("folder"))
         exe = taskweave_exe()
+        profile = tunnel_setup.DEFAULT_PROFILE
+        existing = tunnel_checks.read_profile(tunnel_setup.profile_dir_for(folder), profile) if folder else None
         return _json({
             "windows": is_windows, "taskweave_exe": exe is not None, "folder": str(folder) if folder else None,
             "launcher_name": tunnel_setup.LAUNCHER_NAME,
             "launcher_exists": bool(folder and (folder / tunnel_setup.LAUNCHER_NAME).is_file()),
+            "tunnel_profile": ({"name": profile, "port": existing["port"], "tunnel_id": existing["tunnel_id"],
+                                "key_reference": existing["api_key"]} if existing else None),
+            "start_script_exists": bool(folder and (folder / tunnel_setup.START_PS1).is_file()),
             "profiles": sorted(profiles_or_error()[0]), "tools": list(TOOL_NAMES),
             "manifest": verified_manifest.summary(),
         })
@@ -512,7 +517,113 @@ def create_control_app(
         return _json({**result, "version": version.get("version"), "verified": version.get("verified"),
                       "note": version.get("note")})
 
+    def profile_name_of(payload: dict[str, Any]) -> str:
+        return tunnel_setup.validate_profile_name(payload.get("profile") or tunnel_setup.DEFAULT_PROFILE)
+
+    def supported_client(raw: object) -> tuple[Path, dict[str, Any]] | Response:
+        """The tunnel client and its version assessment, for the steps that need ``--profile-dir`` (0.0.19+)."""
+        try:
+            exe = tunnel_checks.find_client(raw or None)
+        except ValueError as exc:
+            return _json({"error": str(exc)}, 400)
+        if exe is None:
+            return _json({"error": "Choose the tunnel client first."}, 422)
+        version = tunnel_checks.client_version(exe)
+        parsed = verified_manifest.parse_version(version.get("version"))
+        if not version.get("supported"):
+            return _json({"error": version.get("note") or "This tunnel client version is not supported."}, 422)
+        if parsed is None or parsed < tunnel_setup.PROFILE_DIR_FLAG_SINCE:
+            return _json({"error": "Creating the profile from this page needs tunnel-client "
+                                   + ".".join(map(str, tunnel_setup.PROFILE_DIR_FLAG_SINCE))
+                                   + " or newer (older versions keep profiles elsewhere). Follow the manual "
+                                     "profile steps in the README, or update the tunnel client."}, 422)
+        return exe, version
+
+    async def connect_profile(request: Request) -> Response:
+        """Create the tunnel profile with ``tunnel-client init`` inside the chosen folder (or reuse it)."""
+        if (bad := write_guard(request)) is not None or (bad := windows_only()) is not None:
+            return bad
+        payload = await json_body(request)
+        if isinstance(payload, Response):
+            return payload
+        try:
+            profile = profile_name_of(payload)
+            tunnel_id = tunnel_setup.validate_tunnel_id(payload.get("tunnel_id"))
+            key_ref = tunnel_setup.key_reference(payload.get("key_source"), payload.get("key_file"))
+            port = tunnel_setup.validate_port(payload.get("port") or tunnel_setup.DEFAULT_HEALTH_PORT)
+        except tunnel_setup.LauncherError as exc:
+            return _json({"error": str(exc)}, 422)
+        folder = connect_folder(payload.get("folder"))
+        launcher = folder / tunnel_setup.LAUNCHER_NAME if folder else None
+        if launcher is None or not launcher.is_file() or is_link_like(launcher):
+            return _json({"error": "Write the launcher first."}, 422)
+        if not connect_lock.acquire(blocking=False):
+            return _json({"error": "Another check is still running."}, 409)
+        try:
+            found = await run_in_threadpool(supported_client, payload.get("path"))
+            if isinstance(found, Response):
+                return found
+            exe, version = found
+            command = tunnel_setup.tunnel_command(str(launcher))
+            result = await run_in_threadpool(
+                tunnel_checks.ensure_profile, exe, profile=profile, tunnel_id=tunnel_id, mcp_command=command,
+                profile_dir=tunnel_setup.profile_dir_for(folder), port=port, key_ref=key_ref,
+                version=version.get("version_line"))
+        except tunnel_setup.LauncherError as exc:
+            return _json({"error": str(exc)}, 422)
+        finally:
+            connect_lock.release()
+        return _json({**result, "version": version.get("version"), "verified": version.get("verified"),
+                      "note": version.get("note"), "profile_dir": str(tunnel_setup.profile_dir_for(folder))})
+
+    async def connect_start_script(request: Request) -> Response:
+        """Generate (and, unless ``preview``, write) the tunnel start script for the profile in the folder."""
+        if (bad := write_guard(request)) is not None or (bad := windows_only()) is not None:
+            return bad
+        payload = await json_body(request)
+        if isinstance(payload, Response):
+            return payload
+        try:
+            profile = profile_name_of(payload)
+        except tunnel_setup.LauncherError as exc:
+            return _json({"error": str(exc)}, 422)
+        folder = connect_folder(payload.get("folder"))
+        if folder is None:
+            return _json({"error": "Use a full folder path."}, 400)
+        try:
+            exe = tunnel_checks.find_client(payload.get("path") or None)
+        except ValueError as exc:
+            return _json({"error": str(exc)}, 400)
+        if exe is None:
+            return _json({"error": "Choose the tunnel client first."}, 422)
+        profile_dir = tunnel_setup.profile_dir_for(folder)
+        scanned = await run_in_threadpool(tunnel_checks.read_profile, profile_dir, profile)
+        if scanned is None:
+            return _json({"error": "Create the tunnel profile first."}, 422)
+        try:
+            text = tunnel_setup.start_script_text(
+                client=str(exe), profile=profile, profile_dir=str(profile_dir), key_ref=scanned["api_key"])
+            wrapper = tunnel_setup.start_wrapper_text()
+        except tunnel_setup.LauncherError as exc:
+            return _json({"error": str(exc)}, 422)
+        out = {"text": text, "ps1_path": str(folder / tunnel_setup.START_PS1),
+               "cmd_path": str(folder / tunnel_setup.START_CMD), "port": scanned["port"],
+               "key_mode": tunnel_setup.split_key_reference(scanned["api_key"])[0]}
+        if payload.get("preview") is True:
+            return _json({**out, "written": False})
+        try:
+            _, replaced = await run_in_threadpool(
+                tunnel_setup.write_files, folder, {tunnel_setup.START_PS1: text, tunnel_setup.START_CMD: wrapper},
+                overwrite=payload.get("overwrite") is True, what="start script")
+        except FileExistsError:
+            return _json({**out, "written": False, "error": "A start script is already there. Replace it?"}, 409)
+        except tunnel_setup.LauncherError as exc:
+            return _json({"error": str(exc)}, 422)
+        return _json({**out, "written": True, "replaced": replaced})
+
     routes = [
+        Route("/api/connect/profile", connect_profile, methods=["POST"]),
+        Route("/api/connect/start-script", connect_start_script, methods=["POST"]),
         Route("/api/connect", connect_state, methods=["GET"]),
         Route("/api/connect/launcher", connect_launcher, methods=["POST"]),
         Route("/api/connect/prove", connect_prove, methods=["POST"]),
