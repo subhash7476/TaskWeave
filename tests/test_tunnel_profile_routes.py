@@ -1,3 +1,4 @@
+# ruff: noqa: F811
 """Stage 3, PR B1: creating the tunnel profile and the start script, against the stub tunnel client.
 The real tunnel client and OpenAI are never contacted; nothing is written outside tmp_path."""
 
@@ -67,7 +68,9 @@ def test_a_profile_is_created_once_in_the_chosen_folder_and_then_reused(tunnel_c
     assert "--health-listen-addr" in inits[0]["argv"] and "127.0.0.1:8091" in inits[0]["argv"]
 
 
-def test_the_child_environment_has_no_keys_even_when_this_process_has_them(tunnel_client, tmp_path, record, monkeypatch):
+def test_the_child_environment_has_no_keys_even_when_this_process_has_them(
+    tunnel_client, tmp_path, record, monkeypatch,
+):
     monkeypatch.setenv("CONTROL_PLANE_API_KEY", SENTINEL)
     monkeypatch.setenv("OPENAI_API_KEY", SENTINEL)
     monkeypatch.setenv("MY_SERVICE_TOKEN", SENTINEL)
@@ -103,7 +106,8 @@ def test_a_profile_without_a_key_reference_is_reported_not_defaulted(tunnel_clie
 
 
 def test_a_stub_run_without_a_profile_dir_fails_loudly_so_a_test_can_never_touch_the_real_home(tunnel_client):
-    done = subprocess.run([sys.executable, str(tunnel_client), "init", "--profile", "p"], capture_output=True, text=True)
+    argv = [sys.executable, str(tunnel_client), "init", "--profile", "p"]
+    done = subprocess.run(argv, capture_output=True, text=True)
     assert done.returncode == 3 and "--profile-dir is required" in done.stderr
 
 
@@ -137,7 +141,8 @@ def test_the_profile_route_validates_before_it_runs_anything(make_client, tunnel
     assert post(client, "/api/connect/profile", {**body, "tunnel_id": "tunnel_short"}).status_code == 422
     assert post(client, "/api/connect/profile", {**body, "profile": "Bad Name"}).status_code == 422
     assert post(client, "/api/connect/profile", {**body, "port": 80}).status_code == 422
-    assert post(client, "/api/connect/profile", {**body, "key_source": "file", "key_file": "rel.txt"}).status_code == 422
+    relative = {**body, "key_source": "file", "key_file": "rel.txt"}
+    assert post(client, "/api/connect/profile", relative).status_code == 422
     assert post(client, "/api/connect/profile", {**body, "key_source": "typed", "key": SENTINEL}).status_code == 422
     no_launcher = tmp_path / "empty"
     no_launcher.mkdir()
@@ -145,7 +150,9 @@ def test_the_profile_route_validates_before_it_runs_anything(make_client, tunnel
     assert record() == []  # nothing reached the tunnel client
 
 
-def test_the_profile_route_has_no_field_for_the_key_and_ignores_extra_ones(make_client, tunnel_client, tmp_path, record):
+def test_the_profile_route_has_no_field_for_the_key_and_ignores_extra_ones(
+    make_client, tunnel_client, tmp_path, record,
+):
     client = make_client()
     folder = launcher_folder(tmp_path)
     body = {"path": str(tunnel_client), "folder": str(folder), "tunnel_id": TID, "api_key": SENTINEL, "key": SENTINEL}
@@ -169,7 +176,9 @@ def test_the_profile_route_refuses_clients_older_than_0_0_19(make_client, tunnel
     assert not (folder / "tunnel-profiles").exists()
 
 
-def test_the_profile_route_creates_then_reuses_and_the_state_reads_it_back(make_client, tunnel_client, tmp_path, record):
+def test_the_profile_route_creates_then_reuses_and_the_state_reads_it_back(
+    make_client, tunnel_client, tmp_path, record,
+):
     client = make_client()
     folder = launcher_folder(tmp_path)
     body = {"path": str(tunnel_client), "folder": str(folder), "tunnel_id": TID, "port": 8092}
@@ -195,7 +204,9 @@ def test_the_start_script_route_needs_a_profile_and_a_client(make_client, tunnel
     assert post(client, "/api/connect/start-script", {"folder": str(folder)}).status_code == 422
 
 
-def test_the_start_script_route_previews_writes_and_refuses_to_overwrite(make_client, tunnel_client, tmp_path, record, monkeypatch):
+def test_the_start_script_route_previews_writes_and_refuses_to_overwrite(
+    make_client, tunnel_client, tmp_path, record, monkeypatch,
+):
     monkeypatch.setenv("CONTROL_PLANE_API_KEY", SENTINEL)
     client = make_client()
     folder = launcher_folder(tmp_path)
@@ -229,7 +240,8 @@ def test_a_profile_made_with_a_key_file_gets_a_script_that_never_prompts(make_cl
             "key_file": str(key_file) if os.name == "nt" else "C:\\Keys\\runtime.txt"}
     made = post(client, "/api/connect/profile", body).json()
     assert made["ok"] and made["key_reference"].startswith("file:")
-    script = post(client, "/api/connect/start-script", {"path": str(tunnel_client), "folder": str(folder), "preview": True}).json()
+    ask = {"path": str(tunnel_client), "folder": str(folder), "preview": True}
+    script = post(client, "/api/connect/start-script", ask).json()
     assert script["key_mode"] == "file" and "Read-Host" not in script["text"]
     assert SENTINEL not in script["text"]  # the file's content is never read
 
@@ -251,8 +263,9 @@ def test_the_start_script_runs_doctor_then_run_with_the_exit_policy_set(exe, tmp
     key_file = tmp_path / "key.txt"
     key_file.write_text("not-a-real-key", encoding="ascii")
     ref = "file:" + str(key_file).replace("\\", "/")
-    subprocess.run([sys.executable, str(tunnel_client), "init", "--profile-dir", str(profiles), "--profile", "taskweave",
-                    "--tunnel-id", TID, "--mcp-command", "c", "--control-plane-api-key-ref", ref], check=True)
+    init = [sys.executable, str(tunnel_client), "init", "--profile-dir", str(profiles), "--profile", "taskweave",
+            "--tunnel-id", TID, "--mcp-command", "c", "--control-plane-api-key-ref", ref]
+    subprocess.run(init, check=True)
     ps1 = tmp_path / "taskweave-tunnel.ps1"
     ps1.write_bytes(tunnel_setup.start_script_text(
         client=str(shim), profile="taskweave", profile_dir=str(profiles), key_ref=ref).encode("ascii"))

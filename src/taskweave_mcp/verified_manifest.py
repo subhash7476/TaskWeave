@@ -36,7 +36,8 @@ SURFACES: tuple[Surface, ...] = (
             ("0.0.17", "0.0.18", "0.0.19")),
     Surface(
         "init --sample sample_mcp_stdio_local --profile P --tunnel-id T --mcp-command C (no --profile-dir)",
-        "creates the profile in the %APPDATA% tunnel-client folder and refuses to overwrite it (the manual README path)",
+        "creates the profile in the %APPDATA% tunnel-client folder and refuses to overwrite it "
+        "(the manual README path)",
         ("0.0.17", "0.0.18"),
     ),
     Surface(

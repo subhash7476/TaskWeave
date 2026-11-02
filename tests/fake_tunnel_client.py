@@ -10,7 +10,8 @@ It models only the surfaces tunnel_checks relies on (see verified_manifest.py):
                                          the trap the launcher generator exists to avoid), sends it the MCP
                                          handshake and relays its first reply; 502 when it cannot start.
 
-  init --profile-dir D --profile P --tunnel-id T --mcp-command C [--health-listen-addr A] [--control-plane-api-key-ref R]
+  init --profile-dir D --profile P --tunnel-id T --mcp-command C [--health-listen-addr A]
+       [--control-plane-api-key-ref R]
                                          writes D/P.yaml in the 0.0.19 layout; exit 1 when it exists (no --force).
                                          Exits 3 without --profile-dir: the real client then writes into the real
                                          home folder, which a test must never allow.
@@ -163,7 +164,7 @@ def profile_main(argv):
     record(argv)
     if argv[0] == "doctor":
         text = open(path, encoding="utf-8").read() if os.path.exists(path) else ""
-        ref = next((l.split('"')[1] for l in text.splitlines() if l.strip().startswith("api_key:")), "")
+        ref = next((row.split('"')[1] for row in text.splitlines() if row.strip().startswith("api_key:")), "")
         ok = (ref.startswith("file:") or (ref.startswith("env:") and os.environ.get(ref[4:]))) \
             and os.environ.get("FAKE_TC_DOCTOR") != "fail"
         print("CHECK profile_load             PASS " + path)
