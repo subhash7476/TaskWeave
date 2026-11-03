@@ -209,10 +209,19 @@ def create_control_app(
         if (bad := token_guard(request)) is not None:
             return bad
         name = request.query_params.get("profile")
+        support = request.query_params.get("support") == "1"  # Copy diagnostics (item 4.1)
+
+        def with_support(report: dict, target: str) -> dict:
+            if support:
+                from . import diagnostics
+
+                report["support_text"] = diagnostics.support_report(report, target=target)
+            return report
+
         if not name:
             report = await run_in_threadpool(
                 health.run_checks, os.environ, kind="environment", jobs_dir=default_jobs_dir)
-            return _json({"target": {"kind": "environment", "name": None}, **report})
+            return _json({"target": {"kind": "environment", "name": None}, **with_support(report, "environment")})
         profiles, error = profiles_or_error()
         if error:
             return _json({"error": error}, 409)
@@ -221,7 +230,7 @@ def create_control_app(
         report = await run_in_threadpool(
             health.run_checks, settings.profile_env(profiles[name]), kind="profile",
             jobs_dir=jobs_dir_for(request))
-        return _json({"target": {"kind": "profile", "name": name}, **report})
+        return _json({"target": {"kind": "profile", "name": name}, **with_support(report, f"profile {name}")})
 
     async def cancel_job(request: Request) -> Response:
         """Ask the running TaskWeave server to cancel a queued or running job (see cancel_requests)."""

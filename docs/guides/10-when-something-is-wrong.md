@@ -23,7 +23,7 @@ Find the failing layer and collect the right evidence for a GitHub issue. About 
    claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."
    ```
 
-   It must print `BRIDGE_JOB_OK`. If it asks you to sign in, run `claude` once and finish the sign-in; if it fails with a shim message, install the native Claude Code.
+   It must print `BRIDGE_JOB_OK`. If it asks you to sign in, run `claude` once and finish the sign-in; if it says Claude Code's `claude.exe` is missing behind `claude.cmd`, reinstall Claude Code (guide 01).
 
 3. **Server layer.** Check the installed command and the settings:
 
@@ -40,15 +40,15 @@ Find the failing layer and collect the right evidence for a GitHub issue. About 
 
 6. **Job lifecycle layer.** Open the job in the control center and read `metadata.json`, `stderr.txt` and the report. A timed-out or cancelled job may have partial output by design.
 
-7. **Collect the evidence.** Run:
+7. **Collect the evidence.** In the control center, open **Health** and press **Copy diagnostics**; or run:
 
    ```powershell
-   taskweave doctor --json
+   taskweave doctor --support
    ```
 
-   Also collect the last part of `taskweave-stderr.log`, the guide step that failed, and the job ID if there is one. Do not collect the whole jobs folder unless asked.
+   Both make a support report: the versions, every check and its hint, with secrets, key-shaped text, paths in your home folder, your user name, e-mail addresses and tunnel IDs removed. Also collect the last part of `taskweave-stderr.log`, the guide step that failed, and the job ID if there is one. Do not collect the whole jobs folder unless asked.
 
-8. **Remove secrets before you post.** Remove runtime keys, tokens, tunnel IDs, personal paths, email addresses and any file contents you do not want public. Replace them with `<redacted>`. The control center's exports are already redacted, but check anything you copied by hand.
+8. **Remove secrets before you post.** Remove runtime keys, tokens, tunnel IDs, personal paths, email addresses and any file contents you do not want public. Replace them with `<redacted>`. The support report from **Copy diagnostics** or `taskweave doctor --support` has those removed already, but read it before you post, and check anything you copied by hand.
 
 9. **Open a GitHub issue** at <https://github.com/subhash7476/taskweave-releases/issues>. Say which guide and step failed, what you expected, what you saw, the four versions (TaskWeave, tunnel client, Claude Code, operating system), and the evidence with secrets removed. Do not attach a runtime key or a config file that contains other servers' values.
 

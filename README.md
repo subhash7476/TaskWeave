@@ -147,7 +147,7 @@ C:\TaskWeave\venv\Scripts\taskweave.exe doctor
 control center's Health section: settings, each enabled CLI, the workspace, data folders and
 the jobs folder. It prints `ok`, `warn` or `fail` for each, then `Overall`. Exit codes: `0`
 ok or warnings only, `1` at least one failure, `2` the settings file or profile could not be
-read. `--json` prints the full report for scripts.
+read. `--json` prints the full report for scripts. `--support` prints a support report to paste into an issue: versions, every check and hint, with secret values and key-shaped strings, paths in the home folder, the user name, e-mail addresses and tunnel IDs removed (the control center's Health section has the same as **Copy diagnostics**).
 
 macOS / Linux:
 

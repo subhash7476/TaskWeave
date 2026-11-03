@@ -492,6 +492,24 @@ async function checkHealth(key) {
   healthData = ok ? data : {error: data.error || "The check could not run."};
   renderHealth();
 }
+async function copyDiagnostics() {
+  // The server builds and scrubs the report (diagnostics.py); the page only copies and shows it.
+  const query = "?support=1" + (healthTarget === ENV_KEY ? "" : "&profile=" + encodeURIComponent(healthTarget));
+  let text = null;
+  try { const r = await fetch("/api/health" + query, {headers: {"X-TaskWeave-Token": BOOT.token || ""}}); if (r.ok) text = (await r.json()).support_text; } catch {}
+  const box = document.getElementById("diagnostics") || el("div", {id: "diagnostics", class: "group"});
+  if (!text) { box.replaceChildren(el("div", {class: "banner bad", text: "The support report could not be made. Run taskweave doctor --support in a terminal."})); }
+  else {
+    let copied = false;
+    try { await navigator.clipboard.writeText(text); copied = true; } catch {}
+    const area = el("textarea", {readonly: "readonly", rows: "14", style: "width:100%;font-family:monospace"});
+    area.value = text;
+    box.replaceChildren(
+      el("div", {class: "banner " + (copied ? "ok" : "warn"), text: (copied ? "Copied. " : "Select the text below and copy it. ") + "Read it before you post it: secrets, home-folder paths, your user name, e-mails and tunnel IDs were removed, but check for anything else private."}),
+      area);
+  }
+  if (!box.isConnected) $("#detail").querySelector(".form")?.prepend(box);
+}
 function openJob(jobId) {
   jobsProfile = healthTarget === ENV_KEY ? "" : healthTarget;
   $("#folder").value = jobsProfile; selected = null; thread = null;
@@ -508,7 +526,9 @@ function renderHealth() {
   const root = $("#detail"), d = healthData, form = el("div", {class:"form"});
   form.append(el("div", {class:"actions", style:"margin:0 0 4px;justify-content:space-between"},
     el("h2", {style:"margin:0", text: healthTarget === ENV_KEY ? "Environment variables" : "Profile " + healthTarget}),
-    el("button", {text:"Check again", onclick: () => checkHealth(healthTarget)})));
+    el("span", {class:"actions", style:"margin:0"},
+      el("button", {text:"Copy diagnostics", title:"A support report for an issue: secrets, home-folder paths, user name, e-mails and tunnel IDs removed", onclick: copyDiagnostics}),
+      el("button", {text:"Check again", onclick: () => checkHealth(healthTarget)}))));
   if (d.error) { form.append(el("div", {class:"banner bad", text: d.error})); root.replaceChildren(form); return; }
   form.append(el("div", {class:"chips"}, chip("checked", fmtTime(d.checked_at)), chip("jobs folder", d.jobs_dir)));
   const worst = d.checks.filter(c => c.status === d.overall).map(c => c.title).join(", ");

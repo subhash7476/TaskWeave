@@ -6,6 +6,7 @@ All notable changes to TaskWeave. Releases are published on the public TaskWeave
 
 ### Added
 
+- **Copy diagnostics.** Health in the control center has **Copy diagnostics**, and `taskweave doctor --support` prints the same support report: versions and every check, with secrets, home-folder paths, the user name, e-mail addresses and tunnel IDs removed, ready for an issue.
 - **Updates.** `taskweave update` installs the newest public release with its own installer (checked against GitHub's checksum); `--check` only reports, `--tag` picks a release. The control center shows a notice when a newer release exists, checking at most once a day; `TASKWEAVE_UPDATE_CHECK=false` turns that off.
 - **Uninstall.** `taskweave uninstall` removes what the installer added (the program, shortcuts, PATH entries, a private Python) and asks first; settings and jobs stay unless `--remove-data`, and the workspace is never removed. On Windows TaskWeave is also listed under **Settings, Apps** with an **Uninstall** button.
 - **Control center shortcuts.** `taskweave-control --background` opens the running control center, or starts one without a window first; `taskweave-control --stop` stops it. The installer adds **TaskWeave Control Center** and **Stop TaskWeave Control Center** shortcuts (Start menu, `~/Applications`, the Linux app menu), so the control center is one click away after a restart and no longer needs Task Manager to stop.

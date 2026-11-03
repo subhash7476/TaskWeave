@@ -45,6 +45,9 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--config", default=argparse.SUPPRESS,
                         help="settings file to read profiles from")
     doctor.add_argument("--json", action="store_true", help="print the full report as JSON")
+    doctor.add_argument("--support", action="store_true",
+                        help="print a support report to paste into an issue (secrets, home-folder paths, user "
+                             "name, e-mails and tunnel IDs removed)")
     run_test = commands.add_parser(
         "run-test",
         help="run the first-run test task (read-only, no tools, a few cents) and print a JSON result",
@@ -106,7 +109,11 @@ def run_doctor(args: argparse.Namespace) -> int:
         print(f"Could not check this setup: {type(exc).__name__}", file=sys.stderr)
         return 2
 
-    if getattr(args, "json", False):
+    if getattr(args, "support", False):
+        from . import diagnostics
+
+        print(diagnostics.support_report(report, target=f"profile {profile}" if profile else "environment"), end="")
+    elif getattr(args, "json", False):
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
         for check in report["checks"]:
