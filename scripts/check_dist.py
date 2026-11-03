@@ -39,9 +39,9 @@ WHEEL_REQUIRED = [
 ]
 SDIST_REQUIRED = [
     "pyproject.toml", "README.md", "LICENSE", ".env.example", "docs/permission-modes.md",
-    "docs/providers.md", "scripts/check_dist.py", "scripts/install.cmd", "scripts/install.ps1",
-    "scripts/install.sh", "scripts/make_checksums.py", "scripts/taskweave_install.py", "tests/conftest.py",
-    "tests/fake_claude.py",
+    "docs/providers.md", "scripts/check_dist.py", "scripts/compare_dists.py", "scripts/install.cmd",
+    "scripts/install.ps1", "scripts/install.sh", "scripts/make_checksums.py", "scripts/release_assets.py",
+    "scripts/taskweave_install.py", "tests/conftest.py", "tests/fake_claude.py",
     f"src/{PACKAGE}/__init__.py", f"src/{PACKAGE}/viewer_page.html", f"src/{SHIM}/__init__.py",
     f"src/{SHIM}/__main__.py",
 ]
