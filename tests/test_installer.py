@@ -156,6 +156,21 @@ def test_claude_notes_cover_missing_shim_and_native():
     assert ti.claude_notes(which=lambda name: "/usr/local/bin/claude", windows=False) == []
 
 
+def test_prerequisite_messages_name_the_check_and_the_download_page():
+    powershell = (SCRIPTS / "install.ps1").read_text(encoding="utf-8")
+    shell = (SCRIPTS / "install.sh").read_text(encoding="utf-8")
+    for text in (powershell, shell):
+        assert "Python 3.10 or newer was not found" in text
+        assert "https://www.python.org/downloads/" in text
+    assert "Add python.exe to PATH" in powershell and "Microsoft Store" in powershell
+
+    missing = ti.claude_notes(which=lambda name: None)[0]
+    assert "claude --version" in missing and "BRIDGE_JOB_OK" in missing
+    assert "https://www.anthropic.com/claude-code" in missing
+    assert ti.NO_GH.index("Download taskweave_mcp") < ti.NO_GH.index("Install the GitHub CLI")
+    assert "Download the wheel" in ti.GH_NOT_SIGNED_IN
+
+
 # ------------------------------------------------------------------ finding the wheel with gh
 
 
@@ -257,6 +272,132 @@ def test_a_wrong_sha256_stops_before_anything_is_installed(tmp_path, capsys):
                     "--workspace", str(tmp_path / "w")])
     assert code == 1 and "does not match" in capsys.readouterr().err
     assert not (tmp_path / "r").exists()
+
+
+# ------------------------------------------------------------------ the wheel next to the installer
+
+
+def stub_install(monkeypatch, tmp_path, installed):
+    """Replace everything after the wheel is found, so only the selection is under test."""
+    monkeypatch.setattr(ti, "verify_wheel", lambda *a, **k: None)
+    monkeypatch.setattr(ti, "create_venv", lambda venv: Path(sys.executable))
+    monkeypatch.setattr(ti, "install_wheel", lambda python, wheel, *a: installed.append(Path(wheel)))
+    monkeypatch.setattr(ti, "settings_file", lambda python: tmp_path / "settings.toml")
+    monkeypatch.setattr(ti, "write_profile", lambda *a, **k: False)
+    monkeypatch.setattr(ti, "venv_command", lambda venv, name: Path(name))
+    monkeypatch.setattr(ti, "_stream", lambda cmd: 0)
+    monkeypatch.setattr(ti, "open_control_center", lambda *a, **k: None)
+    monkeypatch.setattr(ti, "claude_notes", lambda *a, **k: [])
+
+
+def test_one_local_wheel_is_used_announced_and_not_downloaded(monkeypatch, tmp_path, capsys):
+    folder = tmp_path / "installer"
+    folder.mkdir()
+    wheel = make_wheel(folder, "1.0.0")
+    monkeypatch.setattr(ti, "__file__", str(folder / "taskweave_install.py"))
+    installed = []
+    stub_install(monkeypatch, tmp_path, installed)
+    monkeypatch.setattr(ti, "fetch_wheel", lambda *a, **k: pytest.fail("must not download a local wheel"))
+
+    assert ti.run_install(options(root=str(tmp_path / "r"), workspace=str(tmp_path / "w"))) == 0
+    assert installed == [wheel]
+    assert f"Using the wheel found in this folder: {wheel.name}" in capsys.readouterr().out
+
+
+def test_two_local_wheels_stop_before_anything_is_created(monkeypatch, tmp_path, capsys):
+    folder = tmp_path / "installer"
+    folder.mkdir()
+    first, second = make_wheel(folder, "1.0.0"), make_wheel(folder, "1.1.0")
+    monkeypatch.setattr(ti, "__file__", str(folder / "taskweave_install.py"))
+    monkeypatch.setattr(ti, "fetch_wheel", lambda *a, **k: pytest.fail("must not download"))
+
+    with pytest.raises(ti.InstallError) as caught:
+        ti.run_install(options(root=str(tmp_path / "r"), workspace=str(tmp_path / "w")))
+    message = str(caught.value)
+    assert "Several TaskWeave files" in message and first.name in message and second.name in message
+    assert "Keep only the one you want" in message
+    assert not (tmp_path / "r").exists()
+    assert "Using the wheel" not in capsys.readouterr().out
+
+
+def test_no_local_wheel_calls_the_latest_release_download(monkeypatch, tmp_path):
+    folder = tmp_path / "installer"
+    folder.mkdir()
+    monkeypatch.setattr(ti, "__file__", str(folder / "taskweave_install.py"))
+    seen = []
+
+    def fake_fetch(repo, tag, dest):
+        seen.append((repo, tag))
+        return tmp_path / "downloaded.whl", None
+
+    monkeypatch.setattr(ti, "fetch_wheel", fake_fetch)
+    installed = []
+    stub_install(monkeypatch, tmp_path, installed)
+
+    assert ti.run_install(options(root=str(tmp_path / "r"), workspace=str(tmp_path / "w"))) == 0
+    assert seen == [("owner/repo", None)]
+    assert installed == [tmp_path / "downloaded.whl"]
+
+
+def test_a_browser_renamed_wheel_is_named_and_not_used(monkeypatch, tmp_path, capsys):
+    folder = tmp_path / "installer"
+    folder.mkdir()
+    renamed = folder / "taskweave_mcp-1.0.0-py3-none-any (1).whl"
+    renamed.write_bytes(b"not a real wheel")
+    monkeypatch.setattr(ti, "__file__", str(folder / "taskweave_install.py"))
+    monkeypatch.setattr(ti, "fetch_wheel", lambda *a, **k: (tmp_path / "downloaded.whl", None))
+    stub_install(monkeypatch, tmp_path, [])
+
+    ti.run_install(options(root=str(tmp_path / "r"), workspace=str(tmp_path / "w")))
+    out = capsys.readouterr().out
+    assert "not a TaskWeave file name" in out and renamed.name in out
+
+
+def test_an_explicit_wheel_wins_over_the_folder(monkeypatch, tmp_path):
+    folder = tmp_path / "installer"
+    folder.mkdir()
+    make_wheel(folder, "1.0.0")
+    other = tmp_path / "other.whl"
+    other.write_bytes(b"a wheel the user chose")
+    monkeypatch.setattr(ti, "__file__", str(folder / "taskweave_install.py"))
+    monkeypatch.setattr(ti, "fetch_wheel", lambda *a, **k: pytest.fail("must not download"))
+    installed = []
+    stub_install(monkeypatch, tmp_path, installed)
+
+    assert ti.run_install(options(wheel=str(other), root=str(tmp_path / "r"),
+                                  workspace=str(tmp_path / "w"))) == 0
+    assert installed == [other.resolve()]
+
+
+def test_a_tag_downloads_even_when_a_wheel_is_in_the_folder(monkeypatch, tmp_path):
+    folder = tmp_path / "installer"
+    folder.mkdir()
+    make_wheel(folder, "1.0.0")
+    monkeypatch.setattr(ti, "__file__", str(folder / "taskweave_install.py"))
+    seen = []
+
+    def fake_fetch(repo, tag, dest):
+        seen.append(tag)
+        return tmp_path / "tagged.whl", None
+
+    monkeypatch.setattr(ti, "fetch_wheel", fake_fetch)
+    stub_install(monkeypatch, tmp_path, [])
+
+    assert ti.run_install(options(tag="v0.2.0", root=str(tmp_path / "r"),
+                                  workspace=str(tmp_path / "w"))) == 0
+    assert seen == ["v0.2.0"]
+
+
+def test_names_that_only_resemble_a_wheel_are_ignored_and_named(tmp_path, capsys):
+    folder = tmp_path / "installer"
+    folder.mkdir()
+    names = ("not_taskweave-1.0.0-py3-none-any.whl", "taskweave_mcp-1.0.0-py2-none-any.whl")
+    for name in names:
+        (folder / name).write_bytes(b"x")
+    assert ti.local_wheel(folder) is None
+    out = capsys.readouterr().out
+    assert "Using the wheel" not in out
+    assert all(name in out for name in names)
 
 
 # ------------------------------------------------------------------ control center launch

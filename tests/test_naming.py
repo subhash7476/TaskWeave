@@ -163,7 +163,8 @@ def test_readme_install_and_run_commands():
     # Proprietary and distributed privately: install a wheel from a GitHub Release, never a public index.
     install = README.split("## Install", 1)[1].split("\n## ", 1)[0]
     assert "It is not on PyPI or any other public package index" in install
-    assert 'gh release download v0.1.0 --repo subhash7476/TaskWeave --pattern "*.whl"' in install
+    assert 'gh release download --repo subhash7476/TaskWeave --pattern "install.ps1"' in install
+    assert "install.cmd" in install
     assert "-m pip install C:\\path\\to\\taskweave_mcp-" in install
     assert "-m pip install /path/to/taskweave_mcp-" in install
     assert "uvx --from . taskweave --help" in install
