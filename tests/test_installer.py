@@ -84,7 +84,8 @@ def installed_version(python: Path) -> str:
 def options(**overrides) -> argparse.Namespace:
     values = {"wheel": None, "sha256": None, "tag": None, "root": None, "workspace": None,
               "profile": "taskweave", "repo": "owner/repo", "no_open": True, "pip_arg": [],
-              "accept_eula": True, "gh": False, "no_path": True}  # never touch this machine's PATH
+              "accept_eula": True, "gh": False, "no_path": True,  # never touch this machine's PATH
+              "no_shortcuts": True}
     values.update(overrides)
     return argparse.Namespace(**values)
 

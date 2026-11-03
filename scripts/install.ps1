@@ -43,6 +43,9 @@
 .PARAMETER NoPath
     Do not put the taskweave commands on PATH.
 
+.PARAMETER NoShortcuts
+    Do not create the Start-menu shortcuts for the control center.
+
 .PARAMETER Repo
     The GitHub repository to download from (owner/name). Default: the public TaskWeave releases repository.
 
@@ -62,7 +65,8 @@ param(
     [switch]$AcceptEula,
     [switch]$Gh,
     [string]$Repo,
-    [switch]$NoPath
+    [switch]$NoPath,
+    [switch]$NoShortcuts
 )
 
 $ErrorActionPreference = "Stop"
@@ -186,6 +190,7 @@ if ($AcceptEula) { $forward += "--accept-eula" }
 if ($Gh) { $forward += "--gh" }
 if ($Repo) { $forward += "--repo", $Repo }
 if ($NoPath) { $forward += "--no-path" }
+if ($NoShortcuts) { $forward += "--no-shortcuts" }
 
 # -I: ignore the current folder and PYTHONPATH, so a stray file next to the shell cannot be imported.
 $forward += $script:BootstrapArgs

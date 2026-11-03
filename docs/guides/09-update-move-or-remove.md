@@ -47,7 +47,7 @@ Keep TaskWeave healthy when a new release arrives, move it to another computer, 
 
 10. **Remove the virtual environment.** Stop every TaskWeave process, then delete the virtual environment folder. On Windows the default is under `%LOCALAPPDATA%\TaskWeave`; on macOS and Linux it is `~/taskweave`. This removes the program, not your settings or jobs.
 
-11. **Check nothing is left running.** Close the control center window and stop the tunnel client window. If a job was running, it is stopped when its server stops; a restart may mark it failed or re-attach it, depending on whether its process is still alive.
+11. **Check nothing is left running.** Stop the control center with the **Stop TaskWeave Control Center** shortcut (Start menu on Windows, Applications on a Mac, the app menu on Linux) or `taskweave-control --stop`, and close the tunnel client window. If a job was running, it is stopped when its server stops; a restart may mark it failed or re-attach it, depending on whether its process is still alive.
 
 12. **Keep the release files you trust.** If you may need to roll back later, keep the zip of the version you trust; it holds its own `SHA256SUMS.txt`. Do not keep a runtime key in that folder.
 

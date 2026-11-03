@@ -113,7 +113,8 @@ On macOS and Linux download `install.sh` instead of `install.ps1` and run `sh in
 5. writes a starter `taskweave` profile and a workspace folder (`~/TaskWeaveWorkspace`), **never overwriting an existing settings file**;
 6. runs `taskweave doctor` and tells you what to fix, for example a missing or unsigned Claude Code, or a `.cmd` shim that Windows must not use;
 7. puts the `taskweave`, `taskweave-control` and `taskweave-viewer` commands on PATH, so they work in a new terminal: on Windows it copies them into `<install folder>\bin` and adds that folder to your user PATH; on macOS and Linux it links them into `~/.local/bin` and, when that folder is not on PATH, adds one marked line to your shell's start-up file (`~/.zshrc`, `~/.bashrc` or `~/.profile`). Another program's command of the same name is never replaced. `-NoPath` / `--no-path` skips this;
-8. starts the control center and opens its **Setup** page in your browser (see [Control center](#control-center-and-settings-profiles); it keeps running in the background; `-NoOpen` / `--no-open` skips this).
+8. creates two shortcuts, **TaskWeave Control Center** (runs `taskweave-control --background`: opens the running control center, or starts one without a window first) and **Stop TaskWeave Control Center** (`--stop`), in the Start menu on Windows, `~/Applications` on a Mac and the app menu on Linux, so the control center is one click away after a restart (`-NoShortcuts` / `--no-shortcuts` skips this);
+9. starts the control center and opens its **Setup** page in your browser (see [Control center](#control-center-and-settings-profiles); it keeps running in the background; `-NoOpen` / `--no-open` skips this).
 
 It does not start the MCP server or run a job. The settings file is the usual per-user one (or `TASKWEAVE_CONFIG`, if set); an existing file is never edited, so if it has no profile with the chosen name the installer says so, skips `doctor`, and tells you to pass `-Profile` with one of your profiles or to create one in the control center. Running it again is safe: the same version changes nothing, a newer release upgrades the package, and your settings are kept. Options: `-Wheel <file>` / `--wheel <file>` installs a wheel from another folder (no download happens), `-Tag v0.1.0` / `--tag v0.1.0` picks a release, `-AcceptEula` / `--accept-eula` accepts the licence agreement without asking, and `-Root`, `-Workspace`, `-Profile` (`--root`, `--workspace`, `--profile`) change the folders and profile name. `install.cmd` accepts the same options and passes them to `install.ps1`. The installer needs `taskweave_install.py` next to it. From a checkout, run `.\scripts\install.ps1` or `sh scripts/install.sh` directly.
 
@@ -268,6 +269,8 @@ Command line: `taskweave --transport stdio|http [--host 127.0.0.1] [--port 8080]
 
 ```bash
 taskweave-control                       # settings file: $TASKWEAVE_CONFIG or the per-user taskweave.toml
+taskweave-control --background          # open the running one, or start one without a window first
+taskweave-control --stop                # stop the one running for this settings file
 taskweave-control --config D:/tw/taskweave.toml --port 8765
 ```
 

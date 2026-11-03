@@ -679,6 +679,72 @@ def _broadcast_environment_change() -> None:
         pass
 
 
+# ------------------------------------------------------------------ shortcuts (item 3.6)
+
+SHORTCUT_NAME = "TaskWeave Control Center"
+
+
+def _ps_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def windows_shortcut_script(folder: Path, control: Path, settings: Path) -> str:
+    """PowerShell that writes the Start-menu shortcuts (open, stop) with WScript.Shell."""
+    lines = ["$shell = New-Object -ComObject WScript.Shell",
+             f"[void][System.IO.Directory]::CreateDirectory({_ps_quote(str(folder))})"]
+    for name, arguments in ((SHORTCUT_NAME, "--background"), (f"Stop {SHORTCUT_NAME}", "--stop")):
+        link = folder / f"{name}.lnk"
+        link_arguments = arguments + ' --config "' + str(settings) + '"'
+        lines += [
+            f"$link = $shell.CreateShortcut({_ps_quote(str(link))})",
+            f"$link.TargetPath = {_ps_quote(str(control))}",
+            f"$link.Arguments = {_ps_quote(link_arguments)}",
+            "$link.WindowStyle = 7",  # minimized: the console window only flashes
+            f"$link.Description = {_ps_quote(name)}",
+            "$link.Save()",
+        ]
+    return "\n".join(lines)
+
+
+def create_shortcuts(control: Path, settings: Path, *, platform: str | None = None, home: Path | None = None,
+                     environ=None, run=None) -> list[str]:
+    """Shortcuts that open (or start) the control center and stop it. Returns the files written."""
+    platform = sys.platform if platform is None else platform
+    home = Path.home() if home is None else home
+    environ = os.environ if environ is None else environ
+    written: list[str] = []
+    if platform.startswith("win"):
+        appdata = environ.get("APPDATA") or str(home / "AppData" / "Roaming")
+        folder = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "TaskWeave"
+        script = windows_shortcut_script(folder, control, settings)
+        result = (run or _capture)(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script])
+        if result.returncode != 0:
+            note("Note: the Start-menu shortcuts could not be created; use `taskweave-control --background`.")
+            return []
+        return [str(folder)]
+    if platform == "darwin":
+        folder = home / "Applications"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, arguments in ((SHORTCUT_NAME, "--background"), (f"Stop {SHORTCUT_NAME}", "--stop")):
+            path = folder / f"{name}.command"
+            path.write_text(f'#!/bin/sh\nexec "{control}" {arguments} --config "{settings}"\n', encoding="utf-8")
+            path.chmod(0o755)
+            written.append(str(path))
+        return written
+    folder = home / ".local" / "share" / "applications"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, arguments, slug in ((SHORTCUT_NAME, "--background", "taskweave-control"),
+                                  (f"Stop {SHORTCUT_NAME}", "--stop", "taskweave-control-stop")):
+        path = folder / f"{slug}.desktop"
+        path.write_text(
+            "[Desktop Entry]\nType=Application\n"
+            f"Name={name}\nComment=TaskWeave: jobs, settings and health in your browser\n"
+            f'Exec="{control}" {arguments} --config "{settings}"\nTerminal=false\nCategories=Development;\n',
+            encoding="utf-8")
+        written.append(str(path))
+    return written
+
+
 def open_control_center(control: Path, settings: Path, port: int = CONTROL_PORT) -> None:
     # A fresh install lands in the control center's first-run setup (folders, checks, test task).
     url = f"http://127.0.0.1:{port}/#setup"
@@ -696,8 +762,8 @@ def open_control_center(control: Path, settings: Path, port: int = CONTROL_PORT)
         subprocess.Popen([str(control), "--config", str(settings), "--port", str(port), "--setup"], **kwargs)
     except OSError as exc:
         raise InstallError(f"Could not start the control center: {exc}") from None
-    note(f"It opens in your browser at {url.split('#')[0]} (it keeps running in the background; stop it from "
-         "Task Manager or `taskweave-control` Ctrl+C in a terminal).")
+    note(f"It opens in your browser at {url.split('#')[0]}. It keeps running in the background; stop it with "
+         "the 'Stop TaskWeave Control Center' shortcut or `taskweave-control --stop`.")
 
 
 def local_wheel(folder: Path) -> Path | None:
@@ -800,6 +866,12 @@ def run_install(args: argparse.Namespace) -> int:
     if not getattr(args, "no_path", False):
         say("Putting the taskweave commands on PATH")
         write_record(root, path=add_commands_to_path(root, venv))
+    if not getattr(args, "no_shortcuts", False):
+        shortcuts = create_shortcuts(control, settings)
+        if shortcuts:
+            note(f"Shortcuts: '{SHORTCUT_NAME}' opens the control center (starting it when needed); "
+                 f"'Stop {SHORTCUT_NAME}' stops it.")
+        write_record(root, shortcuts=shortcuts)
     profiles = [] if created else existing_profiles(settings)
     doctor = 0
     if created or args.profile in profiles:
@@ -850,6 +922,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--bootstrapped-uv", help=argparse.SUPPRESS)
     p.add_argument("--bootstrapped-python-dir", help=argparse.SUPPRESS)
     p.add_argument("--no-open", action="store_true", help="do not start and open the control center")
+    p.add_argument("--no-shortcuts", action="store_true",
+                   help="do not create the Start-menu / Applications shortcuts for the control center")
     p.add_argument("--no-path", action="store_true",
                    help="do not put the taskweave commands on PATH (Windows: user PATH; macOS, Linux: ~/.local/bin)")
     p.add_argument("--pip-arg", action="append", default=[], help=argparse.SUPPRESS)

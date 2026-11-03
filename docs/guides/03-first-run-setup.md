@@ -10,7 +10,7 @@ Use the control center's Setup page to choose folders, check the setup, run one 
 
 - TaskWeave installed, as in [Install TaskWeave](02-install-taskweave.md).
 - Claude Code installed and signed in, as in [Before you install](01-before-you-install.md).
-- The control center open. If it is not, run `taskweave-control --setup` in a new terminal window.
+- The control center open. If it is not, use the **TaskWeave Control Center** shortcut (Start menu on Windows, Applications on a Mac, the app menu on Linux) and open **Setup**, or run `taskweave-control --setup` in a new terminal window.
 
 ## Steps
 

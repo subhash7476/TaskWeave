@@ -30,6 +30,7 @@ from starlette.routing import Route
 from . import (
     cancel_requests,
     claude_desktop,
+    control_process,
     health,
     onboarding,
     settings,
@@ -808,9 +809,30 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-open", action="store_true", help="do not open a browser window")
     p.add_argument("--setup", action="store_true", help="open the first-run setup page (used by the installer)")
+    run = p.add_mutually_exclusive_group()
+    run.add_argument("--background", action="store_true",
+                     help="open the running control center, or start one without a window first (shortcuts use this)")
+    run.add_argument("--stop", action="store_true", help="stop the control center running for this settings file")
     args = p.parse_args(argv)
 
     settings_file = settings.settings_path(override=args.config)
+    url = f"http://127.0.0.1:{args.port}/" + ("#setup" if args.setup else "")
+    if args.stop:
+        stopped, message = control_process.stop(settings_file)
+        print(message, file=sys.stderr)
+        return 0 if stopped else 1
+    if args.background:
+        if not control_process.answers(args.port):
+            forward = [a for a in (argv if argv is not None else sys.argv[1:]) if a not in ("--background",)]
+            if not control_process.start_background([*forward, "--no-open"], args.port):
+                print(f"The control center did not start on port {args.port}. Run taskweave-control in a terminal "
+                      "to see why.", file=sys.stderr)
+                return 1
+        if not args.no_open:
+            webbrowser.open(url)
+        print(f"The control center is at {url} (taskweave-control --stop stops it).", file=sys.stderr)
+        return 0
+
     try:
         jobs_dir = Path(args.jobs_dir).expanduser() if args.jobs_dir else jobs_dir_override()
         if jobs_dir is None:
@@ -820,14 +842,21 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         jobs_dir = None
-    url = f"http://127.0.0.1:{args.port}/" + ("#setup" if args.setup else "")
     print(f"Settings file: {settings_file}\nJobs folder: {jobs_dir or '(none)'}\nOpen {url}  (Ctrl+C to stop)",
           file=sys.stderr)
     if not args.no_open:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     import uvicorn
 
-    uvicorn.run(create_control_app(settings_file, jobs_dir), host="127.0.0.1", port=args.port, log_level="warning")
+    try:
+        control_process.write_state(settings_file, args.port)
+    except OSError:
+        pass  # --stop cannot find this one; Ctrl+C or closing the window still stops it
+    try:
+        uvicorn.run(create_control_app(settings_file, jobs_dir), host="127.0.0.1", port=args.port,
+                    log_level="warning")
+    finally:
+        control_process.clear_state(settings_file, pid=os.getpid())
     return 0
 
 

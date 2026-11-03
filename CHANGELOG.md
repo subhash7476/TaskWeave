@@ -6,6 +6,7 @@ All notable changes to TaskWeave. Releases are published on the public TaskWeave
 
 ### Added
 
+- **Control center shortcuts.** `taskweave-control --background` opens the running control center, or starts one without a window first; `taskweave-control --stop` stops it. The installer adds **TaskWeave Control Center** and **Stop TaskWeave Control Center** shortcuts (Start menu, `~/Applications`, the Linux app menu), so the control center is one click away after a restart and no longer needs Task Manager to stop.
 - **Commands on PATH.** After an install, `taskweave`, `taskweave-control` and `taskweave-viewer` work in a new terminal: on Windows through `<install folder>\bin` on the user PATH, on macOS and Linux through `~/.local/bin`. `-NoPath` / `--no-path` skips it. This makes the `taskweave --version` steps in guides 02 and 09 work as written.
 - **One download.** Each release has one zip per system (`TaskWeave-<version>-<system>.zip`: Windows x64 and arm64, macOS Apple silicon and Intel, Linux x64 and arm64) holding the installer, the wheel, the pins, the EULA, checksums and every dependency. Extract it and double-click `install.cmd`, or run `sh install.sh`. `install.cmd` now says what to do when it is run from inside an unextracted zip.
 - **Offline install.** A `wheelhouse` folder of dependency wheels next to the installer (the install bundles carry one) is used first, with no network at all; PyPI is used only when those wheels do not fit the machine's Python.
