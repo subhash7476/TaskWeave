@@ -94,11 +94,11 @@ The installer finds the wheel in its own folder and checks it against `SHA256SUM
 **The `gh` way (Windows, macOS, Linux).** You need Python 3.10+ and the [GitHub CLI](https://cli.github.com) signed in to an account that can see the repository (`gh auth login`). On Windows:
 
 ```powershell
-gh release download --repo subhash7476/TaskWeave --pattern "install.ps1" --pattern "taskweave_install.py" --pattern "install.cmd" --pattern "*.whl"
+gh release download --repo subhash7476/TaskWeave --pattern "install.ps1" --pattern "taskweave_install.py" --pattern "install.cmd" --pattern "*.whl" --pattern "SHA256SUMS.txt"
 .\install.ps1
 ```
 
-On macOS and Linux download `install.sh` instead of `install.ps1` and run `sh install.sh`. To install a release candidate, add `--tag v0.2.0rc1` (or the tag the guide names) to `gh release download`. The installer:
+On macOS and Linux download `install.sh` instead of `install.ps1` and run `sh install.sh`. Keep `SHA256SUMS.txt` in the pattern list: the installer checks the wheel against it, and without it the wheel is installed unchecked. To install a release candidate, put its tag right after `download` (for example `gh release download v0.2.0rc3 --repo ...`; `gh` has no `--tag` flag), then run the installer as usual. The installer:
 
 1. uses the one TaskWeave wheel next to it (checked against `SHA256SUMS.txt` when that file is present), or downloads the latest release's wheel with `gh` and checks its SHA-256 against the one GitHub reports (if GitHub reports none it says so and carries on);
 2. creates a virtual environment (Windows: `%LOCALAPPDATA%\TaskWeave\venv`; macOS and Linux: `~/taskweave/venv`) and installs the wheel;

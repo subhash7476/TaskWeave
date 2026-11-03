@@ -165,6 +165,12 @@ def test_readme_install_and_run_commands():
     assert "It is not on PyPI or any other public package index" in install
     assert 'gh release download --repo subhash7476/TaskWeave --pattern "install.ps1"' in install
     assert "install.cmd" in install and "SHA256SUMS.txt" in install
+    for line in install.splitlines():
+        if line.startswith("gh release download") and '"install.ps1"' in line:
+            # Without the checksum file next to it, the installer installs the wheel unchecked.
+            assert '--pattern "SHA256SUMS.txt"' in line, line
+    # `gh release download` takes the tag as its first argument; it has no --tag flag.
+    assert not re.search(r"--tag v[^`]*`[^`]*to `gh release download`", install)
     assert "-m pip install C:\\path\\to\\taskweave_mcp-" in install
     assert "-m pip install /path/to/taskweave_mcp-" in install
     assert "uvx --from . taskweave --help" in install

@@ -47,7 +47,7 @@ Install TaskWeave into its own virtual environment and open the control center. 
 
    A browser download loses the executable bit, which is why the line starts with `sh`. A double-click installer is Windows-only.
 
-8. If you have the GitHub CLI signed in and prefer it, download the files with `gh` and run `install.ps1` or `sh install.sh`. To install a candidate, add `--tag v0.2.0rc1` (or the tag the release page shows) to the download command.
+8. If you have the GitHub CLI signed in and prefer it, download the same files, including `SHA256SUMS.txt`, with `gh` and run `install.ps1` or `sh install.sh`. To install a candidate, put its tag right after `download`, for example `gh release download v0.2.0rc3` (the tag the release page shows); `gh` has no `--tag` flag.
 
 9. If you downloaded only the wheel, you can install it yourself after creating a virtual environment:
 
