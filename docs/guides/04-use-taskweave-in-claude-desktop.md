@@ -47,6 +47,7 @@ Add TaskWeave to Claude Desktop with the button, restart Claude Desktop, and see
 |---|---|
 | `No claude_desktop_config.json was found` | Open Claude Desktop, choose **Settings, Developer, Edit Config**, then paste the path it opens into the box and preview again. The button never creates a missing file. |
 | `That file is not valid JSON` | The message names the line and column. Open the file from **Edit Config**, fix the JSON, and preview again. The file was not changed. |
+| `That is not Claude Desktop's config file` | The path you pasted is not where Claude Desktop keeps its config. The message lists the right places; open **Settings, Developer, Edit Config** in Claude Desktop and paste the path of the file it opens. |
 | `The file changed after the preview` | Something rewrote the file. Press **Preview again**, then apply. |
 | `Claude Desktop may be running` | Quit Claude Desktop completely, including from the system tray, then press **Preview again** and apply. |
 | The tools do not appear | Quit Claude Desktop completely and start it again. Check the config file has a `taskweave` entry under `mcpServers`. |

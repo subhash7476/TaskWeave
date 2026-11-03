@@ -362,7 +362,7 @@ How it is enforced (details, full tool matrix and limits: [docs/permission-modes
 
 ## Use with Claude Desktop (stdio)
 
-**The easy way.** In the control center's Setup wizard, open **Connect** and choose **Claude Desktop**. The page finds `claude_desktop_config.json`, shows a preview (the command and arguments it will add, and the names of the other servers, never their values), and **Add to Claude Desktop** writes the entry after keeping a byte-for-byte backup. Quit Claude Desktop completely first, including from the system tray, and start it again afterwards. The page shows the backup name; put it back to undo.
+**The easy way.** In the control center's Setup wizard, open **Connect** and choose **Claude Desktop**. The page finds `claude_desktop_config.json`, shows a preview (the command and arguments it will add, and the names of the other servers, never their values), and **Add to Claude Desktop** writes the entry after keeping a byte-for-byte backup. It only ever changes Claude Desktop's own config file in the places Claude Desktop keeps it; any other file is refused, even one with the same name. Quit Claude Desktop completely first, including from the system tray, and start it again afterwards. The page shows the backup name; put it back to undo.
 
 The button writes the entry for the saved profile, so the workspace and Claude CLI path in that profile are used:
 

@@ -137,6 +137,14 @@ def post_json(client, path, payload, **headers):
     return client.post(path, content=json.dumps(payload), headers={**base, **headers})
 
 
+@pytest.fixture(autouse=True)
+def claude_locations(env, monkeypatch):
+    """The route tests write under tmp_path, so make those files Claude Desktop's own locations."""
+    def known(**kwargs):
+        return sorted(env[0].parent.glob("*/claude_desktop_config.json"))
+    monkeypatch.setattr(control.claude_desktop, "candidate_paths", known)
+
+
 def claude_config(env, name="claude", data=None):
     path = env[0].parent / name
     path.mkdir(parents=True, exist_ok=True)
@@ -250,3 +258,16 @@ def test_claude_desktop_requests_need_a_profile_confirm_and_a_valid_hash(client,
     assert post_json(client, "/api/claude-desktop/apply", {
         "profile": "a", "path": str(config), "config_hash": None,
     }).status_code in (400, 409)
+
+
+def test_claude_desktop_routes_refuse_a_file_claude_desktop_never_reads(client, env, monkeypatch):
+    elsewhere = claude_config(env, data={"mcpServers": {}})
+    monkeypatch.setattr(control.claude_desktop, "candidate_paths", lambda **kwargs: [])  # not a known location
+    before = elsewhere.read_bytes()
+    preview = post_json(client, "/api/claude-desktop/preview", {"profile": "a", "path": str(elsewhere)})
+    assert preview.status_code == 409 and "not Claude Desktop's config file" in preview.json()["error"]
+    applied = post_json(client, "/api/claude-desktop/apply", {
+        "profile": "a", "path": str(elsewhere), "config_hash": None, "confirm": True})
+    assert applied.status_code == 409 and "not Claude Desktop's config file" in applied.json()["error"]
+    assert elsewhere.read_bytes() == before
+    assert list(elsewhere.parent.iterdir()) == [elsewhere]  # no backup, no temporary file

@@ -678,6 +678,8 @@ def create_control_app(
 
     # ---- Claude Desktop config: preview, backup and atomic replace (no file contents ever leave) ----
 
+    NOT_CLAUDE_CONFIG = "That is not Claude Desktop's config file, so TaskWeave will not change it."
+
     def claude_entry(profile: str) -> dict:
         return claude_desktop.entry(
             onboarding.suggestions()["taskweave_command"], profile, settings_file,
@@ -712,6 +714,8 @@ def create_control_app(
             return _json({"error": error}, 409)
         if profile not in profiles:
             return _json({"error": "Choose a saved profile first."}, 422)
+        if not claude_desktop.allowed_path(Path(raw_path).expanduser()):
+            return _json({"error": NOT_CLAUDE_CONFIG + " " + claude_desktop.where_claude_keeps_it()}, 409)
         try:
             result = await run_in_threadpool(
                 claude_desktop.preview, Path(raw_path).expanduser(), claude_entry(profile))
@@ -746,6 +750,8 @@ def create_control_app(
             return _json({"error": error}, 409)
         if profile not in profiles:
             return _json({"error": "Choose a saved profile first."}, 422)
+        if not claude_desktop.allowed_path(Path(raw_path).expanduser()):
+            return _json({"error": NOT_CLAUDE_CONFIG + " " + claude_desktop.where_claude_keeps_it()}, 409)
         try:
             result = await run_in_threadpool(
                 claude_desktop.apply, Path(raw_path).expanduser(), claude_entry(profile), config_hash,
