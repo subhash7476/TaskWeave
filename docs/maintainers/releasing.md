@@ -103,4 +103,15 @@ A **candidate** tag is `v` plus the package version, for example `v0.2.0rc1`, an
    `prepare_public_repo.py` copies the landing page, `EULA.md`, the guides, the README (as the public reference page, `reference.md` under `docs`) and the user docs, rewrites every link for that layout and fails if one would break; it never copies `docs/architecture/`, `docs/maintainers/`, code or tests. The public repository's Issues are the support venue that guide 10 names. Add `--prerelease` for a candidate there too.
 9. In a fresh folder, with no GitHub sign-in, run the published `install.sh` (or `install.cmd`) with no wheel next to it and check that it downloads the release from the public repository, verifies it, and that `taskweave --version` prints `taskweave X.Y.Z`. For a candidate, pass `--tag vX.Y.Z` (`-Tag` on Windows).
 
+**Signed Windows setup program (optional, recommended).** Without a signature, Windows shows "Windows protected your PC" for the downloaded `install.cmd`, and users must click **More info**, **Run anyway**. A signed setup program avoids that, and its publisher name builds SmartScreen reputation over time. On a Windows machine with [Inno Setup 6](https://jrsoftware.org/isinfo.php) and a code-signing certificate (for example [Azure Trusted Signing](https://learn.microsoft.com/azure/trusted-signing/), or an OV/EV certificate):
+
+```powershell
+Expand-Archive dist\TaskWeave-X.Y.Z-windows-x64.zip -DestinationPath build\setup-x64
+iscc /DVersion=X.Y.Z /DBundleDir=build\setup-x64\TaskWeave-X.Y.Z packaging\windows\TaskWeave.iss
+signtool sign /fd sha256 /tr http://timestamp.acs.microsoft.com /td sha256 /dlib <Azure.CodeSigning.Dlib.dll> /dmdf <metadata.json> TaskWeave-Setup-X.Y.Z.exe
+signtool verify /pa TaskWeave-Setup-X.Y.Z.exe
+```
+
+Repeat with the `windows-arm64` bundle and `/DArch=arm64 /DSuffix=-arm64`. The setup program shows the licence (`EULA.txt` from the bundle), copies the bundle to a temporary folder it writes itself (so no file carries the download mark), and runs `install.ps1 -AcceptEula` there; TaskWeave's own uninstaller (Settings, Apps) removes the install. Attach `TaskWeave-Setup-X.Y.Z.exe` (and the `-arm64` one) to both releases, list them in `SHA256SUMS.txt` (run `make_checksums.py` again with them added), and point guide 02's Windows step at them once they exist. `packaging/windows/TaskWeave.iss` is checked by `tests/test_bundle.py`, but it has not been built in CI.
+
 **If a release turns out to be bad.** Do not change the files of a published release in place: people may already have installed them, and a version number should always mean the same files. Mark the release as a pre-release or edit its notes to say what is wrong and which version to use instead, fix the problem, and publish a new version. Deleting a GitHub Release does not delete its tag; if you remove one, delete the tag as well (`git push origin --delete vX.Y.Z`) and do not reuse that version number. If a secret or personal path was released by mistake, treat it as exposed: rotate the secret first, then delete the release assets, and remember that anyone may already have downloaded them from the public release.

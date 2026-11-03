@@ -6,7 +6,7 @@
 writes ``dist/TaskWeave-X.Y.Z-windows-x64.zip`` holding one folder ``TaskWeave-X.Y.Z``:
 
     install.cmd + install.ps1 (Windows) or install.sh (macOS, Linux)
-    taskweave_install.py, the wheel, constraints.txt, EULA.md
+    taskweave_install.py, the wheel, constraints.txt, EULA.md (Windows also EULA.txt, for the setup program)
     wheelhouse/            the dependency wheels for this system (scripts/make_wheelhouse.py)
     SHA256SUMS.txt         checksums of the files above, which the installer checks
     START HERE.txt         what to do, in three lines
@@ -73,6 +73,10 @@ def build(system: str, wheel: Path, wheelhouse: Path, out: Path) -> Path:
     files.append((wheel.name, wheel.read_bytes(), REGULAR))
     for name in ("constraints.txt", "EULA.md"):
         files.append((name, (ROOT / name).read_bytes(), REGULAR))
+    if system.startswith("windows"):
+        # Inno Setup shows the licence from a .txt file (packaging/windows/TaskWeave.iss).
+        eula = (ROOT / "EULA.md").read_text(encoding="utf-8").replace("\r\n", "\n").replace("\n", "\r\n")
+        files.append(("EULA.txt", eula.encode("utf-8"), REGULAR))
     for path in wheels:
         files.append((f"wheelhouse/{path.name}", path.read_bytes(), REGULAR))
     sums = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data, _ in files if "/" not in name)

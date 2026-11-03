@@ -106,3 +106,25 @@ def test_a_bundle_needs_a_real_wheel_and_wheels_in_the_wheelhouse(parts, tmp_pat
 def test_install_cmd_explains_a_zip_that_was_not_extracted():
     text = (ROOT / "scripts" / "install.cmd").read_text(encoding="ascii")
     assert "Extract All" in text and "install.ps1 was not found" in text
+
+
+# ------------------------------------------------------------------ the signed setup program (item 3.9)
+
+ISS = (ROOT / "packaging" / "windows" / "TaskWeave.iss").read_text(encoding="utf-8")
+
+
+def test_the_windows_bundle_carries_the_licence_as_text_for_the_setup_program(parts):
+    wheel, house, out = parts
+    with zipfile.ZipFile(mb.build("windows-arm64", wheel, house, out)) as archive:
+        eula = archive.read("TaskWeave-1.2.3/EULA.txt")
+    assert b"\r\n" in eula and b"End User License Agreement" in eula
+    assert "TaskWeave-1.2.3/EULA.txt" not in names(mb.build("linux-x64", wheel, house, out))
+
+
+def test_the_setup_program_installs_per_user_shows_the_licence_and_runs_the_bundles_installer():
+    assert "PrivilegesRequired=lowest" in ISS and "CreateAppDir=no" in ISS and "Uninstallable=no" in ISS
+    assert r"LicenseFile={#BundleDir}\EULA.txt" in ISS
+    assert r'"{#BundleDir}\*"; DestDir: "{tmp}\TaskWeave-{#Version}"' in ISS
+    run = ISS[ISS.index("[Run]"):]
+    assert "-ExecutionPolicy Bypass" in run and r"install.ps1" in run and "-AcceptEula" in run
+    assert "#error Pass /DVersion" in ISS and "#error Pass /DBundleDir" in ISS
