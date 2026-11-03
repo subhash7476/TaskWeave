@@ -250,7 +250,8 @@ def _folders_check(problems: list[str], config: cfg.Config | None) -> dict[str, 
             return _check("folders", title, FAIL,
                           f"Cannot list the folder {folder.name!r} ({exc.strerror or type(exc).__name__}).",
                           hint="Check that this user can read the folder.")
-        details.append(f"{folder.name}: {folder.path} (up to {folder.max_mode}, {count} item{'s' if count != 1 else ''})")
+        items = f"{count} item{'s' if count != 1 else ''}"
+        details.append(f"{folder.name}: {folder.path} (up to {folder.max_mode}, {items})")
     n = len(folders)
     return _check("folders", title, OK, f"{n} folder{'s' if n != 1 else ''}, chosen by name per job.", details)
 
