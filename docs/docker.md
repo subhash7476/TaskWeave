@@ -6,7 +6,15 @@ The image is built from `packaging/docker/Dockerfile`: Node 22 (Claude Code's ru
 
 ## Build
 
-From a checkout of the release commit, after building the wheel:
+**From the release files** (no source code needed). From the [releases page](https://github.com/subhash7476/taskweave-releases/releases/latest), download `Dockerfile`, `constraints.txt`, the wheel (`taskweave_mcp-X.Y.Z-py3-none-any.whl`) and `SHA256SUMS.txt` into an empty folder, check them, put the wheel in a `dist` folder, and build there:
+
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing    # macOS: shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+mkdir dist && mv taskweave_mcp-X.Y.Z-py3-none-any.whl dist/
+docker build -t taskweave:X.Y.Z .
+```
+
+**From a checkout** of the release commit, after building the wheel:
 
 ```bash
 python -m build --wheel

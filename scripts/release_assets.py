@@ -36,11 +36,14 @@ def bundles(version: str) -> list[str]:
 
 
 MCPB = "dist/TaskWeave-{version}.mcpb"  # the Claude Desktop extension (scripts/make_mcpb.py)
+# The Docker image's recipe (docs/docker.md). Attached so that a user without the source can build the image
+# from the release files: this, the wheel in a dist folder, and constraints.txt.
+DOCKERFILE = "packaging/docker/Dockerfile"
 
 
 def checksum_inputs(version: str) -> list[str]:
     return [WHEEL.format(version=version), SDIST.format(version=version), *INSTALLER_FILES, CONSTRAINTS, EULA,
-            *bundles(version), MCPB.format(version=version)]
+            *bundles(version), MCPB.format(version=version), DOCKERFILE]
 
 
 def release_assets(version: str) -> list[str]:

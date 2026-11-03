@@ -39,6 +39,7 @@ FIXED = {
     "docs/chatgpt-tunnel.md": "docs/chatgpt-tunnel.md",
     "docs/docker.md": "docs/docker.md",
     "docs/providers/codex.md": "docs/providers/codex.md",
+    "docs/task-templates.md": "docs/task-templates.md",
 }
 # README sections for maintainers only; the public reference page leaves them out.
 MAINTAINER_SECTIONS = ("Manual end-to-end checklist (run before each release)", "Development", "Releasing (maintainer)")

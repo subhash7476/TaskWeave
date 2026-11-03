@@ -36,6 +36,9 @@ All notable changes to TaskWeave. Releases are published on the public TaskWeave
 
 ### Docs
 
+- **Task templates.** `docs/task-templates.md` has eleven ready-to-use prompts (a codebase tour, a bug review, a security pass, uncommitted changes, document summaries, a document comparison, a data question, a research memo, documentation, tests, release notes), each with the permission mode it needs and the files it returns. It is published with the guides and linked from guide 08 and the README.
+- **Landing page.** The public page now starts with what TaskWeave is for, a table of the ways in (the Claude Desktop extension, the full install, ChatGPT, Docker, other clients), the sign-ins it works with, spending limits and a short safety summary.
+- **Docker from the release files.** Releases now carry the `Dockerfile`, so the image can be built from the release page without the source code (`docs/docker.md`, "Build").
 - **Sign in with an API key, Bedrock or Vertex.** A README section lists the variables for each way Claude Code can sign in, which of them reach Claude Code by themselves and which need `TASKWEAVE_PASS_ENV`, where to set them for a terminal, Docker and Claude Desktop, which one Claude Code picks when several are present, and how to check it.
 
 ## 0.2.0rc3 (2026-11-03)

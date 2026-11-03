@@ -571,7 +571,7 @@ Start with the control center's **Health** section (`taskweave-control`): it che
    - **A job reports that a tool or command was denied or unavailable**: that is the mode working. The report usually says which one. Start a new job in the mode you need (a running job's mode cannot be changed). In `read_write`, shell commands never exist; in `full_repository`, anything off the allow-list (see docs/permission-modes.md) is denied, including `rm`, `mv`, `git push` and installs.
    - **Claude cannot see a file you expect**: file tools only reach the workspace, and a symlink or junction that points outside it is refused.
    - **`web` research fails**: web tools are off unless `TASKWEAVE_ALLOW_WEB=true`.
-   - **A needed environment variable is missing for Claude** (for example Bedrock or Vertex credentials): credentials are scrubbed by default. List the names in `TASKWEAVE_PASS_ENV`.
+   - **A needed environment variable is missing for Claude** (for example Bedrock or Vertex credentials): credentials are scrubbed by default. List the names in `TASKWEAVE_PASS_ENV` (see [Sign in with an API key, Bedrock or Vertex](#sign-in-with-an-api-key-bedrock-or-vertex)).
    - `failed` with `cli_missing_required_flags`: the installed Claude CLI is too old for the restriction flags. Upgrade it. The bridge refuses to run without them.
    - **`Model '...' is not allowed here`** or **`Effort '...' is not allowed here`**: the server restricts models or effort levels (`TASKWEAVE_MODELS`, `TASKWEAVE_EFFORTS`, or the profile's lists). `list_providers` shows the allowed values under `job_choices`.
    - **A file you asked for is not in `artifacts`**: Claude must return it in a `<taskweave-artifact filename="...">` block with an allowed extension. A refused block stays in the report, and `metadata.json` says why under `artifact_extraction_notes`.
@@ -593,6 +593,8 @@ Start with the control center's **Health** section (`taskweave-control`): it che
 Set `TASKWEAVE_JOBS_DIR` (or the profile's jobs folder) to a folder outside `%LOCALAPPDATA%` too. Alternatively, start the tunnel client from the regular PowerShell (`C:\Program Files\PowerShell\7\pwsh.exe`) or Windows PowerShell. Check the result by running the launcher by hand from the same window: `$null | cmd /d /c <your launcher>` should exit without printing `Invalid TaskWeave configuration`.
 
 ## Writing good prompts
+
+Ready-to-use prompts for common jobs (a codebase tour, a bug review, a security pass, document summaries, data questions, documentation, tests, release notes), each with the permission mode it needs: [docs/task-templates.md](docs/task-templates.md).
 
 State the task and its boundaries, which checks must not be done (the permission mode, not the prompt, decides what Claude is allowed to do; the prompt cannot widen it), and ask Claude to separate verified facts from inferences and list what it did and did not inspect. A zero exit code does not mean the conclusions are correct.
 
