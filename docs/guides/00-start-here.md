@@ -11,7 +11,7 @@ TaskWeave runs long tasks in the background through your own signed-in Claude Co
 ## You need
 
 - A Windows, macOS or Linux computer where you can install software.
-- Python 3.10 or newer.
+- Nothing else to install first besides Claude Code: if you have no Python 3.10 or newer, the installer sets up a private copy for TaskWeave.
 - Claude Code installed and signed in.
 - A web browser to open the [TaskWeave releases page](https://github.com/subhash7476/taskweave-releases/releases/latest). It is public: no GitHub account or invite is needed.
 - About 30 minutes for the Claude Desktop path, or about an hour for the ChatGPT path if an administrator has to grant permissions.

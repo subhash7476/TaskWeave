@@ -44,6 +44,38 @@ EULA_NAME = "EULA.md"
 EULA_VERSION = "2026-11-03-draft"  # change it whenever EULA.md changes, so people accept the new text
 EULA_URL = f"https://github.com/{PUBLIC_REPO}/blob/main/{EULA_NAME}"
 INSTALL_RECORD = "install.json"  # in the install root: what this installer did, for updates and uninstall
+# When no Python 3.10+ is found, install.ps1 and install.sh fetch Astral's uv and let it install a private
+# Python into the install root (review item 3.2; release-plan rule D9 was changed for this). uv comes from
+# PyPI, pinned by version and SHA-256 per system; these values are the single source, and
+# tests/test_uv_bootstrap.py fails when either shim disagrees. Source: https://pypi.org/pypi/uv/0.13.4/json
+UV_VERSION = "0.13.4"
+UV_PYTHON = "3.12"
+UV_WHEELS = {
+    "windows-x64": (
+        "https://files.pythonhosted.org/packages/2f/b9/b526eab6c72eacc705a58378f6850fde046b28c86fed01bd42da61367c6b/uv-0.13.4-py3-none-win_amd64.whl",
+        "b2ff80397273fff0e02c20eacae6882834c811827d6fc08f658db156fe754386",
+    ),
+    "windows-arm64": (
+        "https://files.pythonhosted.org/packages/7c/f7/4d5fa89d3d10ff6a84e547ef6e02c45b2f2d50e66682da778acf60db63f1/uv-0.13.4-py3-none-win_arm64.whl",
+        "deffa5a4afdb48f3e44fb26e80377d256b330ddcad0373daff4b54f6162b43a4",
+    ),
+    "macos-x64": (
+        "https://files.pythonhosted.org/packages/21/f2/0cb77a1ae43959772f8f7873eb1f4061907fbb1694ce55c79b231f639b1d/uv-0.13.4-py3-none-macosx_10_12_x86_64.whl",
+        "b4bbacea78c9db136cd2ec3147cbfd9ed910b4db5e1877109bd74d0e73bb2eaf",
+    ),
+    "macos-arm64": (
+        "https://files.pythonhosted.org/packages/26/44/5a8733dd1b2e8d6f9cffd1ff6428a3e11dcc7e146a7657e32cfb8d9fb4a4/uv-0.13.4-py3-none-macosx_11_0_arm64.whl",
+        "95f4eb2b991b53b50ec2b18ab612fca8ba1e7a75a47af0331fb8bcd21da3eb03",
+    ),
+    "linux-x64": (
+        "https://files.pythonhosted.org/packages/4b/a1/de02c0913726728eca56ee258875cbba9c7b0572c63f494fd9f55c7852e3/uv-0.13.4-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+        "05e4332791b4d55b6dde8695b7fa6079b26991519f44760887c5dfbd5ca4fe53",
+    ),
+    "linux-arm64": (
+        "https://files.pythonhosted.org/packages/f8/39/be14f051bf34a1822d634819890a2d0cba3b69101e633fb7b9f54d7b4020/uv-0.13.4-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl",
+        "e90ab42825587821096cb0d071e387468da38cfa22818c91f9c0b3c0453048e8",
+    ),
+}
 MIN_PYTHON = (3, 10)
 CONTROL_PORT = 8765
 WHEEL_NAME = re.compile(r"^taskweave_mcp-[0-9][^/\\]*-py3-none-any\.whl$")
@@ -601,6 +633,13 @@ def run_install(args: argparse.Namespace) -> int:
     root.mkdir(parents=True, exist_ok=True)
     if newly_accepted:
         record_eula(root)
+    bootstrapped = {key: value for key, value in (
+        ("uv", getattr(args, "bootstrapped_uv", None)),
+        ("python_dir", getattr(args, "bootstrapped_python_dir", None)),
+    ) if value}
+    # What uninstall and update need: which Python built the venv, and whether TaskWeave installed it.
+    write_record(root, base_python=sys.executable, venv=str(root / "venv"),
+                 **({"bootstrap": bootstrapped} if bootstrapped else {}))
     workspace.mkdir(parents=True, exist_ok=True)
     starter = workspace / "README.txt"
     if not starter.exists():
@@ -667,6 +706,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="download with the GitHub CLI instead of HTTPS (for a private repository; needs gh auth login)")
     p.add_argument("--accept-eula", action="store_true",
                    help="accept the End User License Agreement (EULA.md) without being asked")
+    # Set by install.ps1 / install.sh when they installed a private Python with uv (recorded for uninstall).
+    p.add_argument("--bootstrapped-uv", help=argparse.SUPPRESS)
+    p.add_argument("--bootstrapped-python-dir", help=argparse.SUPPRESS)
     p.add_argument("--no-open", action="store_true", help="do not start and open the control center")
     p.add_argument("--pip-arg", action="append", default=[], help=argparse.SUPPRESS)
     return p

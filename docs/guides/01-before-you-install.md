@@ -15,15 +15,15 @@ Make sure the three things TaskWeave depends on are ready before you run the ins
 
 ## Steps
 
-1. Check Python. Open PowerShell (Windows) or Terminal (macOS and Linux) and run:
+1. Python is optional. Open PowerShell (Windows) or Terminal (macOS and Linux) and run:
 
    ```text
    python --version
    ```
 
-   You should see `Python 3.10` or newer. On macOS or Linux, `python3 --version` is also fine.
+   If you see `Python 3.10` or newer (on macOS or Linux, `python3 --version` is also fine), the installer uses it. If the command is not found, opens the Microsoft Store, or shows an older version, you do not need to fix it: the installer downloads a private Python 3.12 for TaskWeave into its own folder.
 
-2. If Python is missing or older than 3.10, install it from the official page: <https://www.python.org/downloads/>. On Windows, tick **Add python.exe to PATH** in the installer. If you use the Microsoft Store version of Python, its command can open the Store instead of running Python; install the python.org version and use that.
+2. A private Python needs internet access to `files.pythonhosted.org` (for the uv tool) and `github.com` (for Python itself) during the install. If your network blocks them, install Python from <https://www.python.org/downloads/> instead and tick **Add python.exe to PATH** on Windows.
 
 3. Check Claude Code:
 
@@ -64,7 +64,7 @@ Make sure the three things TaskWeave depends on are ready before you run the ins
 
 ## You should see
 
-- `Python 3.10` or newer.
+- `Python 3.10` or newer, or a note to yourself that the installer will set up a private Python.
 - A Claude Code version line, and on Windows a `where.exe claude` line ending in `claude.exe`.
 - `BRIDGE_JOB_OK` from the one-line task.
 - The TaskWeave releases page.
@@ -85,7 +85,7 @@ Make sure the three things TaskWeave depends on are ready before you run the ins
 
 ## Done when
 
-Python 3.10+ runs, Claude Code prints `BRIDGE_JOB_OK`, you can open the releases page, and you have a plain download folder.
+You know whether you have Python 3.10+, Claude Code prints `BRIDGE_JOB_OK`, you can open the releases page, and you have a plain download folder.
 
 ## Next
 

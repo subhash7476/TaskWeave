@@ -8,7 +8,7 @@ Install TaskWeave into its own virtual environment and open the control center. 
 
 ## You need
 
-- Python 3.10 or newer.
+- Nothing besides Claude Code. Without Python 3.10 or newer, the installer sets up a private copy.
 - A download folder with a plain ASCII path.
 - The [TaskWeave releases page](https://github.com/subhash7476/taskweave-releases/releases/latest) open in a browser.
 - No GitHub CLI for the browser path. The `gh` path below is optional.
@@ -80,7 +80,8 @@ Install TaskWeave into its own virtual environment and open the control center. 
 | `Several TaskWeave files are in this folder` | Delete the wheels you do not want, keep one, and run `install.cmd` again. |
 | A note that a file `is not a TaskWeave file name` | The browser may have renamed a repeated download to `... (1).whl`. Delete it and download the wheel again. |
 | `The file does not match the checksum published with the release` | Delete the wheel and `SHA256SUMS.txt`, download both again from the same release, and run `install.cmd` again. Do not install the file. |
-| `Python 3.10 or newer was not found` | Install Python from python.org, tick **Add python.exe to PATH** on Windows, open a new window, and run the installer again. |
+| `Python 3.10 or newer was not found, and a private Python could not be installed` | The message names the cause, usually a blocked download. Install Python from python.org, tick **Add python.exe to PATH** on Windows, open a new window, and run the installer again. |
+| `the uv download does not match its pinned SHA-256` | The download was damaged or changed on the way. Run the installer again; if it repeats, report it (guide 10). Nothing was installed. |
 | `No TaskWeave wheel was found, and the GitHub CLI (gh) was not found` | Use the browser path above: download the wheel and the installer files into one folder, then run `install.cmd`. |
 | `This file came from another computer` | For a file from the TaskWeave releases page, choose **More info**, then **Run anyway**. |
 | The installer opens a folder but not the control center | Run `taskweave-control --setup` from the virtual environment; the exact command is printed at the end of the installer output. |

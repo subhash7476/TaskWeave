@@ -2,7 +2,7 @@
 
 TaskWeave runs long tasks in the background using the Claude Code you already have signed in on your computer. You describe the task, walk away, and collect the finished report later. By default it can only *read* the folder you choose: it cannot change files or run programs.
 
-**You need:** Python 3.10 or newer, Claude Code installed and signed in, and a folder you want it to look at.
+**You need:** Claude Code installed and signed in, and a folder you want it to look at. Python is optional: without Python 3.10 or newer, the installer sets up a private copy for TaskWeave.
 
 **New here?** The [user guides](docs/guides/README.md) take you from no install to a real task. Start with [Start here](docs/guides/00-start-here.md); it explains the Claude Desktop and ChatGPT paths. The rest of this README is the reference. User-visible changes are in [CHANGELOG.md](CHANGELOG.md).
 
@@ -70,7 +70,7 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.10+, or nothing: when the installer finds no Python 3.10 or newer, it downloads Astral's [uv](https://docs.astral.sh/uv/) (pinned by version and SHA-256, from PyPI) into the install folder, and uv installs a private Python 3.12 there. PATH, the Windows registry and any other Python are left alone, and removing the install folder removes it.
 - [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) installed and signed in. Check with `claude -p "say hi"`.
 - **Windows:** use the native `claude.exe` from Claude Code's native installer (`irm https://claude.ai/install.ps1 | iex` in PowerShell; it lands in `%USERPROFILE%\.local\bin`). Installing with `npm install -g @anthropic-ai/claude-code` gives a `claude.cmd` shim instead, which is rejected because `cmd.exe` truncates multi-line prompts and allows command injection. `where.exe claude` shows which you have. If `claude` on your PATH is a shim, set `TASKWEAVE_CLAUDE_BIN` (or the profile's Claude CLI path) to the real `claude.exe`; once that works, `npm uninstall -g @anthropic-ai/claude-code` removes the npm copy.
 - **Claude Code 2.1.317 and newer** print `--output-format json` as one JSON array of every session event when `--restricted` is passed, which TaskWeave always passes. TaskWeave reads only the final `result` element and never returns the other events (they hold host paths and tool output). TaskWeave 0.2.0rc1 and older do not read this shape: every job's report is the raw array, cut short, and the setup test fails with *The reply did not contain the expected text*.
@@ -79,7 +79,7 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 
 **TaskWeave is proprietary and free to use under its [End User License Agreement](EULA.md). Its releases are a public download from the [TaskWeave releases page](https://github.com/subhash7476/taskweave-releases/releases/latest): no GitHub account, invite or `gh` is needed.** The source repository is private. It is not on PyPI or any other public package index, so `pip install taskweave-mcp` and `uvx taskweave-mcp` do not work; the installer puts the wheel (`taskweave_mcp-<version>-py3-none-any.whl`) into a virtual environment of its own. The installer asks you once to accept the EULA (`-AcceptEula` / `--accept-eula` answers for unattended installs) and installs nothing without a yes.
 
-**The browser way (Windows).** You need Python 3.10+ (the user guide "Before you install" lists the checks).
+**The browser way (Windows).** You need nothing else installed: without Python 3.10+, the installer sets up a private one (see [Requirements](#requirements)).
 
 1. Open the [releases page](https://github.com/subhash7476/taskweave-releases/releases/latest). A release candidate is marked *Pre-release*; use one only when a guide tells you to.
 2. Download these files into **one folder**:
@@ -104,12 +104,13 @@ gh release download --repo subhash7476/taskweave-releases --pattern "install.ps1
 
 On macOS and Linux download `install.sh` instead of `install.ps1` and run `sh install.sh`. Keep `SHA256SUMS.txt` in the pattern list: the installer checks the wheel against it, and without it the wheel is installed unchecked. To install a release candidate, put its tag right after `download` (for example `gh release download v0.2.0rc3 --repo ...`; `gh` has no `--tag` flag), then run the installer as usual. Testers of a candidate in the private source repository pass `-Gh -Repo subhash7476/TaskWeave` (`--gh --repo subhash7476/TaskWeave`) so the installer downloads with their `gh` sign-in. The installer:
 
-1. asks once for the licence agreement (the version accepted is kept in `install.json` in the install folder, so a re-run or an update with the same agreement does not ask again);
-2. uses the one TaskWeave wheel next to it (checked against `SHA256SUMS.txt` when that file is present), or downloads the latest release over HTTPS and checks its SHA-256 against the one GitHub reports (if GitHub reports none it says so and carries on);
-3. creates a virtual environment (Windows: `%LOCALAPPDATA%\TaskWeave\venv`; macOS and Linux: `~/taskweave/venv`) and installs the wheel, with the dependency versions the release was tested with when `constraints.txt` is next to it (if pip cannot install those, it tries once more with the newest versions and says so);
-4. writes a starter `taskweave` profile and a workspace folder (`~/TaskWeaveWorkspace`), **never overwriting an existing settings file**;
-5. runs `taskweave doctor` and tells you what to fix, for example a missing or unsigned Claude Code, or a `.cmd` shim that Windows must not use;
-6. starts the control center and opens its **Setup** page in your browser (see [Control center](#control-center-and-settings-profiles); it keeps running in the background; `-NoOpen` / `--no-open` skips this).
+1. finds Python 3.10 or newer, or, when there is none, downloads uv into `<install folder>/uv`, checks it against its pinned SHA-256 (a mismatch stops everything) and lets it install Python 3.12 into `<install folder>/python`;
+2. asks once for the licence agreement (the version accepted is kept in `install.json` in the install folder, so a re-run or an update with the same agreement does not ask again);
+3. uses the one TaskWeave wheel next to it (checked against `SHA256SUMS.txt` when that file is present), or downloads the latest release over HTTPS and checks its SHA-256 against the one GitHub reports (if GitHub reports none it says so and carries on);
+4. creates a virtual environment (Windows: `%LOCALAPPDATA%\TaskWeave\venv`; macOS and Linux: `~/taskweave/venv`) and installs the wheel, with the dependency versions the release was tested with when `constraints.txt` is next to it (if pip cannot install those, it tries once more with the newest versions and says so);
+5. writes a starter `taskweave` profile and a workspace folder (`~/TaskWeaveWorkspace`), **never overwriting an existing settings file**;
+6. runs `taskweave doctor` and tells you what to fix, for example a missing or unsigned Claude Code, or a `.cmd` shim that Windows must not use;
+7. starts the control center and opens its **Setup** page in your browser (see [Control center](#control-center-and-settings-profiles); it keeps running in the background; `-NoOpen` / `--no-open` skips this).
 
 It does not start the MCP server or run a job. The settings file is the usual per-user one (or `TASKWEAVE_CONFIG`, if set); an existing file is never edited, so if it has no profile with the chosen name the installer says so, skips `doctor`, and tells you to pass `-Profile` with one of your profiles or to create one in the control center. Running it again is safe: the same version changes nothing, a newer release upgrades the package, and your settings are kept. Options: `-Wheel <file>` / `--wheel <file>` installs a wheel from another folder (no download happens), `-Tag v0.1.0` / `--tag v0.1.0` picks a release, `-AcceptEula` / `--accept-eula` accepts the licence agreement without asking, and `-Root`, `-Workspace`, `-Profile` (`--root`, `--workspace`, `--profile`) change the folders and profile name. `install.cmd` accepts the same options and passes them to `install.ps1`. The installer needs `taskweave_install.py` next to it. From a checkout, run `.\scripts\install.ps1` or `sh scripts/install.sh` directly.
 
