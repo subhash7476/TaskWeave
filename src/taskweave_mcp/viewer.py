@@ -37,6 +37,7 @@ TAIL_BYTES = 400_000  # where the final event of a long stream is looked for
 META_NAMES = ("metadata.json", "job.json")
 TEXT_FILES = ("prompt.txt", "stdout.txt", "stderr.txt", "report.txt")
 PAGE = Path(__file__).with_name("viewer_page.html")
+PAGE_SCRIPT = Path(__file__).with_name("viewer_page.js")
 _ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 
 
@@ -357,8 +358,14 @@ def create_viewer_app(
     async def index(request: Request) -> Response:
         if (bad := guard(request)) is not None:
             return bad
-        page = PAGE.read_text(encoding="utf-8").replace("/*TASKWEAVE_BOOT*/", f"window.TASKWEAVE = {page_boot};")
+        page = PAGE.read_text(encoding="utf-8").replace("TASKWEAVE_BOOT_JSON", page_boot)
         return HTMLResponse(page, headers=_headers())
+
+    async def page_script(request: Request) -> Response:
+        if (bad := guard(request)) is not None:
+            return bad
+        return Response(PAGE_SCRIPT.read_text(encoding="utf-8"), media_type="text/javascript; charset=utf-8",
+                        headers=_headers())
 
     async def list_jobs(request: Request) -> Response:
         if (bad := guard(request)) is not None:
@@ -451,6 +458,7 @@ def create_viewer_app(
 
     return Starlette(routes=[
         Route("/", index, methods=["GET"]),
+        Route("/page.js", page_script, methods=["GET"]),
         Route("/api/jobs", list_jobs, methods=["GET"]),
         Route("/api/jobs/{job_id}", job_detail, methods=["GET"]),
         Route("/api/jobs/{job_id}/artifacts/{artifact_id}", job_artifact, methods=["GET"]),
@@ -466,7 +474,7 @@ def _headers() -> dict[str, str]:
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": (
             "default-src 'none'; style-src 'unsafe-inline'; "
-            "script-src 'unsafe-inline'; connect-src 'self'"
+            "script-src 'self'; connect-src 'self'"
         ),
         "Referrer-Policy": "no-referrer",
     }

@@ -46,7 +46,7 @@ def test_page_carries_the_token_only_in_the_control_center(client, env):
     page = client.get("/").text
     assert '"mode": "control"' in page and TOKEN in page
     plain = TestClient(viewer.create_viewer_app(env[1]), base_url="http://127.0.0.1:8765").get("/").text
-    assert '"mode": "viewer"' in plain and "token" not in plain.split("window.TASKWEAVE", 1)[1][:80]
+    assert '"mode": "viewer"' in plain and "token" not in plain.split('id="taskweave-boot"', 1)[1][:80]
 
 
 def test_read_settings(client, env):

@@ -591,7 +591,8 @@ def test_the_connect_page_is_in_the_control_center_only(make_client, tmp_path):
 
     from taskweave_mcp import viewer
 
-    page = make_client().get("/").text
+    client = make_client()
+    page = client.get("/").text + client.get("/page.js").text
     assert 'data-view="connect"' in page and "/api/connect/prove" in page
     plain = TestClient(viewer.create_viewer_app(tmp_path), base_url=ORIGIN)
     assert plain.get("/api/connect").status_code == 404

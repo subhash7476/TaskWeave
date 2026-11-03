@@ -446,7 +446,7 @@ def test_saving_the_wizard_values_uses_the_normal_profile_route(client, tmp_path
 def test_the_page_offers_the_wizard_only_in_the_control_center(client, tmp_path):
     from starlette.testclient import TestClient
 
-    page = client.get("/").text
+    page = client.get("/").text + client.get("/page.js").text
     assert 'data-view="setup"' in page and "/api/onboarding/test" in page
     plain = TestClient(viewer.create_viewer_app(tmp_path), base_url=ORIGIN)
     assert plain.get("/api/onboarding/folders").status_code == 404

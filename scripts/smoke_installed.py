@@ -92,6 +92,7 @@ def check_installation(version: str) -> None:
     page = Path(taskweave_mcp.__file__).parent / "viewer_page.html"
     check("the viewer page was installed and is titled TaskWeave",
           page.is_file() and "TaskWeave Session Viewer" in page.read_text(encoding="utf-8"))
+    check("the viewer page script was installed", page.with_name("viewer_page.js").is_file())
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         old = importlib.import_module("claude_research_bridge.config")

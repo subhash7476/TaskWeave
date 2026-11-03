@@ -278,6 +278,8 @@ def test_viewer_page_uses_the_new_name():
     html = (Path(taskweave_mcp.__file__).parent / "viewer_page.html").read_text(encoding="utf-8")
     assert_no_stale_names(html, "viewer_page.html")
     assert "TaskWeave Session Viewer" in html
+    script = (Path(taskweave_mcp.__file__).parent / "viewer_page.js").read_text(encoding="utf-8")
+    assert_no_stale_names(script, "viewer_page.js")
 
 
 async def test_mcp_clients_see_the_new_name_in_server_info_and_tool_text(tmp_path, workspace, fake_bin):

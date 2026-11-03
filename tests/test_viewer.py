@@ -73,7 +73,17 @@ def client(jobs_dir):
 def test_page_served(client):
     r = client.get("/")
     assert r.status_code == 200 and "TaskWeave Session Viewer" in r.text
-    assert "default-src 'none'" in r.headers["content-security-policy"]
+    csp = r.headers["content-security-policy"]
+    assert "default-src 'none'" in csp and "script-src 'self';" in csp and "'unsafe-inline'; connect" not in csp
+    assert '"mode": "viewer"' in r.text.split('id="taskweave-boot"', 1)[1][:40]
+
+
+def test_page_script_served_with_the_same_guards(client):
+    r = client.get("/page.js")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/javascript")
+    assert "const BOOT" in r.text and r.headers["cache-control"] == "no-store"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert client.get("/page.js", headers={"host": "evil.example"}).status_code == 403
 
 
 def test_list_both_layouts_sorted_newest_first(client):

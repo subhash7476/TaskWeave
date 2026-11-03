@@ -34,7 +34,8 @@ EXPECTED_SCRIPTS = {
 WHEEL_REQUIRED = [
     f"{PACKAGE}/__init__.py", f"{PACKAGE}/__main__.py", f"{PACKAGE}/_legacy.py", f"{PACKAGE}/config.py",
     f"{PACKAGE}/jobs.py", f"{PACKAGE}/runner.py", f"{PACKAGE}/server.py", f"{PACKAGE}/viewer.py",
-    f"{PACKAGE}/viewer_page.html", f"{PACKAGE}/providers/__init__.py", f"{PACKAGE}/providers/claude.py",
+    f"{PACKAGE}/viewer_page.html", f"{PACKAGE}/viewer_page.js", f"{PACKAGE}/providers/__init__.py",
+    f"{PACKAGE}/providers/claude.py",
     f"{SHIM}/__init__.py", f"{SHIM}/__main__.py",
 ]
 SDIST_REQUIRED = [
@@ -43,7 +44,8 @@ SDIST_REQUIRED = [
     "scripts/install.ps1", "scripts/install.sh", "scripts/make_checksums.py", "scripts/release_assets.py",
     "scripts/taskweave_install.py", "scripts/make_constraints.py", "constraints.txt", "tests/conftest.py",
     "tests/fake_claude.py",
-    f"src/{PACKAGE}/__init__.py", f"src/{PACKAGE}/viewer_page.html", f"src/{SHIM}/__init__.py",
+    f"src/{PACKAGE}/__init__.py", f"src/{PACKAGE}/viewer_page.html", f"src/{PACKAGE}/viewer_page.js",
+    f"src/{SHIM}/__init__.py",
     f"src/{SHIM}/__main__.py",
 ]
 # Anything containing one of these path parts must never ship.
