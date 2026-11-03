@@ -33,7 +33,8 @@ EXPECTED_SCRIPTS = {
 }
 WHEEL_REQUIRED = [
     f"{PACKAGE}/__init__.py", f"{PACKAGE}/__main__.py", f"{PACKAGE}/_legacy.py", f"{PACKAGE}/config.py",
-    f"{PACKAGE}/jobs.py", f"{PACKAGE}/runner.py", f"{PACKAGE}/server.py", f"{PACKAGE}/viewer.py",
+    f"{PACKAGE}/jobs.py", f"{PACKAGE}/job_common.py", f"{PACKAGE}/job_process.py", f"{PACKAGE}/runner.py",
+    f"{PACKAGE}/server.py", f"{PACKAGE}/viewer.py",
     f"{PACKAGE}/viewer_page.html", f"{PACKAGE}/viewer_page.js", f"{PACKAGE}/providers/__init__.py",
     f"{PACKAGE}/providers/claude.py",
     f"{SHIM}/__init__.py", f"{SHIM}/__main__.py",

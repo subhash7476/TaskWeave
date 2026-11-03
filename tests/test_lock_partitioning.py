@@ -6,7 +6,6 @@ import time
 import pytest
 from conftest import wait_for
 
-from taskweave_mcp import jobs as jobs_module
 from taskweave_mcp import runner
 from taskweave_mcp.jobs import JobManager
 
@@ -111,7 +110,9 @@ def test_queue_promotion_after_a_slow_artifact_finalization(make_config, manager
 
 def test_status_stays_fast_during_a_slow_report_write(make_config, managers, monkeypatch):
     m = managers(make_config())
-    real_write = jobs_module._write_text_atomic
+    from taskweave_mcp import job_process  # the finish (and its report write) lives here since review item 2.4
+
+    real_write = job_process._write_text_atomic
     writing = threading.Event()
 
     def slow_write(path, text):
@@ -120,7 +121,7 @@ def test_status_stays_fast_during_a_slow_report_write(make_config, managers, mon
             time.sleep(0.8)
         return real_write(path, text)
 
-    monkeypatch.setattr(jobs_module, "_write_text_atomic", slow_write)
+    monkeypatch.setattr(job_process, "_write_text_atomic", slow_write)
     job_id = m.submit("x")["job_id"]
     assert writing.wait(20), "report write never started"
     started = time.monotonic()
