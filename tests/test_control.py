@@ -128,3 +128,125 @@ def test_plain_viewer_has_no_settings_api(env):
     c = TestClient(viewer.create_viewer_app(env[1]), base_url="http://127.0.0.1:8765")
     assert c.get("/api/settings").status_code == 404
     assert c.put("/api/settings/profiles/a", json={"values": {}}).status_code in (404, 405)
+
+# ------------------------------------------------------------------ Claude Desktop config
+
+
+def post_json(client, path, payload, **headers):
+    base = {"X-TaskWeave-Token": TOKEN, "Content-Type": "application/json", "Origin": "http://127.0.0.1:8765"}
+    return client.post(path, content=json.dumps(payload), headers={**base, **headers})
+
+
+def claude_config(env, name="claude", data=None):
+    path = env[0].parent / name
+    path.mkdir(parents=True, exist_ok=True)
+    config = path / "claude_desktop_config.json"
+    if data is not None:
+        config.write_text(json.dumps(data), encoding="utf-8")
+    return config
+
+
+def test_claude_desktop_state_returns_candidates_and_the_server_entry(client, env, monkeypatch):
+    config = claude_config(env, data={"mcpServers": {}})
+    monkeypatch.setattr(control.claude_desktop, "candidates", lambda **kwargs: [
+        {"path": str(config), "exists": True, "size": 18, "modified": "2026-11-03T00:00:00+00:00",
+         "has_taskweave": False},
+    ])
+    response = client.get("/api/claude-desktop", params={"profile": "a"}, headers={"X-TaskWeave-Token": TOKEN})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["candidates"][0]["path"] == str(config)
+    assert data["entry"]["args"][:2] == ["--profile", "a"]
+    assert data["entry"]["args"][-2:] == ["--transport", "stdio"]
+    assert client.get("/api/claude-desktop").status_code == 403
+
+
+def test_claude_desktop_preview_and_apply_keep_other_servers_and_never_leak_values(client, env, monkeypatch):
+    config = claude_config(env, data={"mcpServers": {"other": {"env": {"SECRET": "sentinel-value"}}}})
+    original = config.read_bytes()
+    monkeypatch.setattr(control.claude_desktop, "candidates", lambda **kwargs: [])
+
+    preview = post_json(client, "/api/claude-desktop/preview", {"profile": "a", "path": str(config)})
+    assert preview.status_code == 200
+    data = preview.json()
+    assert data["status"] == "new" and data["other_servers"] == ["other"]
+    assert "sentinel-value" not in preview.text
+
+    applied = post_json(client, "/api/claude-desktop/apply", {
+        "profile": "a", "path": str(config), "config_hash": data["config_hash"], "confirm": True,
+    })
+    assert applied.status_code == 200 and applied.json()["status"] == "written"
+    assert "sentinel-value" not in applied.text
+    backup = config.parent / applied.json()["backup"]
+    assert backup.read_bytes() == original
+    new = json.loads(config.read_text(encoding="utf-8"))
+    assert new["mcpServers"]["other"] == {"env": {"SECRET": "sentinel-value"}}
+    assert "taskweave" in new["mcpServers"]
+
+    again = post_json(client, "/api/claude-desktop/preview", {"profile": "a", "path": str(config)})
+    assert again.json()["status"] == "unchanged"
+    second = post_json(client, "/api/claude-desktop/apply", {
+        "profile": "a", "path": str(config), "config_hash": again.json()["config_hash"], "confirm": True,
+    })
+    assert second.status_code == 200 and second.json()["status"] == "unchanged"
+    assert second.json()["backup"] is None
+
+
+def test_claude_desktop_different_entry_needs_replace_and_a_changed_file_is_a_409(client, env):
+    config = claude_config(env, data={"mcpServers": {"taskweave": {"command": "old", "args": []}}})
+    preview = post_json(client, "/api/claude-desktop/preview", {"profile": "a", "path": str(config)}).json()
+    assert preview["status"] == "different"
+    refused = post_json(client, "/api/claude-desktop/apply", {
+        "profile": "a", "path": str(config), "config_hash": preview["config_hash"], "confirm": True,
+    })
+    assert refused.status_code == 409
+
+    config.write_text(json.dumps({"mcpServers": {"other": {}}}), encoding="utf-8")
+    changed = post_json(client, "/api/claude-desktop/apply", {
+        "profile": "a", "path": str(config), "config_hash": preview["config_hash"], "confirm": True,
+    })
+    assert changed.status_code == 409 and changed.json()["code"] == "changed"
+
+
+def test_claude_desktop_busy_replace_is_a_409_with_the_quit_message(client, env, monkeypatch):
+    config = claude_config(env, data={"mcpServers": {}})
+    preview = post_json(client, "/api/claude-desktop/preview", {"profile": "a", "path": str(config)}).json()
+
+    def busy(*args, **kwargs):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(control.claude_desktop.os, "replace", busy)
+    response = post_json(client, "/api/claude-desktop/apply", {
+        "profile": "a", "path": str(config), "config_hash": preview["config_hash"], "confirm": True,
+    })
+    assert response.status_code == 409 and response.json()["code"] == "busy"
+    assert "Quit it completely" in response.json()["error"]
+
+
+@pytest.mark.parametrize("headers, status", [
+    ({"X-TaskWeave-Token": ""}, 403),
+    ({"X-TaskWeave-Token": "wrong"}, 403),
+    ({"Origin": "http://evil.example"}, 403),
+    ({"Content-Type": "text/plain"}, 415),
+    ({"Host": "evil.example"}, 403),
+])
+def test_claude_desktop_writes_use_the_usual_guards(client, env, headers, status):
+    config = claude_config(env, data={"mcpServers": {}})
+    response = post_json(client, "/api/claude-desktop/preview",
+                         {"profile": "a", "path": str(config)}, **headers)
+    assert response.status_code == status
+
+
+def test_claude_desktop_requests_need_a_profile_confirm_and_a_valid_hash(client, env):
+    config = claude_config(env, data={"mcpServers": {}})
+    assert post_json(client, "/api/claude-desktop/preview", {"path": str(config)}).status_code == 422
+    assert post_json(client, "/api/claude-desktop/preview", {"profile": "a", "path": "relative"}).status_code == 409
+    assert post_json(client, "/api/claude-desktop/apply", {
+        "profile": "a", "path": str(config), "confirm": True,
+    }).status_code == 400
+    assert post_json(client, "/api/claude-desktop/apply", {
+        "profile": "a", "path": str(config), "config_hash": "not-a-hash", "confirm": True,
+    }).status_code == 400
+    assert post_json(client, "/api/claude-desktop/apply", {
+        "profile": "a", "path": str(config), "config_hash": None,
+    }).status_code in (400, 409)

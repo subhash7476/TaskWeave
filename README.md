@@ -4,6 +4,8 @@ TaskWeave runs long tasks in the background using the Claude Code you already ha
 
 **You need:** Python 3.10 or newer, Claude Code installed and signed in, and a folder you want it to look at.
 
+**New here?** The [user guides](docs/guides/README.md) take you from no install to a real task. Start with [Start here](docs/guides/00-start-here.md); it explains the Claude Desktop and ChatGPT paths. The rest of this README is the reference. User-visible changes are in [CHANGELOG.md](CHANGELOG.md).
+
 **Works today:** Claude Code, with a choice of model and effort per job, follow-up turns grouped into threads, text files sent back as artifacts (CSV, Markdown, JSON, diagrams), read-only attachment input (text, Markdown, CSV, PDF and common images), and a local control center for jobs, settings and health checks. **Not available yet:** Codex, Gemini, attachments for jobs that can write, and binary files such as images back from Claude. They are planned and are not part of this release.
 
 > **Renamed.** This project was previously called `claude-research-bridge`. The old command names, Python module and `CLAUDE_BRIDGE_*` settings still work for now but are deprecated. See [Upgrading](#upgrading-from-claude-research-bridge).
@@ -76,34 +78,54 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 
 **TaskWeave is distributed privately, as files attached to releases of its private GitHub repository. It is not on PyPI or any other public package index**, so `pip install taskweave-mcp` and `uvx taskweave-mcp` do not work. Install the wheel file (`taskweave_mcp-<version>-py3-none-any.whl`) into a virtual environment of its own.
 
-**The quick way (Windows, macOS, Linux).** You need Python 3.10+ and the [GitHub CLI](https://cli.github.com) signed in to an account that can see the repository (`gh auth login`). Then:
+**The browser way (Windows).** You need Python 3.10+ (the user guide "Before you install" lists the checks); you do not need the GitHub CLI.
+
+1. Open the repository's **Releases** page and open the newest release. A release candidate is marked *Pre-release*; use one only when a guide tells you to.
+2. Download these files into **one folder**:
+   - `taskweave_mcp-<version>-py3-none-any.whl` (exactly one wheel);
+   - `install.ps1` and `taskweave_install.py`;
+   - `install.cmd`;
+   - `SHA256SUMS.txt`.
+3. Double-click `install.cmd`. If Windows says it protected your PC, choose **More info**, then **Run anyway**.
+
+The installer finds the wheel in its own folder and checks it against `SHA256SUMS.txt`; no command is typed and no file name is needed. That check protects against a wrong, partial or corrupted download. It does not protect against a malicious release: whoever can replace the wheel can replace the checksum file next to it. If the browser renamed a repeated download to `... (1).whl`, delete it and download the wheel again: the installer ignores it and says so.
+
+**The `gh` way (Windows, macOS, Linux).** You need Python 3.10+ and the [GitHub CLI](https://cli.github.com) signed in to an account that can see the repository (`gh auth login`). On Windows:
 
 ```powershell
-gh release download --repo subhash7476/TaskWeave --pattern "install.ps1" --pattern "taskweave_install.py"
+gh release download --repo subhash7476/TaskWeave --pattern "install.ps1" --pattern "taskweave_install.py" --pattern "install.cmd" --pattern "*.whl"
 .\install.ps1
 ```
 
-On macOS and Linux download `install.sh` instead of `install.ps1` and run `sh install.sh`. The installer:
+On macOS and Linux download `install.sh` instead of `install.ps1` and run `sh install.sh`. To install a release candidate, add `--tag v0.2.0rc1` (or the tag the guide names) to `gh release download`. The installer:
 
-1. downloads the latest release's wheel with `gh` and checks its SHA-256 against the one GitHub reports (if GitHub reports none it says so and carries on);
+1. uses the one TaskWeave wheel next to it (checked against `SHA256SUMS.txt` when that file is present), or downloads the latest release's wheel with `gh` and checks its SHA-256 against the one GitHub reports (if GitHub reports none it says so and carries on);
 2. creates a virtual environment (Windows: `%LOCALAPPDATA%\TaskWeave\venv`; macOS and Linux: `~/taskweave/venv`) and installs the wheel;
 3. writes a starter `taskweave` profile and a workspace folder (`~/TaskWeaveWorkspace`), **never overwriting an existing settings file**;
 4. runs `taskweave doctor` and tells you what to fix, for example a missing or unsigned Claude Code, or a `.cmd` shim that Windows must not use;
 5. starts the control center and opens its **Setup** page in your browser (see [Control center](#control-center-and-settings-profiles); it keeps running in the background; `-NoOpen` / `--no-open` skips this).
 
-It does not start the MCP server or run a job. The settings file is the usual per-user one (or `TASKWEAVE_CONFIG`, if set); an existing file is never edited, so if it has no profile with the chosen name the installer says so, skips `doctor`, and tells you to pass `-Profile` with one of your profiles or to create one in the control center. Running it again is safe: the same version changes nothing, a newer release upgrades the package, and your settings are kept. Options: `-Wheel <file>` / `--wheel <file>` installs a wheel you downloaded yourself (use this when `gh` is not available; no download happens), `-Tag v0.1.0` / `--tag v0.1.0` picks a release, and `-Root`, `-Workspace`, `-Profile` (`--root`, `--workspace`, `--profile`) change the folders and profile name. The installer needs the `taskweave_install.py` file next to the shell script, which is why the command above downloads both. From a checkout, run `.\scripts\install.ps1` or `sh scripts/install.sh` directly.
+It does not start the MCP server or run a job. The settings file is the usual per-user one (or `TASKWEAVE_CONFIG`, if set); an existing file is never edited, so if it has no profile with the chosen name the installer says so, skips `doctor`, and tells you to pass `-Profile` with one of your profiles or to create one in the control center. Running it again is safe: the same version changes nothing, a newer release upgrades the package, and your settings are kept. Options: `-Wheel <file>` / `--wheel <file>` installs a wheel from another folder (no download happens), `-Tag v0.1.0` / `--tag v0.1.0` picks a release, and `-Root`, `-Workspace`, `-Profile` (`--root`, `--workspace`, `--profile`) change the folders and profile name. `install.cmd` accepts the same options and passes them to `install.ps1`. The installer needs `taskweave_install.py` next to it. From a checkout, run `.\scripts\install.ps1` or `sh scripts/install.sh` directly.
+
+**macOS and Linux.** Download `install.sh`, `taskweave_install.py`, the wheel and `SHA256SUMS.txt` into one folder, open Terminal in that folder, and run one line:
+
+```bash
+sh install.sh
+```
+
+A browser download loses the executable bit, which is why the line starts with `sh`; a double-click installer is Windows-only.
 
 Manual install, if you prefer to do each step yourself. Get the wheel from the repository's *Releases* page (you need access to the repository), or with the GitHub CLI after `gh auth login`:
 
 ```bash
-gh release download v0.1.0 --repo subhash7476/TaskWeave --pattern "*.whl"
+gh release download vX.Y.Z --repo subhash7476/TaskWeave --pattern "*.whl"
 ```
 
-Windows, step by step (PowerShell; the folder is an example, use any folder you like):
+Windows, step by step (PowerShell; the folder and version are examples, use the release you downloaded):
 
 ```powershell
 py -3.12 -m venv C:\TaskWeave\venv
-C:\TaskWeave\venv\Scripts\python.exe -m pip install C:\path\to\taskweave_mcp-0.1.0-py3-none-any.whl
+C:\TaskWeave\venv\Scripts\python.exe -m pip install C:\path\to\taskweave_mcp-X.Y.Z-py3-none-any.whl
 C:\TaskWeave\venv\Scripts\taskweave.exe --version
 C:\TaskWeave\venv\Scripts\taskweave.exe doctor
 ```
@@ -118,11 +140,11 @@ macOS / Linux:
 
 ```bash
 python3 -m venv ~/taskweave/venv
-~/taskweave/venv/bin/python -m pip install /path/to/taskweave_mcp-0.1.0-py3-none-any.whl
+~/taskweave/venv/bin/python -m pip install /path/to/taskweave_mcp-X.Y.Z-py3-none-any.whl
 ~/taskweave/venv/bin/taskweave --version
 ```
 
-`--version` prints `taskweave 0.1.0`. This installs the commands `taskweave` (also available as `taskweave-mcp`), `taskweave-control` (the control center) and `taskweave-viewer` (the read-only session viewer).
+`--version` prints `taskweave X.Y.Z`. This installs the commands `taskweave` (also available as `taskweave-mcp`), `taskweave-control` (the control center) and `taskweave-viewer` (the read-only session viewer).
 
 To build the wheel from a checkout instead: `python -m pip install build`, then `python -m build` (the wheel lands in `dist/`). To run straight from a checkout without building: `uvx --from . taskweave --help`.
 
@@ -322,24 +344,22 @@ How it is enforced (details, full tool matrix and limits: [docs/permission-modes
 
 ## Use with Claude Desktop (stdio)
 
-Add to `claude_desktop_config.json`:
+**The easy way.** In the control center's Setup wizard, open **Connect** and choose **Claude Desktop**. The page finds `claude_desktop_config.json`, shows a preview (the command and arguments it will add, and the names of the other servers, never their values), and **Add to Claude Desktop** writes the entry after keeping a byte-for-byte backup. Quit Claude Desktop completely first, including from the system tray, and start it again afterwards. The page shows the backup name; put it back to undo.
+
+The button writes the entry for the saved profile, so the workspace and Claude CLI path in that profile are used:
 
 ```json
 {
   "mcpServers": {
     "taskweave": {
       "command": "/absolute/path/to/venv/bin/taskweave",
-      "args": ["--transport", "stdio"],
-      "env": {
-        "TASKWEAVE_WORKSPACE": "/absolute/path/to/workspace",
-        "TASKWEAVE_CLAUDE_BIN": "/absolute/path/to/claude"
-      }
+      "args": ["--profile", "taskweave", "--transport", "stdio"]
     }
   }
 }
 ```
 
-`command` is the `taskweave` command from your [install](#install) (on Windows, `C:\\TaskWeave\\venv\\Scripts\\taskweave.exe`, with doubled backslashes inside JSON). Setting `TASKWEAVE_CLAUDE_BIN` explicitly is recommended because desktop apps often start with a smaller `PATH` than your shell.
+Add `"--config", "/absolute/path/to/taskweave.toml"` after the profile name when the profile is in a non-default settings file. `command` is the `taskweave` command from your [install](#install) (on Windows, `C:\\TaskWeave\\venv\\Scripts\\taskweave.exe`). Set the Claude CLI path in the profile if Claude Desktop starts with a smaller `PATH` than your shell. Adding the entry by hand is the fallback: edit the file Claude Desktop opens from **Settings, Developer, Edit Config**. On Linux, Claude Desktop is not an official application, so the button is hidden and this snippet is the only way.
 
 ## Use remotely (HTTP behind a tunnel)
 
@@ -404,7 +424,7 @@ C:\TaskWeave\venv\Scripts\taskweave.exe --version
 C:\TaskWeave\venv\Scripts\taskweave.exe --help
 ```
 
-**Success:** `taskweave 0.1.0`, and the help lists `--transport {stdio,http}`.
+**Success:** `taskweave <version>`, and the help lists `--transport {stdio,http}`.
 
 Now run one MCP handshake over stdio by hand. Paste this into the same PowerShell window; it sends `initialize` and `tools/list` and prints what TaskWeave writes to stdout:
 
@@ -780,10 +800,12 @@ The automated suite uses a stub and never calls the real CLI. Before each releas
 10. **ChatGPT through the OpenAI tunnel client (Windows, manual).** CI cannot run this: it needs a real tunnel, a runtime key, a ChatGPT workspace and a signed-in CLI. Prerequisites and commands are in [Connect TaskWeave to ChatGPT](#connect-taskweave-to-chatgpt-using-the-openai-tunnel-client-windows). With a disposable workspace and the ceiling at `read_only`: Steps 1 and 2 print exactly two JSON lines with `TaskWeave` and the release version; Step 3 `doctor` passes and `/readyz` returns 200; ChatGPT lists the eight tools; Step 5 items 2 to 5 give `completed` (return code `0`, `report_persisted: true`) and `cancelled` (`cancelled_by_user`, `termination_pending: false`); a `read_write` request is rejected with no job created; items 8 and 9 give a second turn in the same thread and a CSV that ChatGPT fetches with `get_job_artifact`. Optionally repeat the write test (item 6) on a separate instance with the ceiling raised, then lower it again.
 11. **Control center and profiles.** With a throwaway settings file: `taskweave-control --config <file>`, create a profile (a missing workspace is reported next to its field and nothing is saved), start `taskweave --profile <name> --config <file>`, and confirm a job uses the profile's default model and effort. Change the default effort in the page and confirm the next job uses it without a restart. In Health, the profile shows all checks OK; with the CLI signed out (or the workspace renamed) the matching check shows *Problem*. On Windows, repeat the start from the Microsoft Store version of PowerShell if you use it.
 12. **Read-only data folders.** Add a folder outside the workspace (with a decoy file next to it, outside both) as a data folder and restart. A `read_only` job reads a file in it and lists it under `data_folders`; asking it to create a file there, or to read the decoy, is refused. A `read_write` job does not get the folder (its `data_folders` is empty and the read is refused). Health shows the folder with its item count.
-13. **One-command installer.** On a clean Windows user account (and on macOS or Linux if you can), with only Python 3.10+, `gh` signed in and no TaskWeave: download `install.ps1` and `taskweave_install.py` from the new release as shown in [Install](#install) and run it. It must download the wheel, report `SHA-256 verified`, create the venv, run `doctor`, and open the control center. Run it a second time (nothing changes, settings kept). Then run it with `-Wheel` and `gh` removed from PATH (still works), and with neither (ends in the two-way instruction, no traceback). Windows has no CI, so this item is the only Windows test of `install.ps1`; the logic itself is covered by `tests/test_installer.py`.
-14. **First-run setup wizard.** With a throwaway settings file (`TASKWEAVE_CONFIG`) and a signed-in Claude Code: `taskweave-control --setup`. The Setup page opens. Create both folders with *Create it for me*, browse into one and use *Up*; *Next* shows the Health cards for the unsaved values. Send the test task: it ends *Ready* in under a minute, and no `onboarding-test` folder is left in the jobs folder. Sign the CLI out (or point the CLI path at a missing file) and repeat: the test fails with the CLI's own message, the folder is kept, and the Jobs list still shows nothing. Save the profile, paste the Claude Desktop snippet into its config, restart Claude Desktop, and confirm the TaskWeave tools appear. Start a second test while one is running (a second browser tab): it is refused.
+13. **One-command installer.** On a clean Windows user account with only Python 3.10+ and no TaskWeave: open the release page, download the wheel, `install.ps1`, `taskweave_install.py`, `install.cmd` and `SHA256SUMS.txt` into one folder, and double-click `install.cmd` with nothing typed. It must find the wheel, report `SHA-256 verified`, create the venv, run `doctor`, and open the control center. Run it a second time (nothing changes, settings kept). Then, with `gh` signed in, run the `gh` path and a candidate with `-Tag`; run it with `-Wheel` and `gh` removed from PATH (still works), and with neither (ends in the two-way instruction, no traceback). Also put two wheels in the folder (plain message, nothing installed), a browser-renamed `... (1).whl` (named in a note), and a deliberately wrong `SHA256SUMS.txt` (nothing installs; the message says the file does not match). Repeat the browser path on macOS or Linux with `sh install.sh` if you can. Windows has no CI, so this item is the only Windows test of `install.ps1` and `install.cmd`; the logic itself is covered by `tests/test_installer.py`, `tests/test_checksums.py` and `tests/test_install_cmd.py`.
+14. **First-run setup wizard.** With a throwaway settings file (`TASKWEAVE_CONFIG`) and a signed-in Claude Code: `taskweave-control --setup`. The Setup page opens. Create both folders with *Create it for me*, browse into one and use *Up*; *Next* shows the Health cards for the unsaved values. Send the test task: it ends *Ready* in under a minute, and no `onboarding-test` folder is left in the jobs folder. Sign the CLI out (or point the CLI path at a missing file) and repeat: the test fails with the CLI's own message, the folder is kept, and the Jobs list still shows nothing. Save the profile, use the Connect step's Add to Claude Desktop button (or paste the snippet on Linux), quit Claude Desktop completely, restart it, and confirm the TaskWeave tools appear; the backup restores the original file. Start a second test while one is running (a second browser tab): it is refused.
 15. **Connect page (Windows).** With a saved profile: `taskweave-control`, Connect. Write the launcher into a folder whose path has a space, **Prove the launcher** (two replies, all tools), then edit the file to add an `echo` line and prove again: it must fail naming the extra output. Point the page at the real `tunnel-client.exe`: the version is read and, for a version newer than the checked ones (0.0.17, 0.0.18, 0.0.19), shown with a note; **Offline check** passes. Confirm the real jobs folder gained no job, heartbeat file or changed job (compare it before and after). Then run the manual Steps 3c to 5 and, for each new tunnel-client release, re-run these surfaces and update the verified versions in `verified_manifest.py` and in this README.
 16. **Tunnel profile and start script (Windows, needs a real tunnel and runtime key).** With tunnel-client 0.0.19 or newer: in Connect, create the tunnel profile with your tunnel ID, then write the start script and double-click `taskweave-tunnel.cmd`. Confirm the key prompt is masked, that the key appears nowhere in the window, in `tunnel-profiles` or in any generated file, that `doctor` passes and `run` starts, and that `curl.exe -i http://127.0.0.1:8080/readyz` (or your port) returns 200. Repeat with a deliberately wrong key (it must fail at `run`, not earlier) and with a broken launcher (the client must stop, because the script sets `MCP_STDIO_FAILURE_POLICY=exit`). Then update the verified-versions manifest and the README's verified paragraph with the version actually tested, including `/readyz`. Then, in Connect step 5, confirm the readiness light turns green on its own (on the version you test, `/readyz` is verified only on 0.0.17 and 0.0.18), press **Watch for a job**, send the first prompt from ChatGPT, and confirm the job appears and completes, with no prompt text shown on the page.
+
+17. **Guide walkthrough.** On a clean Windows user account, follow guides 0 to 10 literally, using only the candidate. The Claude Desktop path must reach a real answer within 30 minutes with zero typed commands after the prerequisites; log every deviation, including the guide step and the fix.
 
 ## Troubleshooting
 
@@ -860,6 +882,8 @@ The other systems are tested outside GitHub Actions, with the same stub CLI:
 
 Releases are **private GitHub Releases** of this private repository, with the wheel and sdist attached. TaskWeave is proprietary and is **not** published to PyPI: PyPI is public, a wheel contains the full source, and PyPI never allows a version number to be reused. Merging to `main` is not a release; a release happens only through the steps below.
 
+A **candidate** tag is `v` plus the package version, for example `v0.2.0rc1`, and its GitHub Release is marked **pre-release**. The installer's default lookup uses GitHub's "latest release" endpoint, which never returns a pre-release, so a candidate is invisible to a default install; use `-Tag v0.2.0rc1` to test it. The final tag is `v0.2.0` and is not a pre-release.
+
 1. Update `version` in `pyproject.toml` and `__version__` in `src/taskweave_mcp/__init__.py` (they must match; `scripts/check_dist.py` checks this). Merge that change to `main` through a pull request.
 2. Run the **manual end-to-end checklist** above against a real, signed-in CLI, including `python scripts/verify_permissions.py`, `python scripts/verify_attachments.py` (about two cents; retry once on a transient sign-in refresh error) and the ChatGPT tunnel check (item 10), on a build of the release commit.
 3. Confirm the release commit is tested: a *Run workflow* run on `main` at the release commit passed; the Windows results on Python 3.10, 3.12 and 3.13 are recorded for it; and the macOS run on Python 3.10 and 3.13 passed on it (see above).
@@ -874,15 +898,22 @@ Releases are **private GitHub Releases** of this private repository, with the wh
    python scripts/check_dist.py dist
    ```
    Remove any local `dist/` first: a stale wheel or sdist makes `check_dist.py` fail with a "stale artifacts" hint, and a stale archive must never be attached to a release.
+   For the **final** release, compare this build with the last candidate:
+   ```bash
+   python scripts/compare_dists.py /path/to/last-candidate-dist dist
+   ```
+   It exits 0 only when the differences are the version string, `README.md` and files under `docs/guides/`. Any other difference means a new candidate and the affected runs again (see [Releasing](#releasing-maintainer)).
 5. Install the wheel into a **new virtual environment outside the checkout** and smoke-test it with the stub (no real CLI, no cost). Run this with that environment's Python, from a folder that is not the checkout:
    ```bash
    python /path/to/checkout/scripts/smoke_installed.py --fake-claude /path/to/checkout/tests/fake_claude.py
    ```
 6. Tag the release commit and push only that tag: `git tag -a vX.Y.Z -m "TaskWeave X.Y.Z"`, then `git push origin vX.Y.Z`.
-7. Create the GitHub Release from that tag with both archives and the three installer files (`install.ps1`, `install.sh`, `taskweave_install.py`) attached, so a user with `gh` can fetch them without a checkout:
+7. Write the checksum file, then create the GitHub Release from that tag with both archives, the four installer files (`install.ps1`, `install.sh`, `taskweave_install.py`, `install.cmd`) and `SHA256SUMS.txt` attached, so a user with `gh` can fetch them without a checkout:
    ```bash
-   gh release create vX.Y.Z dist/taskweave_mcp-X.Y.Z-py3-none-any.whl dist/taskweave_mcp-X.Y.Z.tar.gz scripts/install.ps1 scripts/install.sh scripts/taskweave_install.py --repo subhash7476/TaskWeave --title "TaskWeave X.Y.Z" --notes-file release-notes.md --verify-tag
+   python scripts/make_checksums.py dist/taskweave_mcp-X.Y.Z-py3-none-any.whl dist/taskweave_mcp-X.Y.Z.tar.gz scripts/install.ps1 scripts/install.sh scripts/taskweave_install.py scripts/install.cmd
+   gh release create vX.Y.Z dist/taskweave_mcp-X.Y.Z-py3-none-any.whl dist/taskweave_mcp-X.Y.Z.tar.gz scripts/install.ps1 scripts/install.sh scripts/taskweave_install.py scripts/install.cmd SHA256SUMS.txt --repo subhash7476/TaskWeave --title "TaskWeave X.Y.Z" --notes-file release-notes.md --verify-tag
    ```
+   For a candidate, add `--prerelease`; for the final release, omit it. The notes for this release are in `docs/release/release-notes-0.2.0.md`; pass that path with `--notes-file`.
 8. In a fresh virtual environment, download the wheel from the release (`gh release download vX.Y.Z --repo subhash7476/TaskWeave --pattern "*.whl"`), install it, and check that `taskweave --version` prints `taskweave X.Y.Z`.
 
 **If a release turns out to be bad.** Do not change the files of a published release in place: people may already have installed them, and a version number should always mean the same files. Mark the release as a pre-release or edit its notes to say what is wrong and which version to use instead, fix the problem, and publish a new version. Deleting a GitHub Release does not delete its tag; if you remove one, delete the tag as well (`git push origin --delete vX.Y.Z`) and do not reuse that version number. If a secret or personal path was released by mistake, treat it as exposed: rotate the secret first, then delete the release assets, and remember that everyone with access to the repository may already have downloaded them.

@@ -2,13 +2,15 @@
 # Install TaskWeave into its own virtual environment, check it, and open the control center.
 #
 # A thin shim: it finds a Python 3.10+ and runs taskweave_install.py, which must sit next to this
-# file. Options are passed through:
+# file. On Windows, install.cmd is the double-click wrapper. Options are passed through:
 #
-#   ./install.sh                              download the latest release with the GitHub CLI
+#   ./install.sh                              use the one TaskWeave wheel in this folder, or download
+#                                             the latest release with the GitHub CLI
 #   ./install.sh --wheel ./taskweave_mcp-0.1.0-py3-none-any.whl
 #   ./install.sh --tag v0.1.0 --root ~/taskweave --workspace ~/work --profile taskweave --no-open
 #
-# The repository is private: run `gh auth login` first, or pass --wheel.
+# The repository is private: download the files from its Releases page into one folder, or run
+# `gh auth login` first.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -26,5 +28,5 @@ for candidate in python3.13 python3.12 python3.11 python3.10 python3 python; do
     fi
 done
 
-echo "Python 3.10 or newer was not found. Install it, then run this script again." >&2
+echo "Python 3.10 or newer was not found. Install it from https://www.python.org/downloads/ (macOS: https://www.python.org/downloads/macos/), then run this script again." >&2
 exit 1

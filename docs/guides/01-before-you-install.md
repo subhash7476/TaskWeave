@@ -1,0 +1,76 @@
+# Before you install
+
+Verified with TaskWeave 0.2.0rc1, tunnel-client: not used, on 2026-11-03
+
+## Goal and time
+
+Make sure the three things TaskWeave depends on are ready before you run the installer: Python, Claude Code with a working sign-in, and access to the private repository. About 10 minutes, plus download time.
+
+## You need
+
+- A Windows, macOS or Linux computer.
+- Permission to install software for your user.
+- The repository invite that gives you access to the private TaskWeave repository.
+- A folder path made only of plain ASCII characters, for example `C:\TaskWeave` or `/home/you/taskweave`. The Windows launcher cannot hold some other characters.
+
+## Steps
+
+1. Check Python. Open PowerShell (Windows) or Terminal (macOS and Linux) and run:
+
+   ```text
+   python --version
+   ```
+
+   You should see `Python 3.10` or newer. On macOS or Linux, `python3 --version` is also fine.
+
+2. If Python is missing or older than 3.10, install it from the official page: <https://www.python.org/downloads/>. On Windows, tick **Add python.exe to PATH** in the installer. If you use the Microsoft Store version of Python, its command can open the Store instead of running Python; install the python.org version and use that.
+
+3. Check Claude Code:
+
+   ```text
+   claude --version
+   ```
+
+   You should see a version line. If the command is not found, install Claude Code from <https://www.anthropic.com/claude-code>, then open a new terminal so the command is found.
+
+4. Prove that Claude Code is signed in. Run this one-line task:
+
+   ```text
+   claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."
+   ```
+
+   You should see exactly `BRIDGE_JOB_OK`. If you see a sign-in message instead, run `claude` once in a terminal and finish the sign-in, then run the one-line task again.
+
+5. Check that you can open the repository. Open the private TaskWeave repository in a browser and choose **Releases**. You should see at least one release. You do not need to download anything yet.
+
+6. Choose one folder for the downloaded installer files. Use a plain path with no other characters, for example `C:\TaskWeave-download` or `/home/you/taskweave-download`. Create it now.
+
+7. On Windows, know what the download warning looks like. A downloaded `.cmd` or `.ps1` file may make Windows show **Windows protected your PC** or **This file came from another computer**. The safe action for a file from this repository is **More info**, then **Run anyway**. Do not do this for a file from a source you do not trust.
+
+## You should see
+
+- `Python 3.10` or newer.
+- A Claude Code version line.
+- `BRIDGE_JOB_OK` from the one-line task.
+- The private repository's Releases page.
+- A created download folder with a plain path.
+
+## If it does not match
+
+| What you see | What to do |
+|---|---|
+| `python` opens the Microsoft Store | Install Python from python.org and make sure **Add python.exe to PATH** was ticked. Open a new terminal and check again. |
+| `python` is not found after installing | Close and reopen the terminal. If it still fails, the PATH was not updated; reinstall Python with the PATH option. |
+| `claude` is not found | Install Claude Code from the official page, then open a new terminal. If it is installed, the command may be in a folder that is not on PATH; set the Claude CLI path in the TaskWeave profile later. |
+| The one-line task asks you to sign in | Run `claude` once and finish the sign-in. Then run the one-line task again. |
+| The one-line task prints something else | Read the message. A `.cmd` shim on Windows is not the native `claude.exe`; install the native CLI, or set the Claude CLI path in the profile. |
+| The Releases page is empty or asks for access | You are not signed in to the right account or the invite has not reached you. Ask the repository owner. |
+| Windows warns about the download | For a file from this private repository, choose **More info**, then **Run anyway**. |
+
+## Done when
+
+Python 3.10+ runs, Claude Code prints `BRIDGE_JOB_OK`, you can open the Releases page, and you have a plain download folder.
+
+## Next
+
+[Install TaskWeave](02-install-taskweave.md)

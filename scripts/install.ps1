@@ -8,11 +8,14 @@
     the venv, install, write a starter profile without overwriting settings, run `taskweave doctor`,
     open the control center). It does not start the MCP server or run a job.
 
-    Without -Wheel, the latest release is downloaded with the GitHub CLI (`gh auth login` first; the
-    repository is private). With -Wheel, nothing is downloaded.
+    Without -Wheel or -Tag, the installer uses taskweave_mcp-*.whl in this file's folder when there is
+    exactly one, and otherwise downloads the latest release with the GitHub CLI (`gh auth login` first;
+    the repository is private). With -Wheel, nothing is downloaded. `install.cmd` is the double-click
+    wrapper for Explorer.
 
 .PARAMETER Wheel
-    Path to a taskweave_mcp-*.whl release wheel. Optional when the GitHub CLI is signed in.
+    Path to a taskweave_mcp-*.whl release wheel. Optional when a TaskWeave wheel sits next to this file
+    or the GitHub CLI is signed in.
 
 .PARAMETER Tag
     Release tag to download, for example v0.1.0. Default: the latest release.
@@ -73,14 +76,16 @@ function Find-Python {
 
 $module = Join-Path $PSScriptRoot "taskweave_install.py"
 if (-not (Test-Path -LiteralPath $module -PathType Leaf)) {
-    throw "taskweave_install.py must be in the same folder as this script ($PSScriptRoot). Download both files from the release."
+    [Console]::Error.WriteLine("install.ps1 needs taskweave_install.py in the same folder ($PSScriptRoot). Download install.ps1 and taskweave_install.py from the same release page into this folder.")
+    exit 1
 }
 
 # @(...) keeps a single result an array: PowerShell unrolls a one-element array returned from a function
 # into a bare string, and $found[0] would then be its first character.
 $found = @(Find-Python)
 if ($found.Count -eq 0 -or -not $found[0]) {
-    throw "Python 3.10 or newer was not found. Install it from https://www.python.org/downloads/, then run this script again."
+    [Console]::Error.WriteLine("Python 3.10 or newer was not found. Install it from https://www.python.org/downloads/, then run this again. On Windows, tick 'Add python.exe to PATH' in the installer. If you use the Microsoft Store version of Python, see the TaskWeave guide 'Before you install' (docs/guides/01-before-you-install.md).")
+    exit 1
 }
 $pythonExe = $found[0]
 $pythonArgs = @($found | Select-Object -Skip 1)

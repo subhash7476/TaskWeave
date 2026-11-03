@@ -3,12 +3,14 @@
 It runs before TaskWeave exists on the machine, so it must never import `taskweave_mcp`. The
 `install.ps1` (Windows) and `install.sh` (macOS, Linux) shims find a Python 3.10+ and call this file.
 
-Steps: find the release wheel (a file you pass with --wheel, or the latest release downloaded with the
-GitHub CLI and checked against GitHub's SHA-256), create a virtual environment, install the wheel,
-write a starter settings profile (an existing settings file is never touched), run `taskweave doctor`,
-and open the control center. It does not start the MCP server or run a job.
+Steps: find the release wheel (a file you pass with --wheel, the one TaskWeave wheel next to this file,
+or the latest release downloaded with the GitHub CLI and checked against GitHub's SHA-256), create a
+virtual environment, install the wheel, write a starter settings profile (an existing settings file is
+never touched), run `taskweave doctor`, and open the control center. It does not start the MCP server or
+run a job.
 
-    python scripts/taskweave_install.py [--wheel FILE] [--root DIR] [--workspace DIR] [--profile NAME]
+    python scripts/taskweave_install.py [--wheel FILE] [--tag TAG] [--root DIR] [--workspace DIR]
+                                        [--profile NAME]
 """
 
 from __future__ import annotations
@@ -31,16 +33,27 @@ MIN_PYTHON = (3, 10)
 CONTROL_PORT = 8765
 WHEEL_NAME = re.compile(r"^taskweave_mcp-[0-9][^/\\]*-py3-none-any\.whl$")
 SHIM_SUFFIXES = (".cmd", ".bat", ".ps1")
+GNU_CHECKSUM = re.compile(r"^(?P<hex>[0-9a-fA-F]{64})[ \t]{1,2}\*?(?P<name>.+?)\s*$")
+BSD_CHECKSUM = re.compile(r"^SHA256\s*\((?P<name>.+)\)\s*=\s*(?P<hex>[0-9a-fA-F]{64})\s*$", re.IGNORECASE)
+SUMS_MISMATCH = (
+    "The file does not match the checksum published with the release. Download it again. Do not install it."
+)
 
 NO_GH = (
-    "No wheel was given and the GitHub CLI (gh) was not found. Do one of these:\n"
-    "  1. Install the GitHub CLI (https://cli.github.com), run `gh auth login`, then run this installer again.\n"
-    "  2. Download taskweave_mcp-<version>-py3-none-any.whl from the repository's Releases page and run this\n"
-    "     installer again with --wheel <path to the file> (on Windows: -Wheel <path>)."
+    "No TaskWeave wheel was found, and the GitHub CLI (gh) was not found. Do one of these:\n"
+    "  1. Download taskweave_mcp-<version>-py3-none-any.whl, install.ps1 (or install.sh) and\n"
+    "     taskweave_install.py from the repository's Releases page into one folder, then run the\n"
+    "     installer there with no arguments. It uses the wheel in that folder.\n"
+    "  2. Install the GitHub CLI (https://cli.github.com), run `gh auth login`, then run this installer\n"
+    "     again to download the latest release.\n"
+    "  3. Pass the wheel you downloaded with --wheel <path> (on Windows: -Wheel <path>)."
 )
 GH_NOT_SIGNED_IN = (
-    "The GitHub CLI is installed but not signed in. Run `gh auth login` (you need access to the private "
-    "repository), then run this installer again. Or download the wheel yourself and pass --wheel <path>."
+    "The GitHub CLI is installed but not signed in. You can:\n"
+    "  1. Download the wheel and installer files from the repository's Releases page into one folder and\n"
+    "     run the installer there with no arguments.\n"
+    "  2. Run `gh auth login` (you need access to the private repository), then run this installer again.\n"
+    "  3. Pass the wheel with --wheel <path> (on Windows: -Wheel <path>)."
 )
 
 
@@ -115,17 +128,60 @@ def sha256_of(path: Path) -> str:
 # ------------------------------------------------------------------ finding and checking the wheel
 
 
-def verify_wheel(path: Path, expected: str | None) -> None:
+def parse_checksums(text: str) -> dict[str, str]:
+    """Base name -> lowercase SHA-256 from GNU or BSD checksum text. Unparseable lines are ignored."""
+    entries: dict[str, str] = {}
+    for raw in text.lstrip("\ufeff").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = GNU_CHECKSUM.match(line) or BSD_CHECKSUM.match(line)
+        if not match:
+            continue
+        name = match.group("name").strip()
+        digest = match.group("hex").lower()
+        if not name:
+            continue
+        if name in entries and entries[name] != digest:
+            raise InstallError(
+                f"The checksum file lists {name} twice with different checksums. Download it again."
+            )
+        entries[name] = digest
+    return entries
+
+
+def checksum_from_sums(wheel: Path) -> tuple[str | None, str | None]:
+    """(expected SHA-256, the file it came from) for a wheel next to SHA256SUMS.txt.
+
+    The second value is the sums file's name even when it has no line for the wheel, so the
+    caller can say why nothing was verified. Both are None when the file is absent or unreadable.
+    """
+    sums = wheel.parent / "SHA256SUMS.txt"
+    if not sums.is_file():
+        return None, None
+    try:
+        text = sums.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        note(f"Note: {sums.name} could not be read; the file was not verified.")
+        return None, None
+    return parse_checksums(text).get(wheel.name), sums.name
+
+
+def verify_wheel(path: Path, expected: str | None, mismatch: str | None = None,
+                 source: str | None = None) -> None:
     """Stop on a SHA-256 mismatch. Without an expected value, say plainly that nothing was checked."""
     if not expected:
-        note("Note: no SHA-256 was available for this file, so it was not verified.")
+        if source:
+            note(f"Note: {source} has no line for {path.name}, so the file was not verified.")
+        else:
+            note("Note: no SHA-256 was available for this file, so it was not verified.")
         return
     actual = sha256_of(path)
     if actual.lower() != expected.lower():
-        raise InstallError(
+        raise InstallError(mismatch or (
             f"The SHA-256 of {path.name} does not match.\n  expected {expected.lower()}\n  found    {actual}\n"
             "The file was not installed. Download it again."
-        )
+        ))
     note(f"SHA-256 verified ({actual[:12]}...).")
 
 
@@ -176,12 +232,18 @@ def claude_notes(which=shutil.which, windows: bool | None = None) -> list[str]:
     Sign-in is checked afterwards by `taskweave doctor`, which can ask the CLI.
     """
     found = which("claude")
+    check = (
+        "To check it after installing, run `claude --version`, then\n"
+        '  claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."\n'
+        "which should print BRIDGE_JOB_OK."
+    )
     if not found:
-        return ["Claude Code was not found on PATH. Install it and sign in (run `claude` once), or set its "
-                "path in the control center's Settings."]
+        return ["Claude Code was not found on PATH. TaskWeave uses your own Claude Code, so install it from "
+                "https://www.anthropic.com/claude-code and sign in by running `claude` once. " + check]
     if (os.name == "nt" if windows is None else windows) and found.lower().endswith(SHIM_SUFFIXES):
         return [f"`claude` on PATH is a script shim ({found}). TaskWeave needs the native claude.exe and "
-                "refuses shims. Set the Claude CLI path in Settings to the real claude.exe."]
+                "refuses shims. Install Claude Code from https://www.anthropic.com/claude-code, then set the "
+                "Claude CLI path in the control center's Settings to the real claude.exe. " + check]
     return []
 
 
@@ -282,21 +344,66 @@ def open_control_center(control: Path, settings: Path, port: int = CONTROL_PORT)
          "Task Manager or `taskweave-control` Ctrl+C in a terminal).")
 
 
+def local_wheel(folder: Path) -> Path | None:
+    """The one TaskWeave wheel next to the installer, or None when there is none.
+
+    A second wheel is an error: guessing which one the user wants is worse than asking. A
+    browser-renamed download (``name (1).whl``) does not match WHEEL_NAME; it is named in a note
+    so the user can delete it and download again.
+    """
+    try:
+        entries = [p for p in folder.iterdir() if p.is_file()]
+    except OSError as exc:
+        raise InstallError(
+            f"Could not read the folder next to the installer ({folder}): {exc.strerror or exc}"
+        ) from None
+    matches = sorted((p for p in entries if WHEEL_NAME.match(p.name)), key=lambda p: p.name.lower())
+    if len(matches) > 1:
+        names = "\n  ".join(p.name for p in matches)
+        raise InstallError(
+            "Several TaskWeave files are in this folder:\n  " + names + "\n"
+            "Keep only the one you want and run this again, or pass the file with --wheel "
+            "(on Windows: -Wheel)."
+        )
+    if matches:
+        say(f"Using the wheel found in this folder: {matches[0].name}")
+        return matches[0]
+    others = sorted((p.name for p in entries if p.suffix.lower() == ".whl"), key=str.lower)
+    if others:
+        note(f"Note: found {', '.join(others)}, which is not a TaskWeave file name; if it is the wheel, "
+             "delete it and download it again.")
+    return None
+
+
 def run_install(args: argparse.Namespace) -> int:
     if sys.version_info < MIN_PYTHON:
-        raise InstallError(f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer is required "
-                           f"(this is {sys.version_info.major}.{sys.version_info.minor}).")
+        raise InstallError(
+            f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer is required "
+            f"(this is {sys.version_info.major}.{sys.version_info.minor}). Install it from "
+            "https://www.python.org/downloads/ and run the installer again."
+        )
     root = Path(args.root).expanduser() if args.root else default_root()
     workspace = Path(args.workspace).expanduser() if args.workspace else default_workspace()
 
+    source = None
     if args.wheel:
         wheel = Path(args.wheel).expanduser().resolve()
         if not wheel.is_file():
             raise InstallError(f"Not a wheel file: {wheel}")
         expected = args.sha256
-    else:
+        if expected is None:
+            expected, source = checksum_from_sums(wheel)
+    elif args.tag:
         wheel, expected = fetch_wheel(args.repo, args.tag, root / "downloads")
-    verify_wheel(wheel, expected)
+    else:
+        wheel = local_wheel(Path(__file__).resolve().parent)
+        if wheel is None:
+            wheel, expected = fetch_wheel(args.repo, None, root / "downloads")
+        else:
+            expected = args.sha256
+            if expected is None:
+                expected, source = checksum_from_sums(wheel)
+    verify_wheel(wheel, expected, mismatch=SUMS_MISMATCH if expected and source else None, source=source)
 
     say("Creating folders")
     root.mkdir(parents=True, exist_ok=True)
@@ -353,8 +460,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="install", description="Install TaskWeave into its own virtual environment and check it.",
     )
-    p.add_argument("--wheel", help="path to taskweave_mcp-<version>-py3-none-any.whl (default: download the "
-                                   "latest release with the GitHub CLI)")
+    p.add_argument("--wheel", help="path to taskweave_mcp-<version>-py3-none-any.whl (default: the one "
+                                   "next to this file, or download the latest release with the GitHub CLI)")
     p.add_argument("--sha256", help="expected SHA-256 of --wheel (optional)")
     p.add_argument("--tag", help="release tag to download, for example v0.1.0 (default: the latest release)")
     p.add_argument("--root", help="folder for the virtual environment (default: per-user TaskWeave folder)")

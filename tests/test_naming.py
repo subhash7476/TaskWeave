@@ -163,7 +163,8 @@ def test_readme_install_and_run_commands():
     # Proprietary and distributed privately: install a wheel from a GitHub Release, never a public index.
     install = README.split("## Install", 1)[1].split("\n## ", 1)[0]
     assert "It is not on PyPI or any other public package index" in install
-    assert 'gh release download v0.1.0 --repo subhash7476/TaskWeave --pattern "*.whl"' in install
+    assert 'gh release download --repo subhash7476/TaskWeave --pattern "install.ps1"' in install
+    assert "install.cmd" in install and "SHA256SUMS.txt" in install
     assert "-m pip install C:\\path\\to\\taskweave_mcp-" in install
     assert "-m pip install /path/to/taskweave_mcp-" in install
     assert "uvx --from . taskweave --help" in install
@@ -176,8 +177,9 @@ def test_readme_claude_desktop_snippet_is_valid_and_current():
     config = json.loads(block)
     (name, server), = config["mcpServers"].items()
     assert name == "taskweave" and server["command"].endswith("/taskweave")
-    assert server["args"] == ["--transport", "stdio"]
-    assert all(key.startswith("TASKWEAVE_") for key in server["env"])
+    assert server["args"][:2] == ["--profile", "taskweave"]
+    assert server["args"][-2:] == ["--transport", "stdio"]
+    assert "env" not in server
 
 
 def test_windows_launcher_template_matches_the_readme():
