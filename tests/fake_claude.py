@@ -19,6 +19,7 @@ Behavior is selected with environment variables:
                           result as one JSON array, as Claude Code 2.1.317 does
   FAKE_CLAUDE_SUBTYPE     the result's subtype; with FAKE_CLAUDE_IS_ERROR=1 the result text is then
                           empty (e.g. error_max_budget_usd)
+  FAKE_CLAUDE_COST        if set, the result's total_cost_usd (budget tests)
 """
 
 import json
@@ -148,6 +149,8 @@ def main() -> int:
         "session_id": "fake-session-id",
         "modelUsage": {"fake-model": {"inputTokens": 1, "outputTokens": 1}},
     }
+    if os.environ.get("FAKE_CLAUDE_COST"):
+        result["total_cost_usd"] = float(os.environ["FAKE_CLAUDE_COST"])
     if (not streaming and os.environ.get("FAKE_CLAUDE_EVENT_ARRAY") == "1"
             and "--restricted" in argv):
         print(json.dumps([*stream_events(text), result]))

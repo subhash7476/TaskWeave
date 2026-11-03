@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import __version__, cancel_requests, permissions, runner
+from . import __version__, budget, cancel_requests, permissions, runner
 from . import config as cfg
 from .artifacts import ArtifactError, ArtifactStore
 from .attachments import AttachmentError, AttachmentStore, coerce_requests
@@ -334,6 +334,10 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
                 f"{adapter.spec.display_name} cannot run a job with no tools here.",
                 code="tool_free_unavailable",
             )
+        # A used-up daily or monthly budget refuses new jobs before anything is written (budget.py).
+        # The first-run test task (tool_free) has its own small cap and is never refused here.
+        if not tool_free and (message := budget.check(self.config, self.jobs_dir)):
+            raise JobError(message, code="budget_exceeded")
         policy = self.policy(provider_id)
         model, effort = self._apply_policy(policy, model, effort, adapter.spec)
         if max_cost_usd is not None:

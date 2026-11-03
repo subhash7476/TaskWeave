@@ -180,6 +180,7 @@ class ProviderOutput:
     error_code: str | None = None
     error_message: str | None = None
     raw_metadata: Mapping[str, Any] | None = None
+    cost_usd: float | None = None  # what the CLI says the run cost; feeds the budgets (budget.py)
 
 
 @dataclass(frozen=True)

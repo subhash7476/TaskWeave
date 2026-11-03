@@ -220,6 +220,7 @@ class ClaudeProvider:
         is_error = bool(payload.get("is_error"))
         if is_error and not report.strip():
             report = _error_without_text(payload.get("subtype"))
+        cost = payload.get("total_cost_usd")
         return ProviderOutput(
             report=report,
             models_used=models,
@@ -228,6 +229,8 @@ class ClaudeProvider:
             error_code="claude_reported_error" if is_error else None,
             error_message=report if is_error else None,
             raw_metadata=payload,
+            cost_usd=float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0
+            else None,
         )
 
 

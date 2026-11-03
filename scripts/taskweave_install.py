@@ -537,6 +537,9 @@ def write_profile(path: Path, profile: str, root: Path, workspace: Path) -> bool
         f"workspace = {toml_string(str(workspace))}\n"
         "jobs_dir = 'jobs'\n"
         "claude_bin = ''\n"
+        "# Spending limits for a new install (US dollars); change or empty them in Settings.\n"
+        "max_cost_usd = 2.0\n"
+        "daily_budget_usd = 10.0\n"
     )
     path.write_bytes(text.encode("utf-8"))  # UTF-8 without a BOM, LF endings
     return True

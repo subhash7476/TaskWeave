@@ -9,7 +9,7 @@ import subprocess
 from datetime import datetime, timezone
 from typing import Any
 
-from . import cancel_requests, notify, permissions, report_artifacts, runner
+from . import budget, cancel_requests, notify, permissions, report_artifacts, runner
 from .config import EFFORTS, valid_model_name
 from .job_common import (
     CANCELLED,
@@ -39,6 +39,9 @@ class ProcessMixin:
             mode = self._job_mode(meta)
             # Re-checked at launch: the ceiling may have been lowered since the job was queued.
             permissions.check_allowed(mode, self.config.max_permission_mode)
+            if meta.get("tool_free") is not True and (message := budget.check(self.config, self.jobs_dir)):
+                self._finish(job_id, FAILED, reason="budget_exceeded", error=message)
+                return
             workdir = None
             if meta.get("folder"):
                 try:  # the folder list or its mode may have changed since the job was queued
@@ -540,6 +543,12 @@ class ProcessMixin:
                 )
         if output.models_used:
             fields["models_used"] = list(output.models_used)
+        if output.cost_usd is not None:
+            fields["cost_usd"] = output.cost_usd
+            try:
+                budget.record(self.jobs_dir, job_id, output.cost_usd, provider_id)
+            except OSError:
+                log.warning("could not add job %s to the spend ledger", job_id)
         if output.session_id:
             fields["session_id"] = output.session_id
             if provider_id == "claude":

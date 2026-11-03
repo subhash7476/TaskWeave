@@ -6,6 +6,7 @@ All notable changes to TaskWeave. Releases are published on the public TaskWeave
 
 ### Added
 
+- **Spending limits.** New daily and monthly budgets for all jobs together (`TASKWEAVE_DAILY_BUDGET_USD`, `TASKWEAVE_MONTHLY_BUDGET_USD`, or **Settings**). Once a budget is used up, new jobs are refused with `budget_exceeded` until it resets; each job's cost is recorded in its metadata (`cost_usd`) and in `spend.jsonl`. The installer's starter profile now caps a job at $2 and all jobs at $10 a day, and Health shows what was spent.
 - **Copy diagnostics.** Health in the control center has **Copy diagnostics**, and `taskweave doctor --support` prints the same support report: versions and every check, with secrets, home-folder paths, the user name, e-mail addresses and tunnel IDs removed, ready for an issue.
 - **Updates.** `taskweave update` installs the newest public release with its own installer (checked against GitHub's checksum); `--check` only reports, `--tag` picks a release. The control center shows a notice when a newer release exists, checking at most once a day; `TASKWEAVE_UPDATE_CHECK=false` turns that off.
 - **Uninstall.** `taskweave uninstall` removes what the installer added (the program, shortcuts, PATH entries, a private Python) and asks first; settings and jobs stay unless `--remove-data`, and the workspace is never removed. On Windows TaskWeave is also listed under **Settings, Apps** with an **Uninstall** button.

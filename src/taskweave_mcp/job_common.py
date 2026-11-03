@@ -44,6 +44,7 @@ ERROR_CODES = frozenset({
     "invalid_provider_options",
     "queue_full",
     "too_many_jobs",
+    "budget_exceeded",
     "permission_mode_rejected",
     "model_not_allowed",
     "invalid_model",

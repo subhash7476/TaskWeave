@@ -94,6 +94,8 @@ ENV_DEFAULT_MODEL = "TASKWEAVE_DEFAULT_MODEL"
 ENV_EFFORTS = "TASKWEAVE_EFFORTS"
 ENV_DEFAULT_EFFORT = "TASKWEAVE_DEFAULT_EFFORT"
 ENV_MAX_COST_USD = "TASKWEAVE_MAX_COST_USD"
+ENV_DAILY_BUDGET_USD = "TASKWEAVE_DAILY_BUDGET_USD"
+ENV_MONTHLY_BUDGET_USD = "TASKWEAVE_MONTHLY_BUDGET_USD"
 ENV_FALLBACK_MODEL = "TASKWEAVE_FALLBACK_MODEL"
 # Settings file and profile (see settings.py).
 ENV_CONFIG = "TASKWEAVE_CONFIG"
@@ -116,6 +118,7 @@ _CLAUDE_SETTING_NAMES = {
 # Names introduced with multi-provider support have no CLAUDE_BRIDGE_ alias.
 _NO_LEGACY_NAMES = {
     ENV_PROVIDERS, ENV_DATA_DIRS, ENV_FOLDERS, ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY, ENV_STREAM_OUTPUT,
+    ENV_DAILY_BUDGET_USD, ENV_MONTHLY_BUDGET_USD,
     _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"],
 }
 
@@ -204,6 +207,8 @@ class Config:
     max_queue: int = 20
     max_jobs: int = 200
     retention_days: int = 14
+    daily_budget_usd: float | None = None  # all jobs together, per local day (budget.py)
+    monthly_budget_usd: float | None = None
     viewer_url: str | None = None  # loopback viewer/control-center base URL, or None
     max_prompt_chars: int = 12000
     max_result_chars: int = 30000
@@ -399,6 +404,22 @@ def _setting(
             "them match (values are not shown)."
         )
     return found[0]
+
+
+def _dollars(env: Mapping[str, str], name: str, problems: list[str], warnings: list[str]) -> float | None:
+    """An optional amount of US dollars: more than 0 and less than a million, or unset."""
+    used, raw = _setting(env, name, problems, warnings)
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        problems.append(f"{used} must be a number of US dollars, got {raw!r}.")
+        return None
+    if not 0 < value < 1_000_000:
+        problems.append(f"{used} must be more than 0 and less than 1000000, got {raw}.")
+        return None
+    return value
 
 
 def _int(
@@ -853,6 +874,8 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     max_queue = _int(env, ENV_MAX_QUEUE, 20, 0, problems, warnings)
     max_jobs = _int(env, ENV_MAX_JOBS, 200, 1, problems, warnings)
     retention_days = _int(env, ENV_RETENTION_DAYS, 14, 0, problems, warnings)
+    daily_budget = _dollars(env, ENV_DAILY_BUDGET_USD, problems, warnings)
+    monthly_budget = _dollars(env, ENV_MONTHLY_BUDGET_USD, problems, warnings)
     viewer_url = _viewer_url(env, problems, warnings)
     max_prompt = _int(env, ENV_MAX_PROMPT_CHARS, 12000, 1, problems, warnings)
     max_result = _int(env, ENV_MAX_RESULT_CHARS, 30000, 100, problems, warnings)
@@ -915,6 +938,8 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         max_queue=max_queue,
         max_jobs=max_jobs,
         retention_days=retention_days,
+        daily_budget_usd=daily_budget,
+        monthly_budget_usd=monthly_budget,
         viewer_url=viewer_url,
         max_prompt_chars=max_prompt,
         max_result_chars=max_result,

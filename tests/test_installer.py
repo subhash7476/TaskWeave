@@ -133,6 +133,7 @@ def test_write_profile_writes_valid_toml_and_never_overwrites(tmp_path):
     profile = tomllib.loads(raw.decode("utf-8"))["profiles"]["demo"]
     assert profile["root"] == str(root) and profile["workspace"] == str(workspace)
     assert profile["jobs_dir"] == "jobs" and profile["claude_bin"] == ""
+    assert profile["max_cost_usd"] == 2.0 and profile["daily_budget_usd"] == 10.0  # spending limits by default
     path.write_bytes(b"# my own file\n")
     assert ti.write_profile(path, "demo", root, workspace) is False
     assert path.read_bytes() == b"# my own file\n"

@@ -28,7 +28,9 @@ Use the control center's Setup page to choose folders, check the setup, run one 
 
 7. Press **Next: connect a client**, choose **Claude Desktop**, and follow [Use TaskWeave in Claude Desktop](04-use-taskweave-in-claude-desktop.md). If you cannot pass the test but the checks are otherwise fine, you can continue and fix the test later.
 
-8. Save the profile if the page asks you to. The profile name is what the Claude Desktop entry and the command line use; the default `taskweave` is fine.
+8. Check the spending limits in **Settings**. The installer's starter profile caps one job at $2 and all jobs together at $10 a day; a used-up daily budget refuses new jobs until midnight. Raise or empty them to suit you; the Health section shows what was spent today.
+
+9. Save the profile if the page asks you to. The profile name is what the Claude Desktop entry and the command line use; the default `taskweave` is fine.
 
 ## You should see
 
