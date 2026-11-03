@@ -15,7 +15,7 @@ Add TaskWeave to Claude Desktop with the button, restart Claude Desktop, and see
 
 ## Steps
 
-1. In the Setup wizard, open **Connect** and choose **Claude Desktop**. The page lists the Claude Desktop config file it found. If it found more than one, choose the one with today's date that contains your other servers.
+1. **Shortcut, if you only need Claude Desktop:** download `TaskWeave-<version>.mcpb` from the [releases page](https://github.com/subhash7476/taskweave-releases/releases/latest), double-click it, choose **Install** in Claude Desktop, and pick your workspace folder in the form it shows. Then skip to step 6. Otherwise, in the Setup wizard, open **Connect** and choose **Claude Desktop**. The page lists the Claude Desktop config file it found. If it found more than one, choose the one with today's date that contains your other servers.
 
 2. Press **Preview the change**. The preview shows the command and arguments that will be added, the names of the other servers in the file, and never their values. It also says whether the TaskWeave entry is new, already correct, or different.
 

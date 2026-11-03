@@ -35,9 +35,12 @@ def bundles(version: str) -> list[str]:
     return [BUNDLE.format(version=version, system=system) for system in BUNDLE_SYSTEMS]
 
 
+MCPB = "dist/TaskWeave-{version}.mcpb"  # the Claude Desktop extension (scripts/make_mcpb.py)
+
+
 def checksum_inputs(version: str) -> list[str]:
     return [WHEEL.format(version=version), SDIST.format(version=version), *INSTALLER_FILES, CONSTRAINTS, EULA,
-            *bundles(version)]
+            *bundles(version), MCPB.format(version=version)]
 
 
 def release_assets(version: str) -> list[str]:
