@@ -83,7 +83,8 @@ def installed_version(python: Path) -> str:
 
 def options(**overrides) -> argparse.Namespace:
     values = {"wheel": None, "sha256": None, "tag": None, "root": None, "workspace": None,
-              "profile": "taskweave", "repo": "owner/repo", "no_open": True, "pip_arg": []}
+              "profile": "taskweave", "repo": "owner/repo", "no_open": True, "pip_arg": [],
+              "accept_eula": True, "gh": False}
     values.update(overrides)
     return argparse.Namespace(**values)
 
@@ -167,7 +168,8 @@ def test_prerequisite_messages_name_the_check_and_the_download_page():
     missing = ti.claude_notes(which=lambda name: None)[0]
     assert "claude --version" in missing and "BRIDGE_JOB_OK" in missing
     assert "https://www.anthropic.com/claude-code" in missing
-    assert ti.NO_GH.index("Download taskweave_mcp") < ti.NO_GH.index("Install the GitHub CLI")
+    assert ti.NO_GH.index("without --gh") < ti.NO_GH.index("Install the GitHub CLI")  # no extra program first
+    assert ti.DOWNLOAD_PAGE in ti.NO_GH and ti.DOWNLOAD_PAGE in ti.NO_NETWORK
     assert "Download the wheel" in ti.GH_NOT_SIGNED_IN
 
 
@@ -253,23 +255,27 @@ def test_fetch_wheel_reports_each_failure_in_words(monkeypatch, tmp_path):
         ti.fetch_wheel("owner/repo", None, tmp_path / "dl")
 
 
-def test_main_prints_an_error_and_exits_1_when_there_is_no_wheel_and_no_gh(monkeypatch, capsys, tmp_path):
-    monkeypatch.setattr(ti.shutil, "which", lambda name: None)
-    assert ti.main(["--root", str(tmp_path / "r"), "--workspace", str(tmp_path / "w")]) == 1
+def test_main_prints_an_error_and_exits_1_when_there_is_no_wheel_and_no_network(monkeypatch, capsys, tmp_path):
+    def offline(*_args, **_kwargs):
+        raise ti.urllib.error.URLError("no route to host")
+
+    monkeypatch.setattr(ti, "_https_get", offline)
+    assert ti.main(["--root", str(tmp_path / "r"), "--workspace", str(tmp_path / "w"), "--accept-eula"]) == 1
     err = capsys.readouterr().err
     assert err.startswith("\nError:") and "--wheel" in err and "Traceback" not in err
+    assert "no route to host" in err and ti.DOWNLOAD_PAGE in err
     assert not (tmp_path / "r").exists(), "nothing is created before the wheel is found"
 
 
 def test_a_wheel_that_is_not_a_file_is_refused(tmp_path, capsys):
-    assert ti.main(["--wheel", str(tmp_path / "missing.whl"), "--root", str(tmp_path)]) == 1
+    assert ti.main(["--wheel", str(tmp_path / "missing.whl"), "--root", str(tmp_path), "--accept-eula"]) == 1
     assert "Not a wheel file" in capsys.readouterr().err
 
 
 def test_a_wrong_sha256_stops_before_anything_is_installed(tmp_path, capsys):
     wheel = make_wheel(tmp_path, "1.0.0")
     code = ti.main(["--wheel", str(wheel), "--sha256", "0" * 64, "--root", str(tmp_path / "r"),
-                    "--workspace", str(tmp_path / "w")])
+                    "--workspace", str(tmp_path / "w"), "--accept-eula"])
     assert code == 1 and "does not match" in capsys.readouterr().err
     assert not (tmp_path / "r").exists()
 
@@ -302,7 +308,7 @@ def test_one_local_wheel_is_used_announced_and_not_downloaded(monkeypatch, tmp_p
     monkeypatch.setattr(ti, "__file__", str(folder / "taskweave_install.py"))
     installed = []
     stub_install(monkeypatch, tmp_path, installed)
-    monkeypatch.setattr(ti, "fetch_wheel", lambda *a, **k: pytest.fail("must not download a local wheel"))
+    monkeypatch.setattr(ti, "fetch_release_https", lambda *a, **k: pytest.fail("must not download a local wheel"))
 
     assert ti.run_install(options(root=str(tmp_path / "r"), workspace=str(tmp_path / "w"))) == 0
     assert installed == [wheel]
@@ -314,7 +320,7 @@ def test_two_local_wheels_stop_before_anything_is_created(monkeypatch, tmp_path,
     folder.mkdir()
     first, second = make_wheel(folder, "1.0.0"), make_wheel(folder, "1.1.0")
     monkeypatch.setattr(ti, "__file__", str(folder / "taskweave_install.py"))
-    monkeypatch.setattr(ti, "fetch_wheel", lambda *a, **k: pytest.fail("must not download"))
+    monkeypatch.setattr(ti, "fetch_release_https", lambda *a, **k: pytest.fail("must not download"))
 
     with pytest.raises(ti.InstallError) as caught:
         ti.run_install(options(root=str(tmp_path / "r"), workspace=str(tmp_path / "w")))
@@ -335,7 +341,7 @@ def test_no_local_wheel_calls_the_latest_release_download(monkeypatch, tmp_path)
         seen.append((repo, tag))
         return tmp_path / "downloaded.whl", None
 
-    monkeypatch.setattr(ti, "fetch_wheel", fake_fetch)
+    monkeypatch.setattr(ti, "fetch_release_https", fake_fetch)
     installed = []
     stub_install(monkeypatch, tmp_path, installed)
 
@@ -350,7 +356,7 @@ def test_a_browser_renamed_wheel_is_named_and_not_used(monkeypatch, tmp_path, ca
     renamed = folder / "taskweave_mcp-1.0.0-py3-none-any (1).whl"
     renamed.write_bytes(b"not a real wheel")
     monkeypatch.setattr(ti, "__file__", str(folder / "taskweave_install.py"))
-    monkeypatch.setattr(ti, "fetch_wheel", lambda *a, **k: (tmp_path / "downloaded.whl", None))
+    monkeypatch.setattr(ti, "fetch_release_https", lambda *a, **k: (tmp_path / "downloaded.whl", None))
     stub_install(monkeypatch, tmp_path, [])
 
     ti.run_install(options(root=str(tmp_path / "r"), workspace=str(tmp_path / "w")))
@@ -365,7 +371,7 @@ def test_an_explicit_wheel_wins_over_the_folder(monkeypatch, tmp_path):
     other = tmp_path / "other.whl"
     other.write_bytes(b"a wheel the user chose")
     monkeypatch.setattr(ti, "__file__", str(folder / "taskweave_install.py"))
-    monkeypatch.setattr(ti, "fetch_wheel", lambda *a, **k: pytest.fail("must not download"))
+    monkeypatch.setattr(ti, "fetch_release_https", lambda *a, **k: pytest.fail("must not download"))
     installed = []
     stub_install(monkeypatch, tmp_path, installed)
 
@@ -385,7 +391,7 @@ def test_a_tag_downloads_even_when_a_wheel_is_in_the_folder(monkeypatch, tmp_pat
         seen.append(tag)
         return tmp_path / "tagged.whl", None
 
-    monkeypatch.setattr(ti, "fetch_wheel", fake_fetch)
+    monkeypatch.setattr(ti, "fetch_release_https", fake_fetch)
     stub_install(monkeypatch, tmp_path, [])
 
     assert ti.run_install(options(tag="v0.2.0", root=str(tmp_path / "r"),
@@ -504,7 +510,7 @@ def test_the_wheel_next_to_the_installer_is_verified_against_the_sums_file(monke
     wheel.write_bytes(b"content")
     (folder / "SHA256SUMS.txt").write_text(sums_line(wheel), encoding="utf-8")
     monkeypatch.setattr(ti, "__file__", str(folder / "taskweave_install.py"))
-    monkeypatch.setattr(ti, "fetch_wheel", lambda *a, **k: pytest.fail("must not download"))
+    monkeypatch.setattr(ti, "fetch_release_https", lambda *a, **k: pytest.fail("must not download"))
     installed = []
     stub_after_wheel(monkeypatch, tmp_path, installed)
 
@@ -617,7 +623,7 @@ def test_powershell_shim_is_thin_and_does_not_pin_a_python():
     for forbidden in ("pip install", "New-Item", "WriteAllText"):
         assert forbidden not in text, f"{forbidden!r}: the work belongs in taskweave_install.py"
     assert not __import__("re").search(r"\b[A-Z]:\\", text), "the script must not contain absolute drive paths"
-    for parameter in ("Wheel", "Tag", "Root", "Workspace", "Profile", "NoOpen"):
+    for parameter in ("Wheel", "Tag", "Root", "Workspace", "Profile", "NoOpen", "AcceptEula", "Gh"):
         assert f"${parameter}" in text
 
 

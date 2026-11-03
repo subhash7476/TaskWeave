@@ -1,12 +1,20 @@
 """The files every TaskWeave release carries, in one place.
 
-The README's release and checksum commands and tests/test_release_assets.py must agree with this
-list, so a later release cannot quietly forget an installer file or the checksum file.
+Each version is released twice (review item 3.1):
+
+* in the private source repository, with every file (``release_assets``), for the maintainer;
+* in the public, releases-only repository ``PUBLIC_REPO``, with the files a user needs
+  (``public_assets``; no sdist, which carries the tests and maintainer scripts).
+
+The release commands in docs/maintainers/releasing.md and tests/test_release_assets.py must agree with
+these lists, so a later release cannot quietly forget an installer file or the checksum file.
 """
 
 from __future__ import annotations
 
 VERSION = "X.Y.Z"
+PRIVATE_REPO = "subhash7476/TaskWeave"
+PUBLIC_REPO = "subhash7476/taskweave-releases"
 WHEEL = "dist/taskweave_mcp-{version}-py3-none-any.whl"
 SDIST = "dist/taskweave_mcp-{version}.tar.gz"
 INSTALLER_FILES = (
@@ -16,12 +24,17 @@ INSTALLER_FILES = (
     "scripts/install.cmd",
 )
 CONSTRAINTS = "constraints.txt"  # the tested dependency versions the installer passes to pip
+EULA = "EULA.md"  # the licence agreement the installer shows
 CHECKSUM_FILE = "SHA256SUMS.txt"
 
 
 def checksum_inputs(version: str) -> list[str]:
-    return [WHEEL.format(version=version), SDIST.format(version=version), *INSTALLER_FILES, CONSTRAINTS]
+    return [WHEEL.format(version=version), SDIST.format(version=version), *INSTALLER_FILES, CONSTRAINTS, EULA]
 
 
 def release_assets(version: str) -> list[str]:
     return [*checksum_inputs(version), CHECKSUM_FILE]
+
+
+def public_assets(version: str) -> list[str]:
+    return [a for a in release_assets(version) if a != SDIST.format(version=version)]

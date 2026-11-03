@@ -3,14 +3,16 @@
 It runs before TaskWeave exists on the machine, so it must never import `taskweave_mcp`. The
 `install.ps1` (Windows) and `install.sh` (macOS, Linux) shims find a Python 3.10+ and call this file.
 
-Steps: find the release wheel (a file you pass with --wheel, the one TaskWeave wheel next to this file,
-or the latest release downloaded with the GitHub CLI and checked against GitHub's SHA-256), create a
-virtual environment, install the wheel, write a starter settings profile (an existing settings file is
-never touched), run `taskweave doctor`, and open the control center. It does not start the MCP server or
-run a job.
+Steps: ask once for the End User License Agreement (EULA.md; --accept-eula for scripts), find the release
+wheel (a file you pass with --wheel, the one TaskWeave wheel next to this file, or the latest release
+downloaded over HTTPS from the public releases repository and checked against GitHub's SHA-256; --gh uses
+the GitHub CLI instead, for a private repository), create a virtual environment, install the wheel with
+the tested dependency versions (constraints.txt), write a starter settings profile (an existing settings
+file is never touched), run `taskweave doctor`, and open the control center. It does not start the MCP
+server or run a job.
 
     python scripts/taskweave_install.py [--wheel FILE] [--tag TAG] [--root DIR] [--workspace DIR]
-                                        [--profile NAME]
+                                        [--profile NAME] [--accept-eula] [--gh]
 """
 
 from __future__ import annotations
@@ -24,11 +26,24 @@ import shutil
 import socket
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 import webbrowser
 from collections.abc import Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 
-REPO = "subhash7476/TaskWeave"
+# Releases are downloaded from a public, releases-only repository (review item 3.1): no GitHub account,
+# no `gh` and no repository invite are needed. The source repository stays private.
+PUBLIC_REPO = "subhash7476/taskweave-releases"
+REPO = PUBLIC_REPO
+GITHUB_API = "https://api.github.com"
+USER_AGENT = "taskweave-installer"
+DOWNLOAD_PAGE = f"https://github.com/{PUBLIC_REPO}/releases/latest"
+EULA_NAME = "EULA.md"
+EULA_VERSION = "2026-11-03-draft"  # change it whenever EULA.md changes, so people accept the new text
+EULA_URL = f"https://github.com/{PUBLIC_REPO}/blob/main/{EULA_NAME}"
+INSTALL_RECORD = "install.json"  # in the install root: what this installer did, for updates and uninstall
 MIN_PYTHON = (3, 10)
 CONTROL_PORT = 8765
 WHEEL_NAME = re.compile(r"^taskweave_mcp-[0-9][^/\\]*-py3-none-any\.whl$")
@@ -41,13 +56,19 @@ SUMS_MISMATCH = (
 )
 
 NO_GH = (
-    "No TaskWeave wheel was found, and the GitHub CLI (gh) was not found. Do one of these:\n"
-    "  1. Download taskweave_mcp-<version>-py3-none-any.whl, install.ps1 (or install.sh) and\n"
-    "     taskweave_install.py from the repository's Releases page into one folder, then run the\n"
+    "--gh asks for the GitHub CLI (gh), but it was not found. Do one of these:\n"
+    "  1. Run the installer without --gh (-Gh on Windows): it downloads the latest release over HTTPS.\n"
+    f"  2. Download the release files from {DOWNLOAD_PAGE} into one folder, then run the\n"
     "     installer there with no arguments. It uses the wheel in that folder.\n"
-    "  2. Install the GitHub CLI (https://cli.github.com), run `gh auth login`, then run this installer\n"
-    "     again to download the latest release.\n"
-    "  3. Pass the wheel you downloaded with --wheel <path> (on Windows: -Wheel <path>)."
+    "  3. Install the GitHub CLI (https://cli.github.com), run `gh auth login`, then run this again.\n"
+    "  4. Pass the wheel you downloaded with --wheel <path> (on Windows: -Wheel <path>)."
+)
+NO_NETWORK = (
+    "Could not download TaskWeave from GitHub ({detail}). Do one of these:\n"
+    f"  1. Download the release files from {DOWNLOAD_PAGE} in a browser into one folder,\n"
+    "     then run the installer there with no arguments. It uses the wheel in that folder.\n"
+    "  2. Check the internet connection (and HTTPS_PROXY if you are behind a proxy), then run this again.\n"
+    "  3. Pass a wheel you already have with --wheel <path> (on Windows: -Wheel <path>)."
 )
 GH_NOT_SIGNED_IN = (
     "The GitHub CLI is installed but not signed in. You can:\n"
@@ -226,12 +247,139 @@ def fetch_wheel(repo: str, tag: str | None, dest: Path) -> tuple[Path, str | Non
     expected = digest.split(":", 1)[1] if digest.lower().startswith("sha256:") else None
     dest.mkdir(parents=True, exist_ok=True)
     say(f"Downloading {name} from release {tag_name}")
-    code = _stream([gh, "release", "download", tag_name, "--repo", repo, "--pattern", name,
+    extras = [n for n in (CONSTRAINTS_NAME, EULA_NAME) if any(a.get("name") == n for a in release.get("assets", []))]
+    patterns = [arg for n in (name, *extras) for arg in ("--pattern", n)]
+    code = _stream([gh, "release", "download", tag_name, "--repo", repo, *patterns,
                     "--dir", str(dest), "--clobber"])
     wheel = dest / name
     if code != 0 or not wheel.is_file():
         raise InstallError(f"Downloading {name} failed (gh exit code {code}).")
     return wheel, expected
+
+
+# ------------------------------------------------------------------ the public download (no gh needed)
+
+MAX_ASSET_BYTES = 200_000_000
+
+
+def _https_get(url: str, accept: str = "application/octet-stream", timeout: float = 60.0) -> bytes:
+    """GET a public URL. urllib honours HTTPS_PROXY and the system's certificates. Never sends credentials."""
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - fixed https URLs only
+        data = response.read(MAX_ASSET_BYTES + 1)
+    if len(data) > MAX_ASSET_BYTES:
+        raise InstallError(f"The download from {url} is larger than expected; it was not used.")
+    return data
+
+
+def _asset_digest(asset: dict) -> str | None:
+    digest = str(asset.get("digest") or "")
+    return digest.split(":", 1)[1].lower() if digest.lower().startswith("sha256:") else None
+
+
+def fetch_release_https(repo: str, tag: str | None, dest: Path) -> tuple[Path, str | None]:
+    """Download a release's wheel (and its constraints.txt and EULA) from a public GitHub repository.
+
+    Returns the wheel and the SHA-256 GitHub reports for it. Files are checked against GitHub's own
+    checksums as they arrive; a file whose checksum does not match is deleted and refused.
+    """
+    endpoint = f"{GITHUB_API}/repos/{repo}/releases/" + (f"tags/{tag}" if tag else "latest")
+    try:
+        release = json.loads(_https_get(endpoint, accept="application/vnd.github+json", timeout=30))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise InstallError(
+                f"No {'release ' + tag if tag else 'published release'} was found at {repo}. Check the tag on "
+                f"{DOWNLOAD_PAGE}, or download the files in a browser."
+            ) from None
+        if exc.code in (403, 429):
+            raise InstallError(NO_NETWORK.format(detail="GitHub's download limit for this address was reached; "
+                                                 "try again in an hour")) from None
+        raise InstallError(NO_NETWORK.format(detail=f"HTTP {exc.code}")) from None
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        reason = getattr(exc, "reason", None) or exc
+        raise InstallError(NO_NETWORK.format(detail=str(reason))) from None
+    try:
+        assets = {str(a["name"]): a for a in release.get("assets", [])}
+        tag_name = str(release["tag_name"])
+    except (KeyError, TypeError, AttributeError):
+        raise InstallError("GitHub returned a release this installer cannot read.") from None
+    wheels = [name for name in assets if WHEEL_NAME.match(name)]
+    if len(wheels) != 1:
+        raise InstallError(f"Expected exactly one taskweave_mcp wheel on release {tag_name}, found {len(wheels)}.")
+    dest.mkdir(parents=True, exist_ok=True)
+    wanted = [wheels[0]] + [name for name in (CONSTRAINTS_NAME, EULA_NAME) if name in assets]
+    for name in wanted:
+        asset = assets[name]
+        url = str(asset.get("browser_download_url") or "")
+        if not url.startswith("https://"):
+            raise InstallError(f"GitHub gave no download address for {name}.")
+        say(f"Downloading {name} from release {tag_name}")
+        try:
+            data = _https_get(url)
+        except (urllib.error.URLError, OSError) as exc:
+            raise InstallError(NO_NETWORK.format(detail=str(getattr(exc, "reason", None) or exc))) from None
+        expected = _asset_digest(asset)
+        if expected and hashlib.sha256(data).hexdigest() != expected:
+            raise InstallError(f"{name} does not match the checksum GitHub reports. It was not used. Try again.")
+        (dest / name).write_bytes(data)
+    wheel = dest / wheels[0]
+    return wheel, _asset_digest(assets[wheels[0]])
+
+
+# ------------------------------------------------------------------ the licence agreement
+
+
+def read_record(root: Path) -> dict:
+    try:
+        data = json.loads((root / INSTALL_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_record(root: Path, **updates) -> None:
+    record = read_record(root)
+    record.update(updates)
+    root.mkdir(parents=True, exist_ok=True)
+    tmp = root / (INSTALL_RECORD + ".tmp")
+    tmp.write_text(json.dumps(record, indent=2, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, root / INSTALL_RECORD)
+
+
+def accept_eula(root: Path, accepted_flag: bool, folders: Sequence[Path], ask=None,
+                interactive: bool | None = None) -> bool:
+    """Ask once per EULA version; True when it was accepted now (the caller records it after the install).
+
+    --accept-eula answers for scripts. Nothing is created here, and nothing is installed without a yes.
+    """
+    if read_record(root).get("eula_version") == EULA_VERSION:
+        return False
+    local = next((folder / EULA_NAME for folder in folders if (folder / EULA_NAME).is_file()), None)
+    where = str(local) if local else EULA_URL
+    if not accepted_flag:
+        if interactive is None:
+            interactive = sys.stdin is not None and sys.stdin.isatty()
+        say("Licence agreement")
+        note(f"TaskWeave is licensed, not sold. Read the End User License Agreement before you install:\n  {where}")
+        if not interactive:
+            raise InstallError(
+                "The licence agreement needs an answer, and this window cannot ask for one. Read it, then run the "
+                "installer again with --accept-eula (on Windows: -AcceptEula)."
+            )
+        try:
+            answer = (ask or input)("Type yes to accept the agreement and install TaskWeave: ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("yes", "y"):
+            raise InstallError("The licence agreement was not accepted, so nothing was installed.")
+    note("Licence agreement accepted.")
+    return True
+
+
+def record_eula(root: Path) -> None:
+    write_record(root, eula_version=EULA_VERSION,
+                 eula_accepted_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
 
 def claude_notes(which=shutil.which, windows: bool | None = None) -> list[str]:
@@ -424,6 +572,10 @@ def run_install(args: argparse.Namespace) -> int:
         )
     root = Path(args.root).expanduser() if args.root else default_root()
     workspace = Path(args.workspace).expanduser() if args.workspace else default_workspace()
+    here = Path(__file__).resolve().parent
+    folders = [Path(args.wheel).expanduser().resolve().parent] if args.wheel else []
+    newly_accepted = accept_eula(root, getattr(args, "accept_eula", False), [*folders, here])
+    fetch = fetch_wheel if getattr(args, "gh", False) else fetch_release_https
 
     source = None
     if args.wheel:
@@ -434,11 +586,11 @@ def run_install(args: argparse.Namespace) -> int:
         if expected is None:
             expected, source = checksum_from_sums(wheel)
     elif args.tag:
-        wheel, expected = fetch_wheel(args.repo, args.tag, root / "downloads")
+        wheel, expected = fetch(args.repo, args.tag, root / "downloads")
     else:
-        wheel = local_wheel(Path(__file__).resolve().parent)
+        wheel = local_wheel(here)
         if wheel is None:
-            wheel, expected = fetch_wheel(args.repo, None, root / "downloads")
+            wheel, expected = fetch(args.repo, None, root / "downloads")
         else:
             expected = args.sha256
             if expected is None:
@@ -447,6 +599,8 @@ def run_install(args: argparse.Namespace) -> int:
 
     say("Creating folders")
     root.mkdir(parents=True, exist_ok=True)
+    if newly_accepted:
+        record_eula(root)
     workspace.mkdir(parents=True, exist_ok=True)
     starter = workspace / "README.txt"
     if not starter.exists():
@@ -509,6 +663,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--workspace", help="folder the coding agent may work in (default: ~/TaskWeaveWorkspace)")
     p.add_argument("--profile", default="taskweave", help="settings profile name (default: taskweave)")
     p.add_argument("--repo", default=REPO, help=argparse.SUPPRESS)
+    p.add_argument("--gh", action="store_true",
+                   help="download with the GitHub CLI instead of HTTPS (for a private repository; needs gh auth login)")
+    p.add_argument("--accept-eula", action="store_true",
+                   help="accept the End User License Agreement (EULA.md) without being asked")
     p.add_argument("--no-open", action="store_true", help="do not start and open the control center")
     p.add_argument("--pip-arg", action="append", default=[], help=argparse.SUPPRESS)
     return p

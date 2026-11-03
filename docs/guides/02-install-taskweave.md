@@ -10,12 +10,12 @@ Install TaskWeave into its own virtual environment and open the control center. 
 
 - Python 3.10 or newer.
 - A download folder with a plain ASCII path.
-- The private repository's Releases page open in a browser.
+- The [TaskWeave releases page](https://github.com/subhash7476/taskweave-releases/releases/latest) open in a browser.
 - No GitHub CLI for the browser path. The `gh` path below is optional.
 
 ## Steps
 
-1. Open the repository's **Releases** page and open the newest release. A release candidate is marked **Pre-release**; use one only when a guide tells you to.
+1. Open the [releases page](https://github.com/subhash7476/taskweave-releases/releases/latest); it shows the newest release. A release candidate is marked **Pre-release**; use one only when a guide tells you to.
 
 2. Download these files into the **one folder** you created, not into different folders:
 
@@ -24,9 +24,10 @@ Install TaskWeave into its own virtual environment and open the control center. 
    - `taskweave_install.py`
    - `install.cmd`
    - `constraints.txt` (the dependency versions this release was tested with)
+   - `EULA.md` (the licence agreement)
    - `SHA256SUMS.txt`
 
-3. Double-click `install.cmd` in that folder. If Windows shows a protection warning, choose **More info**, then **Run anyway**. Nothing else is typed.
+3. Double-click `install.cmd` in that folder. If Windows shows a protection warning, choose **More info**, then **Run anyway**. The installer shows where the licence agreement is and asks you to accept it: type `yes` and press Enter. Nothing else is typed.
 
 4. Read the installer output. It should say `Using the wheel found in this folder: ...`, then `SHA-256 verified`, then create the virtual environment, install the wheel, run `taskweave doctor`, and open the control center at `http://127.0.0.1:8765/#setup`.
 
@@ -40,7 +41,7 @@ Install TaskWeave into its own virtual environment and open the control center. 
 
 6. Run the installer once more with no arguments. It should reuse the virtual environment, keep your settings file, and report that the same version is already installed.
 
-7. On macOS or Linux, download `install.sh`, `taskweave_install.py`, the wheel, `constraints.txt` and `SHA256SUMS.txt` into one folder, open Terminal there, and run one line:
+7. On macOS or Linux, download `install.sh`, `taskweave_install.py`, the wheel, `constraints.txt`, `EULA.md` and `SHA256SUMS.txt` into one folder, open Terminal there, and run one line:
 
    ```bash
    sh install.sh
@@ -74,12 +75,14 @@ Install TaskWeave into its own virtual environment and open the control center. 
 
 | What you see | What to do |
 |---|---|
+| `The licence agreement was not accepted` | Run `install.cmd` again and type `yes` when it asks. Nothing was installed. |
+| `this window cannot ask` | The installer was started without a console it can ask in. Run `install.cmd` by double-clicking it, or add `-AcceptEula` after reading `EULA.md`. |
 | `Several TaskWeave files are in this folder` | Delete the wheels you do not want, keep one, and run `install.cmd` again. |
 | A note that a file `is not a TaskWeave file name` | The browser may have renamed a repeated download to `... (1).whl`. Delete it and download the wheel again. |
 | `The file does not match the checksum published with the release` | Delete the wheel and `SHA256SUMS.txt`, download both again from the same release, and run `install.cmd` again. Do not install the file. |
 | `Python 3.10 or newer was not found` | Install Python from python.org, tick **Add python.exe to PATH** on Windows, open a new window, and run the installer again. |
 | `No TaskWeave wheel was found, and the GitHub CLI (gh) was not found` | Use the browser path above: download the wheel and the installer files into one folder, then run `install.cmd`. |
-| `This file came from another computer` | For a file from this private repository, choose **More info**, then **Run anyway**. |
+| `This file came from another computer` | For a file from the TaskWeave releases page, choose **More info**, then **Run anyway**. |
 | The installer opens a folder but not the control center | Run `taskweave-control --setup` from the virtual environment; the exact command is printed at the end of the installer output. |
 | macOS says `Permission denied` | Run `sh install.sh` from the folder; do not double-click the file. |
 

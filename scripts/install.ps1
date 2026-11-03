@@ -9,13 +9,13 @@
     open the control center). It does not start the MCP server or run a job.
 
     Without -Wheel or -Tag, the installer uses taskweave_mcp-*.whl in this file's folder when there is
-    exactly one, and otherwise downloads the latest release with the GitHub CLI (`gh auth login` first;
-    the repository is private). With -Wheel, nothing is downloaded. `install.cmd` is the double-click
-    wrapper for Explorer.
+    exactly one, and otherwise downloads the latest release over HTTPS from the public TaskWeave releases
+    page (no GitHub account needed). With -Wheel, nothing is downloaded. It asks once for the licence
+    agreement (EULA.md). `install.cmd` is the double-click wrapper for Explorer.
 
 .PARAMETER Wheel
-    Path to a taskweave_mcp-*.whl release wheel. Optional when a TaskWeave wheel sits next to this file
-    or the GitHub CLI is signed in.
+    Path to a taskweave_mcp-*.whl release wheel. Optional: without it the installer uses the wheel next
+    to this file or downloads the latest release.
 
 .PARAMETER Tag
     Release tag to download, for example v0.1.0. Default: the latest release.
@@ -32,6 +32,15 @@
 .PARAMETER NoOpen
     Do not start and open the control center.
 
+.PARAMETER AcceptEula
+    Accept the End User License Agreement (EULA.md) without being asked, for unattended installs.
+
+.PARAMETER Gh
+    Download with the GitHub CLI instead of HTTPS (for a private repository; needs `gh auth login`).
+
+.PARAMETER Repo
+    The GitHub repository to download from (owner/name). Default: the public TaskWeave releases repository.
+
 .EXAMPLE
     .\scripts\install.ps1
 
@@ -44,7 +53,10 @@ param(
     [string]$Root,
     [string]$Workspace,
     [string]$Profile,
-    [switch]$NoOpen
+    [switch]$NoOpen,
+    [switch]$AcceptEula,
+    [switch]$Gh,
+    [string]$Repo
 )
 
 $ErrorActionPreference = "Stop"
@@ -97,6 +109,9 @@ if ($Root) { $forward += "--root", $Root }
 if ($Workspace) { $forward += "--workspace", $Workspace }
 if ($Profile) { $forward += "--profile", $Profile }
 if ($NoOpen) { $forward += "--no-open" }
+if ($AcceptEula) { $forward += "--accept-eula" }
+if ($Gh) { $forward += "--gh" }
+if ($Repo) { $forward += "--repo", $Repo }
 
 # -I: ignore the current folder and PYTHONPATH, so a stray file next to the shell cannot be imported.
 & $pythonExe @pythonArgs -I $module @forward

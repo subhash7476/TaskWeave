@@ -168,7 +168,10 @@ def test_readme_install_and_run_commands():
     # Proprietary and distributed privately: install a wheel from a GitHub Release, never a public index.
     install = README.split("## Install", 1)[1].split("\n## ", 1)[0]
     assert "It is not on PyPI or any other public package index" in install
-    assert 'gh release download --repo subhash7476/TaskWeave --pattern "install.ps1"' in install
+    # A public releases-only repository; no invite to the private source repository (review item 3.1).
+    assert "https://github.com/subhash7476/taskweave-releases/releases/latest" in install
+    assert 'gh release download --repo subhash7476/taskweave-releases --pattern "install.ps1"' in install
+    assert "EULA.md" in install and "--accept-eula" in install
     assert "install.cmd" in install and "SHA256SUMS.txt" in install
     for line in install.splitlines():
         if line.startswith("gh release download") and '"install.ps1"' in line:
@@ -266,7 +269,8 @@ def test_every_file_path_the_readme_mentions_exists():
 
 def test_readme_release_steps_use_private_github_releases_not_pypi():
     section = MAINTAINERS.split("# Releasing (maintainer)", 1)[1].split("\n# ", 1)[0]
-    assert "private GitHub Releases" in section and "not** published to PyPI" in section
+    assert "private GitHub Release" in section and "not** published to PyPI" in section
+    assert "subhash7476/taskweave-releases" in section and "prepare_public_repo.py" in section
     assert "gh release create vX.Y.Z" in section and "--verify-tag" in section
     assert "git push origin vX.Y.Z" in section  # push only the release tag, never --tags
     assert "If a release turns out to be bad" in section

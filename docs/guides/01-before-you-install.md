@@ -4,13 +4,13 @@ Verified with TaskWeave 0.2.0rc1, tunnel-client: not used, on 2026-11-03
 
 ## Goal and time
 
-Make sure the three things TaskWeave depends on are ready before you run the installer: Python, Claude Code with a working sign-in, and access to the private repository. About 10 minutes, plus download time.
+Make sure the three things TaskWeave depends on are ready before you run the installer: Python, Claude Code with a working sign-in, and the public releases page. About 10 minutes, plus download time.
 
 ## You need
 
 - A Windows, macOS or Linux computer.
 - Permission to install software for your user.
-- The repository invite that gives you access to the private TaskWeave repository.
+- The [TaskWeave releases page](https://github.com/subhash7476/taskweave-releases/releases/latest) open in a browser. It is public; no GitHub account is needed.
 - A folder path made only of plain ASCII characters, for example `C:\TaskWeave` or `/home/you/taskweave`. The Windows launcher cannot hold some other characters.
 
 ## Steps
@@ -56,7 +56,7 @@ Make sure the three things TaskWeave depends on are ready before you run the ins
 
    You should see exactly `BRIDGE_JOB_OK`. If you see a sign-in message instead, run `claude` once in a terminal and finish the sign-in, then run the one-line task again.
 
-5. Check that you can open the repository. Open the private TaskWeave repository in a browser and choose **Releases**. You should see at least one release. You do not need to download anything yet.
+5. Check that you can open the releases page: <https://github.com/subhash7476/taskweave-releases/releases/latest>. You should see the newest release and its files. You do not need to download anything yet.
 
 6. Choose one folder for the downloaded installer files. Use a plain path with no other characters, for example `C:\TaskWeave-download` or `/home/you/taskweave-download`. Create it now.
 
@@ -67,7 +67,7 @@ Make sure the three things TaskWeave depends on are ready before you run the ins
 - `Python 3.10` or newer.
 - A Claude Code version line, and on Windows a `where.exe claude` line ending in `claude.exe`.
 - `BRIDGE_JOB_OK` from the one-line task.
-- The private repository's Releases page.
+- The TaskWeave releases page.
 - A created download folder with a plain path.
 
 ## If it does not match
@@ -80,12 +80,12 @@ Make sure the three things TaskWeave depends on are ready before you run the ins
 | The one-line task asks you to sign in | Run `claude` once and finish the sign-in. Then run the one-line task again. |
 | The one-line task prints something else | Read the message. A `.cmd` shim on Windows is not the native `claude.exe`; install the native CLI, or set the Claude CLI path in the profile. |
 | `where.exe claude` lists only `...\npm\claude.cmd` | Claude Code was installed with npm. Run `irm https://claude.ai/install.ps1 \| iex` in PowerShell, open a new terminal, and check again. |
-| The Releases page is empty or asks for access | You are not signed in to the right account or the invite has not reached you. Ask the repository owner. |
-| Windows warns about the download | For a file from this private repository, choose **More info**, then **Run anyway**. |
+| The releases page does not open | Check the internet connection, or ask whether a company proxy blocks GitHub. |
+| Windows warns about the download | For a file from the TaskWeave releases page, choose **More info**, then **Run anyway**. |
 
 ## Done when
 
-Python 3.10+ runs, Claude Code prints `BRIDGE_JOB_OK`, you can open the Releases page, and you have a plain download folder.
+Python 3.10+ runs, Claude Code prints `BRIDGE_JOB_OK`, you can open the releases page, and you have a plain download folder.
 
 ## Next
 

@@ -37,13 +37,14 @@ WHEEL_REQUIRED = [
     f"{PACKAGE}/server.py", f"{PACKAGE}/viewer.py",
     f"{PACKAGE}/viewer_page.html", f"{PACKAGE}/viewer_page.js", f"{PACKAGE}/providers/__init__.py",
     f"{PACKAGE}/providers/claude.py",
-    f"{SHIM}/__init__.py", f"{SHIM}/__main__.py",
+    f"{PACKAGE}/EULA.md", f"{SHIM}/__init__.py", f"{SHIM}/__main__.py",
 ]
 SDIST_REQUIRED = [
     "pyproject.toml", "README.md", "LICENSE", ".env.example", "docs/permission-modes.md",
     "docs/providers.md", "scripts/check_dist.py", "scripts/compare_dists.py", "scripts/install.cmd",
     "scripts/install.ps1", "scripts/install.sh", "scripts/make_checksums.py", "scripts/release_assets.py",
-    "scripts/taskweave_install.py", "scripts/make_constraints.py", "constraints.txt", "tests/conftest.py",
+    "scripts/taskweave_install.py", "scripts/make_constraints.py", "scripts/prepare_public_repo.py",
+    "constraints.txt", "EULA.md", "docs/public/README.md", "tests/conftest.py",
     "tests/fake_claude.py",
     f"src/{PACKAGE}/__init__.py", f"src/{PACKAGE}/viewer_page.html", f"src/{PACKAGE}/viewer_page.js",
     f"src/{SHIM}/__init__.py",

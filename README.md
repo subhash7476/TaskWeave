@@ -77,39 +77,43 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 
 ## Install
 
-**TaskWeave is distributed privately, as files attached to releases of its private GitHub repository. It is not on PyPI or any other public package index**, so `pip install taskweave-mcp` and `uvx taskweave-mcp` do not work. Install the wheel file (`taskweave_mcp-<version>-py3-none-any.whl`) into a virtual environment of its own.
+**TaskWeave is proprietary and free to use under its [End User License Agreement](EULA.md). Its releases are a public download from the [TaskWeave releases page](https://github.com/subhash7476/taskweave-releases/releases/latest): no GitHub account, invite or `gh` is needed.** The source repository is private. It is not on PyPI or any other public package index, so `pip install taskweave-mcp` and `uvx taskweave-mcp` do not work; the installer puts the wheel (`taskweave_mcp-<version>-py3-none-any.whl`) into a virtual environment of its own. The installer asks you once to accept the EULA (`-AcceptEula` / `--accept-eula` answers for unattended installs) and installs nothing without a yes.
 
-**The browser way (Windows).** You need Python 3.10+ (the user guide "Before you install" lists the checks); you do not need the GitHub CLI.
+**The browser way (Windows).** You need Python 3.10+ (the user guide "Before you install" lists the checks).
 
-1. Open the repository's **Releases** page and open the newest release. A release candidate is marked *Pre-release*; use one only when a guide tells you to.
+1. Open the [releases page](https://github.com/subhash7476/taskweave-releases/releases/latest). A release candidate is marked *Pre-release*; use one only when a guide tells you to.
 2. Download these files into **one folder**:
    - `taskweave_mcp-<version>-py3-none-any.whl` (exactly one wheel);
    - `install.ps1` and `taskweave_install.py`;
    - `install.cmd`;
    - `constraints.txt` (the dependency versions this release was tested with);
+   - `EULA.md` (the licence agreement the installer shows);
    - `SHA256SUMS.txt`.
-3. Double-click `install.cmd`. If Windows says it protected your PC, choose **More info**, then **Run anyway**.
+3. Double-click `install.cmd`. If Windows says it protected your PC, choose **More info**, then **Run anyway**. Type `yes` when it asks about the licence agreement.
 
 The installer finds the wheel in its own folder and checks it against `SHA256SUMS.txt`; no command is typed and no file name is needed. That check protects against a wrong, partial or corrupted download. It does not protect against a malicious release: whoever can replace the wheel can replace the checksum file next to it. If the browser renamed a repeated download to `... (1).whl`, delete it and download the wheel again: the installer ignores it and says so.
 
-**The `gh` way (Windows, macOS, Linux).** You need Python 3.10+ and the [GitHub CLI](https://cli.github.com) signed in to an account that can see the repository (`gh auth login`). On Windows:
+**Let the installer download.** With only `install.cmd`, `install.ps1` and `taskweave_install.py` in the folder (or `install.sh` and `taskweave_install.py` on macOS and Linux), the installer downloads the latest release from the public releases page over HTTPS, with `constraints.txt` and `EULA.md`, and checks each file against the SHA-256 GitHub reports for it; a file that does not match is refused. It honours `HTTPS_PROXY` and sends no credentials. Pass `-Tag v0.2.0rc4` / `--tag v0.2.0rc4` for a release candidate.
+
+**The `gh` way.** If you already use the [GitHub CLI](https://cli.github.com), you can download the same files with it. On Windows:
 
 ```powershell
-gh release download --repo subhash7476/TaskWeave --pattern "install.ps1" --pattern "taskweave_install.py" --pattern "install.cmd" --pattern "*.whl" --pattern "constraints.txt" --pattern "SHA256SUMS.txt"
+gh release download --repo subhash7476/taskweave-releases --pattern "install.ps1" --pattern "taskweave_install.py" --pattern "install.cmd" --pattern "*.whl" --pattern "constraints.txt" --pattern "EULA.md" --pattern "SHA256SUMS.txt"
 .\install.ps1
 ```
 
-On macOS and Linux download `install.sh` instead of `install.ps1` and run `sh install.sh`. Keep `SHA256SUMS.txt` in the pattern list: the installer checks the wheel against it, and without it the wheel is installed unchecked. To install a release candidate, put its tag right after `download` (for example `gh release download v0.2.0rc3 --repo ...`; `gh` has no `--tag` flag), then run the installer as usual. The installer:
+On macOS and Linux download `install.sh` instead of `install.ps1` and run `sh install.sh`. Keep `SHA256SUMS.txt` in the pattern list: the installer checks the wheel against it, and without it the wheel is installed unchecked. To install a release candidate, put its tag right after `download` (for example `gh release download v0.2.0rc3 --repo ...`; `gh` has no `--tag` flag), then run the installer as usual. Testers of a candidate in the private source repository pass `-Gh -Repo subhash7476/TaskWeave` (`--gh --repo subhash7476/TaskWeave`) so the installer downloads with their `gh` sign-in. The installer:
 
-1. uses the one TaskWeave wheel next to it (checked against `SHA256SUMS.txt` when that file is present), or downloads the latest release's wheel with `gh` and checks its SHA-256 against the one GitHub reports (if GitHub reports none it says so and carries on);
-2. creates a virtual environment (Windows: `%LOCALAPPDATA%\TaskWeave\venv`; macOS and Linux: `~/taskweave/venv`) and installs the wheel, with the dependency versions the release was tested with when `constraints.txt` is next to it (if pip cannot install those, it tries once more with the newest versions and says so);
-3. writes a starter `taskweave` profile and a workspace folder (`~/TaskWeaveWorkspace`), **never overwriting an existing settings file**;
-4. runs `taskweave doctor` and tells you what to fix, for example a missing or unsigned Claude Code, or a `.cmd` shim that Windows must not use;
-5. starts the control center and opens its **Setup** page in your browser (see [Control center](#control-center-and-settings-profiles); it keeps running in the background; `-NoOpen` / `--no-open` skips this).
+1. asks once for the licence agreement (the version accepted is kept in `install.json` in the install folder, so a re-run or an update with the same agreement does not ask again);
+2. uses the one TaskWeave wheel next to it (checked against `SHA256SUMS.txt` when that file is present), or downloads the latest release over HTTPS and checks its SHA-256 against the one GitHub reports (if GitHub reports none it says so and carries on);
+3. creates a virtual environment (Windows: `%LOCALAPPDATA%\TaskWeave\venv`; macOS and Linux: `~/taskweave/venv`) and installs the wheel, with the dependency versions the release was tested with when `constraints.txt` is next to it (if pip cannot install those, it tries once more with the newest versions and says so);
+4. writes a starter `taskweave` profile and a workspace folder (`~/TaskWeaveWorkspace`), **never overwriting an existing settings file**;
+5. runs `taskweave doctor` and tells you what to fix, for example a missing or unsigned Claude Code, or a `.cmd` shim that Windows must not use;
+6. starts the control center and opens its **Setup** page in your browser (see [Control center](#control-center-and-settings-profiles); it keeps running in the background; `-NoOpen` / `--no-open` skips this).
 
-It does not start the MCP server or run a job. The settings file is the usual per-user one (or `TASKWEAVE_CONFIG`, if set); an existing file is never edited, so if it has no profile with the chosen name the installer says so, skips `doctor`, and tells you to pass `-Profile` with one of your profiles or to create one in the control center. Running it again is safe: the same version changes nothing, a newer release upgrades the package, and your settings are kept. Options: `-Wheel <file>` / `--wheel <file>` installs a wheel from another folder (no download happens), `-Tag v0.1.0` / `--tag v0.1.0` picks a release, and `-Root`, `-Workspace`, `-Profile` (`--root`, `--workspace`, `--profile`) change the folders and profile name. `install.cmd` accepts the same options and passes them to `install.ps1`. The installer needs `taskweave_install.py` next to it. From a checkout, run `.\scripts\install.ps1` or `sh scripts/install.sh` directly.
+It does not start the MCP server or run a job. The settings file is the usual per-user one (or `TASKWEAVE_CONFIG`, if set); an existing file is never edited, so if it has no profile with the chosen name the installer says so, skips `doctor`, and tells you to pass `-Profile` with one of your profiles or to create one in the control center. Running it again is safe: the same version changes nothing, a newer release upgrades the package, and your settings are kept. Options: `-Wheel <file>` / `--wheel <file>` installs a wheel from another folder (no download happens), `-Tag v0.1.0` / `--tag v0.1.0` picks a release, `-AcceptEula` / `--accept-eula` accepts the licence agreement without asking, and `-Root`, `-Workspace`, `-Profile` (`--root`, `--workspace`, `--profile`) change the folders and profile name. `install.cmd` accepts the same options and passes them to `install.ps1`. The installer needs `taskweave_install.py` next to it. From a checkout, run `.\scripts\install.ps1` or `sh scripts/install.sh` directly.
 
-**macOS and Linux.** Download `install.sh`, `taskweave_install.py`, the wheel, `constraints.txt` and `SHA256SUMS.txt` into one folder, open Terminal in that folder, and run one line:
+**macOS and Linux.** Download `install.sh`, `taskweave_install.py`, the wheel, `constraints.txt`, `EULA.md` and `SHA256SUMS.txt` into one folder, open Terminal in that folder, and run one line:
 
 ```bash
 sh install.sh
@@ -117,11 +121,13 @@ sh install.sh
 
 A browser download loses the executable bit, which is why the line starts with `sh`; a double-click installer is Windows-only.
 
-Manual install, if you prefer to do each step yourself. Get the wheel from the repository's *Releases* page (you need access to the repository), or with the GitHub CLI after `gh auth login`:
+Manual install, if you prefer to do each step yourself. Get the wheel from the [releases page](https://github.com/subhash7476/taskweave-releases/releases/latest), or with the GitHub CLI:
 
 ```bash
-gh release download vX.Y.Z --repo subhash7476/TaskWeave --pattern "*.whl"
+gh release download vX.Y.Z --repo subhash7476/taskweave-releases --pattern "*.whl"
 ```
+
+Installing by hand skips the licence prompt; the [EULA](EULA.md) still applies.
 
 Windows, step by step (PowerShell; the folder and version are examples, use the release you downloaded):
 
@@ -548,7 +554,7 @@ The code layout, the test stubs and the helper scripts are described in [docs/ma
 
 ## License
 
-TaskWeave is proprietary. No license is granted. See `LICENSE`.
+TaskWeave is proprietary. Using it is licensed only under the [End User License Agreement](EULA.md), which the installer shows and asks you to accept. See `LICENSE`.
 
 ## Releasing (maintainer)
 

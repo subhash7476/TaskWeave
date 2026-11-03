@@ -6,6 +6,8 @@ All notable changes to TaskWeave. Releases are private GitHub Releases; TaskWeav
 
 ### Added
 
+- **Public download.** Releases are published on the public [TaskWeave releases page](https://github.com/subhash7476/taskweave-releases/releases/latest); no GitHub account, invite or `gh` is needed. With no wheel next to it, the installer downloads the latest release over HTTPS (or `-Tag` / `--tag`) and checks every file against the SHA-256 GitHub reports. `-Gh` / `--gh` keeps the GitHub CLI download for a private repository.
+- **Licence agreement.** TaskWeave is free to use under its End User License Agreement (`EULA.md`). The installer shows where it is and asks once per version of the agreement; `-AcceptEula` / `--accept-eula` answers for unattended installs, and nothing is installed without a yes.
 - `constraints.txt`: the dependency versions a release was tested with. The installer passes it to pip, so a new install gets those versions instead of whatever PyPI has newest; if pip cannot install them, it tries once more without them and says so. It ships with every release and is checked against `SHA256SUMS.txt`.
 
 ### Fixed

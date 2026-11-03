@@ -90,7 +90,7 @@ The gate is therefore: **the final wheel and sdist, compared with the last candi
 | Prerequisite installer using `winget` or similar | Unverified package IDs; runs third-party installers; see D9 | Package IDs verified and the owner accepts the rule change |
 | Start-menu or desktop shortcut | Writes outside the install folder; needs uninstall coverage; small gain once the control center URL is in the guide | After 0.2.0 feedback |
 | macOS double-click installer (`.command`) | A browser download loses the executable bit, so it cannot be double-clicked; the guide uses Terminal on macOS and Linux | A signed package is on the table |
-| Public release, PyPI, signed installers, MSI, Homebrew | Out of contract (section 9) | An owner decision to change distribution |
+| Public release, PyPI, signed installers, MSI, Homebrew | Out of contract (section 9) | An owner decision to change distribution. **Decided 2026-11-03:** public download from a releases-only repository with an EULA, and a uv bootstrap instead of the Python prerequisite (D9 changed); PyPI stays out. See `docs/review/0.2.0-review-and-fixes.md`, items 3.1 to 3.4 and 3.9. |
 
 ### 2.3 Actions that stay with the owner
 
