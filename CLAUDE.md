@@ -143,6 +143,8 @@ claude-research-bridge/
 
 ## Working agreements
 
+- **The Windows tunnel path is frozen** (2026-11-03, review item 2.6): the Connect page, `tunnel_setup.py`, `tunnel_checks.py` and `verified_manifest.py` get fixes and new tunnel-client versions only, no new features. Remote and cross-platform reach goes through OAuth on the HTTP transport (`docs/architecture/oauth-http-plan.md`).
+
 - Small commits, one task at a time, tests green before moving on.
 - If the prototype and this document disagree, stop and ask rather than guess.
 - If a CLI flag or SDK API behaves differently than assumed here, verify against the installed version and note it in `docs/prototype-notes.md`.
