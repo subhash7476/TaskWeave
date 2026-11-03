@@ -86,6 +86,7 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
    - `taskweave_mcp-<version>-py3-none-any.whl` (exactly one wheel);
    - `install.ps1` and `taskweave_install.py`;
    - `install.cmd`;
+   - `constraints.txt` (the dependency versions this release was tested with);
    - `SHA256SUMS.txt`.
 3. Double-click `install.cmd`. If Windows says it protected your PC, choose **More info**, then **Run anyway**.
 
@@ -94,21 +95,21 @@ The installer finds the wheel in its own folder and checks it against `SHA256SUM
 **The `gh` way (Windows, macOS, Linux).** You need Python 3.10+ and the [GitHub CLI](https://cli.github.com) signed in to an account that can see the repository (`gh auth login`). On Windows:
 
 ```powershell
-gh release download --repo subhash7476/TaskWeave --pattern "install.ps1" --pattern "taskweave_install.py" --pattern "install.cmd" --pattern "*.whl" --pattern "SHA256SUMS.txt"
+gh release download --repo subhash7476/TaskWeave --pattern "install.ps1" --pattern "taskweave_install.py" --pattern "install.cmd" --pattern "*.whl" --pattern "constraints.txt" --pattern "SHA256SUMS.txt"
 .\install.ps1
 ```
 
 On macOS and Linux download `install.sh` instead of `install.ps1` and run `sh install.sh`. Keep `SHA256SUMS.txt` in the pattern list: the installer checks the wheel against it, and without it the wheel is installed unchecked. To install a release candidate, put its tag right after `download` (for example `gh release download v0.2.0rc3 --repo ...`; `gh` has no `--tag` flag), then run the installer as usual. The installer:
 
 1. uses the one TaskWeave wheel next to it (checked against `SHA256SUMS.txt` when that file is present), or downloads the latest release's wheel with `gh` and checks its SHA-256 against the one GitHub reports (if GitHub reports none it says so and carries on);
-2. creates a virtual environment (Windows: `%LOCALAPPDATA%\TaskWeave\venv`; macOS and Linux: `~/taskweave/venv`) and installs the wheel;
+2. creates a virtual environment (Windows: `%LOCALAPPDATA%\TaskWeave\venv`; macOS and Linux: `~/taskweave/venv`) and installs the wheel, with the dependency versions the release was tested with when `constraints.txt` is next to it (if pip cannot install those, it tries once more with the newest versions and says so);
 3. writes a starter `taskweave` profile and a workspace folder (`~/TaskWeaveWorkspace`), **never overwriting an existing settings file**;
 4. runs `taskweave doctor` and tells you what to fix, for example a missing or unsigned Claude Code, or a `.cmd` shim that Windows must not use;
 5. starts the control center and opens its **Setup** page in your browser (see [Control center](#control-center-and-settings-profiles); it keeps running in the background; `-NoOpen` / `--no-open` skips this).
 
 It does not start the MCP server or run a job. The settings file is the usual per-user one (or `TASKWEAVE_CONFIG`, if set); an existing file is never edited, so if it has no profile with the chosen name the installer says so, skips `doctor`, and tells you to pass `-Profile` with one of your profiles or to create one in the control center. Running it again is safe: the same version changes nothing, a newer release upgrades the package, and your settings are kept. Options: `-Wheel <file>` / `--wheel <file>` installs a wheel from another folder (no download happens), `-Tag v0.1.0` / `--tag v0.1.0` picks a release, and `-Root`, `-Workspace`, `-Profile` (`--root`, `--workspace`, `--profile`) change the folders and profile name. `install.cmd` accepts the same options and passes them to `install.ps1`. The installer needs `taskweave_install.py` next to it. From a checkout, run `.\scripts\install.ps1` or `sh scripts/install.sh` directly.
 
-**macOS and Linux.** Download `install.sh`, `taskweave_install.py`, the wheel and `SHA256SUMS.txt` into one folder, open Terminal in that folder, and run one line:
+**macOS and Linux.** Download `install.sh`, `taskweave_install.py`, the wheel, `constraints.txt` and `SHA256SUMS.txt` into one folder, open Terminal in that folder, and run one line:
 
 ```bash
 sh install.sh
@@ -873,7 +874,7 @@ State the task and its boundaries, which checks must not be done (the permission
 ## Development
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev]" -c constraints.txt   # the tested dependency versions
 pre-commit install        # optional: run ruff on staged Python files before each commit
 ruff check src tests scripts
 pytest
@@ -926,10 +927,10 @@ A **candidate** tag is `v` plus the package version, for example `v0.2.0rc1`, an
    python /path/to/checkout/scripts/smoke_installed.py --fake-claude /path/to/checkout/tests/fake_claude.py
    ```
 6. Tag the release commit and push only that tag: `git tag -a vX.Y.Z -m "TaskWeave X.Y.Z"`, then `git push origin vX.Y.Z`.
-7. Write the checksum file, then create the GitHub Release from that tag with both archives, the four installer files (`install.ps1`, `install.sh`, `taskweave_install.py`, `install.cmd`) and `SHA256SUMS.txt` attached, so a user with `gh` can fetch them without a checkout:
+7. Write the checksum file, then create the GitHub Release from that tag with both archives, the four installer files (`install.ps1`, `install.sh`, `taskweave_install.py`, `install.cmd`), `constraints.txt` (the tested dependency versions) and `SHA256SUMS.txt` attached, so a user with `gh` can fetch them without a checkout:
    ```bash
-   python scripts/make_checksums.py dist/taskweave_mcp-X.Y.Z-py3-none-any.whl dist/taskweave_mcp-X.Y.Z.tar.gz scripts/install.ps1 scripts/install.sh scripts/taskweave_install.py scripts/install.cmd
-   gh release create vX.Y.Z dist/taskweave_mcp-X.Y.Z-py3-none-any.whl dist/taskweave_mcp-X.Y.Z.tar.gz scripts/install.ps1 scripts/install.sh scripts/taskweave_install.py scripts/install.cmd SHA256SUMS.txt --repo subhash7476/TaskWeave --title "TaskWeave X.Y.Z" --notes-file release-notes.md --verify-tag
+   python scripts/make_checksums.py dist/taskweave_mcp-X.Y.Z-py3-none-any.whl dist/taskweave_mcp-X.Y.Z.tar.gz scripts/install.ps1 scripts/install.sh scripts/taskweave_install.py scripts/install.cmd constraints.txt
+   gh release create vX.Y.Z dist/taskweave_mcp-X.Y.Z-py3-none-any.whl dist/taskweave_mcp-X.Y.Z.tar.gz scripts/install.ps1 scripts/install.sh scripts/taskweave_install.py scripts/install.cmd constraints.txt SHA256SUMS.txt --repo subhash7476/TaskWeave --title "TaskWeave X.Y.Z" --notes-file release-notes.md --verify-tag
    ```
    For a candidate, add `--prerelease`; for the final release, omit it. The notes for this release are in `docs/release/release-notes-0.2.0.md`; pass that path with `--notes-file`.
 8. In a fresh virtual environment, download the wheel from the release (`gh release download vX.Y.Z --repo subhash7476/TaskWeave --pattern "*.whl"`), install it, and check that `taskweave --version` prints `taskweave X.Y.Z`.

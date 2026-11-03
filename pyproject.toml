@@ -52,7 +52,7 @@ claude-research-bridge-viewer = "taskweave_mcp._legacy:viewer_main"
 packages = ["src/taskweave_mcp", "src/claude_research_bridge"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/docs", "/scripts", "/README.md", "/LICENSE", "/pyproject.toml", "/.env.example"]
+include = ["/src", "/tests", "/docs", "/scripts", "/README.md", "/LICENSE", "/pyproject.toml", "/.env.example", "/constraints.txt"]
 exclude = ["/docs/prototype-notes.md", "/docs/architecture/**", "/docs/release/**", "/docs/review/**"]
 
 [tool.pytest.ini_options]

@@ -23,6 +23,7 @@ Install TaskWeave into its own virtual environment and open the control center. 
    - `install.ps1`
    - `taskweave_install.py`
    - `install.cmd`
+   - `constraints.txt` (the dependency versions this release was tested with)
    - `SHA256SUMS.txt`
 
 3. Double-click `install.cmd` in that folder. If Windows shows a protection warning, choose **More info**, then **Run anyway**. Nothing else is typed.
@@ -39,7 +40,7 @@ Install TaskWeave into its own virtual environment and open the control center. 
 
 6. Run the installer once more with no arguments. It should reuse the virtual environment, keep your settings file, and report that the same version is already installed.
 
-7. On macOS or Linux, download `install.sh`, `taskweave_install.py`, the wheel and `SHA256SUMS.txt` into one folder, open Terminal there, and run one line:
+7. On macOS or Linux, download `install.sh`, `taskweave_install.py`, the wheel, `constraints.txt` and `SHA256SUMS.txt` into one folder, open Terminal there, and run one line:
 
    ```bash
    sh install.sh

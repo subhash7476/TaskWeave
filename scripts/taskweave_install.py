@@ -33,6 +33,7 @@ MIN_PYTHON = (3, 10)
 CONTROL_PORT = 8765
 WHEEL_NAME = re.compile(r"^taskweave_mcp-[0-9][^/\\]*-py3-none-any\.whl$")
 SHIM_SUFFIXES = (".cmd", ".bat", ".ps1")
+CONSTRAINTS_NAME = "constraints.txt"  # the dependency versions the release was tested with
 GNU_CHECKSUM = re.compile(r"^(?P<hex>[0-9a-fA-F]{64})[ \t]{1,2}\*?(?P<name>.+?)\s*$")
 BSD_CHECKSUM = re.compile(r"^SHA256\s*\((?P<name>.+)\)\s*=\s*(?P<hex>[0-9a-fA-F]{64})\s*$", re.IGNORECASE)
 SUMS_MISMATCH = (
@@ -271,14 +272,46 @@ def create_venv(venv: Path) -> Path:
     return python
 
 
-def install_wheel(python: Path, wheel: Path, extra_pip_args: Sequence[str] = ()) -> None:
-    """Install the wheel. The same version again changes nothing; a newer version upgrades."""
+def install_wheel(python: Path, wheel: Path, extra_pip_args: Sequence[str] = (),
+                  constraints: Path | None = None) -> None:
+    """Install the wheel. The same version again changes nothing; a newer version upgrades.
+
+    With ``constraints`` (the release's constraints.txt), the dependencies are the versions the
+    release was tested with. If pip cannot install those (for example a Python newer than the pins
+    have wheels for), it tries once more without them and says so.
+    """
     say("Installing the TaskWeave wheel")
     if _stream([str(python), "-m", "pip", "install", "--upgrade", "pip", *extra_pip_args]) != 0:
         note("Could not upgrade pip; continuing with the installed version.")
+    if constraints is not None:
+        note(f"Using the tested dependency versions from {constraints.name}.")
+        code = _stream([str(python), "-m", "pip", "install", *extra_pip_args, "-c", str(constraints), str(wheel)])
+        if code == 0:
+            return
+        note(f"Installing with the tested versions failed (exit code {code}). Trying again with the newest "
+             "versions pip finds; TaskWeave was not tested with those.")
     code = _stream([str(python), "-m", "pip", "install", *extra_pip_args, str(wheel)])
     if code != 0:
         raise InstallError(f"pip install failed (exit code {code}).")
+
+
+def find_constraints(*folders: Path) -> Path | None:
+    """The release's constraints.txt next to the wheel or the installer, checked when it can be.
+
+    A copy that SHA256SUMS.txt lists with a different checksum is refused; a copy it does not list
+    (or no checksum file) is used with a note, like the wheel.
+    """
+    for folder in folders:
+        candidate = folder / CONSTRAINTS_NAME
+        if candidate.is_symlink() or not candidate.is_file():
+            continue
+        expected, source = checksum_from_sums(candidate)
+        if expected and sha256_of(candidate).lower() != expected.lower():
+            raise InstallError(f"{CONSTRAINTS_NAME} does not match {source}. Download it again. Nothing was installed.")
+        if not expected:
+            note(f"Note: {CONSTRAINTS_NAME} was not checked against a checksum.")
+        return candidate
+    return None
 
 
 def settings_file(python: Path) -> Path:
@@ -424,9 +457,10 @@ def run_install(args: argparse.Namespace) -> int:
     for line in claude_notes():
         note(f"Note: {line}")
 
+    constraints = find_constraints(wheel.parent, Path(__file__).resolve().parent)
     venv = root / "venv"
     python = create_venv(venv)
-    install_wheel(python, wheel, args.pip_arg)
+    install_wheel(python, wheel, args.pip_arg, constraints)
     settings = settings_file(python)
     created = write_profile(settings, args.profile, root, workspace)
     if created:

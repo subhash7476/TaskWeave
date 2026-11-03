@@ -4,6 +4,10 @@ All notable changes to TaskWeave. Releases are private GitHub Releases; TaskWeav
 
 ## Unreleased
 
+### Added
+
+- `constraints.txt`: the dependency versions a release was tested with. The installer passes it to pip, so a new install gets those versions instead of whatever PyPI has newest; if pip cannot install them, it tries once more without them and says so. It ships with every release and is checked against `SHA256SUMS.txt`.
+
 ### Fixed
 
 - The README's `gh` install command now downloads `SHA256SUMS.txt` too; before, that path installed the wheel without checking it. The README and guide 02 no longer tell you to add `--tag` to `gh release download`, which has no such flag: put the tag right after `download`.

@@ -15,11 +15,12 @@ INSTALLER_FILES = (
     "scripts/taskweave_install.py",
     "scripts/install.cmd",
 )
+CONSTRAINTS = "constraints.txt"  # the tested dependency versions the installer passes to pip
 CHECKSUM_FILE = "SHA256SUMS.txt"
 
 
 def checksum_inputs(version: str) -> list[str]:
-    return [WHEEL.format(version=version), SDIST.format(version=version), *INSTALLER_FILES]
+    return [WHEEL.format(version=version), SDIST.format(version=version), *INSTALLER_FILES, CONSTRAINTS]
 
 
 def release_assets(version: str) -> list[str]:
