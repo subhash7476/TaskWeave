@@ -18,7 +18,7 @@ CMD = ROOT / "scripts" / "install.cmd"
 def run_cmd(folder: Path, args):
     comspec = os.environ.get("COMSPEC", "cmd.exe")
     return subprocess.run(
-        [comspec, "/d", "/c", "install.cmd", *args],
+        [comspec, "/d", "/c", r".\install.cmd", *args],
         cwd=str(folder), capture_output=True, text=True, timeout=60,
         env={**os.environ, "TASKWEAVE_NO_PAUSE": "1"},
     )
