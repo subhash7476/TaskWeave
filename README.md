@@ -59,7 +59,7 @@ MCP client ──► (optional tunnel / reverse proxy, TLS) ──► taskweave 
 - **Three per-job permission modes, `read_only` by default** (see [Permission modes](#permission-modes)). A job that does not ask for a mode gets `read_only`: Claude can read, list and search files and nothing else. No web access, no edits, no commands, no MCP connectors.
 - **The server operator sets a ceiling.** Callers can only pick a mode up to `TASKWEAVE_MAX_PERMISSION_MODE` (default `read_only`). Writing and shell access are opt-in on the server, so a remote caller cannot grant themselves more.
 - **`full_repository` runs repository-defined code** (tests, build scripts, git hooks) with your OS user's rights. It is not contained. Read the limits in [docs/permission-modes.md](docs/permission-modes.md) before enabling it.
-- **CLI tool restrictions are not an OS sandbox.** The bridge limits Claude through CLI flags. That reduces risk; it does not isolate Claude from your machine. For untrusted callers, run the bridge in a container or as a dedicated low-privilege OS user, with a workspace that holds nothing sensitive.
+- **CLI tool restrictions are not an OS sandbox.** The bridge limits Claude through CLI flags. That reduces risk; it does not isolate Claude from your machine. For untrusted callers, run the bridge in a container ([docs/docker.md](docs/docker.md) has a ready image) or as a dedicated low-privilege OS user, with a workspace that holds nothing sensitive.
 - **Fixed workspace.** Claude always runs with its working directory set to `TASKWEAVE_WORKSPACE`. A prompt cannot choose it. Claude can still reach files outside it if the OS allows (see the point above).
 - **Data folders are read-only.** Folders in `TASKWEAVE_DATA_DIRS` are added only to `read_only` jobs, which have no tool that can write. `read_write` and `full_repository` jobs never get them. A data folder must not overlap the jobs folder. See [Read-only data folders](#read-only-data-folders).
 - **Job data is outside the workspace.** `TASKWEAVE_JOBS_DIR` must not be the workspace or nested inside it; startup rejects that configuration. Prompts, reports, artifacts and attachment bytes therefore do not appear in Claude's working tree, and a workspace scan cannot turn them into provider-visible files.
@@ -418,6 +418,8 @@ Safe exposure checklist:
 3. Your MCP client must send `Authorization: Bearer <token>` on every request. If a client cannot send a custom header, do not expose the bridge without another authentication layer in front of it.
 4. Leave `TASKWEAVE_MAX_PERMISSION_MODE` at `read_only` unless you fully trust every caller.
 5. Rotate the token if it may have leaked. Binding to a non-loopback host is allowed (with a token), but prefer the loopback-plus-tunnel setup.
+
+To run the HTTP server in a container, with Claude Code inside it and an API key, see [docs/docker.md](docs/docker.md).
 
 The bridge does not include or configure any tunnel. Any tunnel client or reverse proxy that forwards HTTPS to `http://127.0.0.1:8080/mcp` works; treat tunnel IDs and keys as your own secrets and never commit them.
 
