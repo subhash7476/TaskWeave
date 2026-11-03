@@ -64,6 +64,8 @@ def test_the_install_keeps_what_uninstall_needs(installed):
     assert record["base_python"] == sys.executable
     assert (home / ".local" / "bin" / "taskweave").is_symlink()
     assert len(record["shortcuts"]) == 2 and all(Path(p).is_file() for p in record["shortcuts"])
+    report = (root / ti.REPORT_NAME).read_text(encoding="utf-8")  # item 5.3: kept locally, no paths
+    assert json.loads(report)["outcome"] == "installed" and str(home.parent) not in report
 
 
 def test_uninstall_removes_the_program_and_keeps_settings_jobs_and_workspace(installed, capsys):

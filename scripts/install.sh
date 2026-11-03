@@ -9,6 +9,7 @@
 #   sh install.sh --wheel ./taskweave_mcp-0.2.0-py3-none-any.whl
 #   sh install.sh --tag v0.2.0 --root ~/taskweave --workspace ~/work --profile taskweave --no-open
 #   sh install.sh --accept-eula               accept the licence agreement without being asked
+#   sh install.sh --no-send-report            never send the anonymous install report (and do not ask)
 #
 # No Python 3.10+? It downloads Astral's uv (pinned by version and SHA-256, from PyPI) into the install
 # folder, and uv installs a private Python 3.12 there. Nothing outside that folder changes.

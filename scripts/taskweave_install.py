@@ -13,6 +13,11 @@ server or run a job.
 
     python scripts/taskweave_install.py [--wheel FILE] [--tag TAG] [--root DIR] [--workspace DIR]
                                         [--profile NAME] [--accept-eula] [--gh]
+                                        [--send-report | --no-send-report]
+
+Every install writes install-report.json in the install folder: the system, the Python and TaskWeave
+versions and which steps worked, with no paths, names or file contents. It is sent to the maintainer only
+when the user says yes and an endpoint is configured (REPORT_URL, empty in this release).
 """
 
 from __future__ import annotations
@@ -21,11 +26,13 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 import webbrowser
@@ -801,7 +808,9 @@ def local_wheel(folder: Path) -> Path | None:
     return None
 
 
-def run_install(args: argparse.Namespace) -> int:
+def run_install(args: argparse.Namespace, report: InstallReport | None = None) -> int:
+    report = report if report is not None else InstallReport()
+    report.step("python")
     if sys.version_info < MIN_PYTHON:
         raise InstallError(
             f"Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} or newer is required "
@@ -812,11 +821,16 @@ def run_install(args: argparse.Namespace) -> int:
     workspace = Path(args.workspace).expanduser() if args.workspace else default_workspace()
     here = Path(__file__).resolve().parent
     folders = [Path(args.wheel).expanduser().resolve().parent] if args.wheel else []
+    report.step("licence")
     newly_accepted = accept_eula(root, getattr(args, "accept_eula", False), [*folders, here])
+    report.send = ask_send_report(root, getattr(args, "send_report", None))
     fetch = fetch_wheel if getattr(args, "gh", False) else fetch_release_https
 
+    report.step("wheel")
     source = None
+    origin = "download"
     if args.wheel:
+        origin = "given"
         wheel = Path(args.wheel).expanduser().resolve()
         if not wheel.is_file():
             raise InstallError(f"Not a wheel file: {wheel}")
@@ -830,15 +844,21 @@ def run_install(args: argparse.Namespace) -> int:
         if wheel is None:
             wheel, expected = fetch(args.repo, None, root / "downloads")
         else:
+            origin = "next_to_installer"
             expected = args.sha256
             if expected is None:
                 expected, source = checksum_from_sums(wheel)
     verify_wheel(wheel, expected, mismatch=SUMS_MISMATCH if expected and source else None, source=source)
+    report.fact("taskweave", wheel_version(wheel))
+    report.fact("wheel_from", origin)
 
+    report.step("folders")
     say("Creating folders")
     root.mkdir(parents=True, exist_ok=True)
     if newly_accepted:
         record_eula(root)
+    if report_url() is not None:  # the answer, so an update does not ask again
+        write_record(root, send_report=report.send)
     bootstrapped = {key: value for key, value in (
         ("uv", getattr(args, "bootstrapped_uv", None)),
         ("python_dir", getattr(args, "bootstrapped_python_dir", None)),
@@ -846,6 +866,7 @@ def run_install(args: argparse.Namespace) -> int:
     # What uninstall and update need: which Python built the venv, and whether TaskWeave installed it.
     write_record(root, base_python=sys.executable, venv=str(root / "venv"),
                  **({"bootstrap": bootstrapped} if bootstrapped else {}))
+    report.fact("python_bootstrapped", bool(bootstrapped))
     workspace.mkdir(parents=True, exist_ok=True)
     starter = workspace / "README.txt"
     if not starter.exists():
@@ -859,10 +880,16 @@ def run_install(args: argparse.Namespace) -> int:
     constraints = find_constraints(wheel.parent, here)
     wheelhouse = find_wheelhouse(wheel.parent, here)
     venv = root / "venv"
+    report.step("venv")
     python = create_venv(venv)
+    report.step("install")
+    report.fact("offline_wheels", wheelhouse is not None)
+    report.fact("constraints", constraints is not None)
     install_wheel(python, wheel, args.pip_arg, constraints, wheelhouse)
+    report.step("settings")
     settings = settings_file(python)
     created = write_profile(settings, args.profile, root, workspace)
+    report.fact("settings", "created" if created else "kept")
     if created:
         (root / "jobs").mkdir(exist_ok=True)  # the starter profile's jobs_dir; doctor would warn that it is missing
     installer_copy = keep_installer_copy(root)
@@ -874,9 +901,11 @@ def run_install(args: argparse.Namespace) -> int:
     taskweave = venv_command(venv, "taskweave")
     control = venv_command(venv, "taskweave-control")
     if not getattr(args, "no_path", False):
+        report.step("path")
         say("Putting the taskweave commands on PATH")
         write_record(root, path=add_commands_to_path(root, venv))
     if not getattr(args, "no_shortcuts", False):
+        report.step("shortcuts")
         shortcuts = create_shortcuts(control, settings)
         if shortcuts:
             note(f"Shortcuts: '{SHORTCUT_NAME}' opens the control center (starting it when needed); "
@@ -885,9 +914,12 @@ def run_install(args: argparse.Namespace) -> int:
     profiles = [] if created else existing_profiles(settings)
     doctor = 0
     if created or args.profile in profiles:
+        report.step("doctor")
         say("Running taskweave doctor")
         doctor = _stream([str(taskweave), "doctor", "--profile", args.profile, "--config", str(settings)])
+        report.fact("doctor_exit", doctor)
         if doctor != 0:
+            report.fact("doctor_checks", doctor_checks(taskweave, args.profile, settings))
             note(f"\ndoctor reported a problem (exit code {doctor}). The control center's Health section shows "
                  "what to fix. To check again:")
             note(f"  {taskweave} doctor --profile {args.profile} --config {settings}")
@@ -905,11 +937,147 @@ def run_install(args: argparse.Namespace) -> int:
              "or create a profile in the control center's Settings. Then check it with:")
         note(f"  {taskweave} doctor --profile <name> --config {settings}")
     if not args.no_open:
+        report.step("open")
         open_control_center(control, settings)
     else:
         note("Open the control center:")
         note(f"  {control} --config {settings}")
+    path = finish_report(root, report, "installed" if doctor == 0 else "doctor_failed")
+    if doctor != 0 and path:
+        note(f"An install report without paths or names is in {path}; attach it if you ask for help.")
     return doctor
+
+
+# ------------------------------------------------------------------ install report (item 5.3)
+
+REPORT_NAME = "install-report.json"  # in the install root, next to install.json
+# Where reports go when the user says yes: an HTTPS endpoint the maintainer runs. Empty in this release, so
+# the installer never asks and never sends; the report is only kept on this computer.
+REPORT_URL = ""
+REPORT_URL_ENV = "TASKWEAVE_INSTALL_REPORT_URL"  # overrides REPORT_URL, to try a collector before a release
+REPORT_SCHEMA = 1
+REPORT_QUESTION = (
+    "May the installer send an anonymous install report to the TaskWeave maintainer? It holds your operating "
+    "system, the Python and TaskWeave versions and which install steps worked; no paths, user names, file "
+    "contents or prompts. You can read it first in {path}. [y/N] "
+)
+_SAFE_ID = re.compile(r"^[a-z0-9_.:-]{1,40}$")
+_SAFE_VERSION = re.compile(r"^[0-9][0-9A-Za-z.+!-]{0,30}$")
+
+
+class InstallReport:
+    """What happened during one install: fixed step names and versions only, never a path or a name."""
+
+    def __init__(self, clock=time.monotonic) -> None:
+        self._clock = clock
+        self._started = clock()
+        self.steps: list[dict] = []
+        self.facts: dict = {}
+        self.send = False  # set once the user has said yes (ask_send_report)
+
+    def step(self, name: str) -> None:
+        """Start a step; the step before it worked."""
+        if self.steps and self.steps[-1]["ok"] is None:
+            self.steps[-1]["ok"] = True
+        self.steps.append({"step": name, "ok": None})
+
+    def fact(self, key: str, value) -> None:
+        self.facts[key] = value
+
+    def as_dict(self, outcome: str) -> dict:
+        steps = [dict(s) for s in self.steps]
+        failed = None
+        if steps and steps[-1]["ok"] is None:
+            steps[-1]["ok"] = outcome != "failed"
+            failed = steps[-1]["step"] if outcome == "failed" else None
+        return {
+            "schema": REPORT_SCHEMA, "outcome": outcome, "failed_step": failed, "steps": steps,
+            "system": platform.system()[:20], "system_release": platform.release()[:40],
+            "machine": platform.machine()[:20], "python": platform.python_version(),
+            "eula_version": EULA_VERSION, "seconds": round(self._clock() - self._started), **self.facts,
+        }
+
+
+def report_url(environ=None) -> str | None:
+    """The endpoint for opted-in reports, or None (none configured, or not HTTPS)."""
+    url = ((environ if environ is not None else os.environ).get(REPORT_URL_ENV) or REPORT_URL).strip()
+    return url if url.lower().startswith("https://") else None
+
+
+def wheel_version(wheel: Path) -> str | None:
+    parts = wheel.name.split("-")
+    return parts[1] if len(parts) >= 2 and _SAFE_VERSION.match(parts[1]) else None
+
+
+def ask_send_report(root: Path, choice: bool | None, ask=None, interactive: bool | None = None,
+                    environ=None) -> bool:
+    """Whether this install's report may be sent. Default no; asked only when an endpoint is configured.
+
+    --send-report / --no-send-report answer for scripts; an earlier answer (install.json) is reused, so an
+    update does not ask again.
+    """
+    if report_url(environ) is None:
+        return False
+    if choice is not None:
+        return choice
+    earlier = read_record(root).get("send_report")
+    if isinstance(earlier, bool):
+        return earlier
+    if interactive is None:
+        interactive = sys.stdin is not None and sys.stdin.isatty()
+    if not interactive:
+        return False
+    try:
+        answer = (ask or input)(REPORT_QUESTION.format(path=root / REPORT_NAME))
+    except EOFError:
+        answer = ""
+    return answer.strip().lower() in ("y", "yes")
+
+
+def doctor_checks(taskweave: Path, profile: str, settings: Path) -> list[dict]:
+    """Each doctor check's id and status (never its text, which can hold paths), or [] when unreadable."""
+    try:
+        proc = _capture([str(taskweave), "doctor", "--profile", profile, "--config", str(settings), "--json"],
+                        timeout=120)
+        checks = json.loads(proc.stdout).get("checks")
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return []
+    if not isinstance(checks, list):
+        return []
+    safe = (c for c in checks[:40] if isinstance(c, dict)
+            and all(isinstance(c.get(k), str) and _SAFE_ID.match(c[k]) for k in ("id", "status")))
+    return [{"id": c["id"], "status": c["status"]} for c in safe]
+
+
+def post_report(url: str, data: dict, opener=None) -> bool:
+    request = urllib.request.Request(
+        url, data=json.dumps(data).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
+    )
+    try:
+        with (opener or urllib.request.urlopen)(request, timeout=10) as response:
+            return 200 <= getattr(response, "status", 200) < 300
+    except (OSError, ValueError):
+        return False
+
+
+def finish_report(root: Path, report: InstallReport, outcome: str, opener=None, environ=None) -> Path | None:
+    """Keep the report in the install folder (when it exists) and send it if the user said yes. Never raises."""
+    data = report.as_dict(outcome)
+    path = None
+    if root.is_dir():
+        try:
+            (root / REPORT_NAME).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            path = root / REPORT_NAME
+        except OSError:
+            path = None
+    url = report_url(environ)
+    if report.send and url:
+        if post_report(url, data, opener=opener):
+            note("The anonymous install report was sent. Thank you.")
+        else:
+            note("The install report could not be sent; nothing else was affected.")
+    return path
 
 
 # ------------------------------------------------------------------ uninstall (item 3.7)
@@ -1054,6 +1222,7 @@ def run_uninstall(root: Path, *, remove_data: bool = False, assume_yes: bool = F
                 _remove(path)
         if record.get("jobs_dir"):
             _remove(Path(record["jobs_dir"]))
+    _remove(root / REPORT_NAME)
     _remove(root / INSTALL_RECORD)
     try:
         root.rmdir()  # only when nothing else is left in it
@@ -1098,18 +1267,29 @@ def build_parser() -> argparse.ArgumentParser:
                    help="remove TaskWeave from --root (settings and jobs stay unless --remove-data)")
     p.add_argument("--remove-data", action="store_true", help="with --uninstall: also remove the settings and jobs")
     p.add_argument("--yes", action="store_true", help="with --uninstall: do not ask for confirmation")
+    p.add_argument("--send-report", dest="send_report", action="store_true",
+                   help="send the anonymous install report without asking (only when an endpoint is configured)")
+    p.add_argument("--no-send-report", dest="send_report", action="store_false",
+                   help="never send the install report, and do not ask")
+    p.set_defaults(send_report=None)
     return p
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    report = InstallReport()
     try:
         if args.uninstall:
             root = Path(args.root).expanduser() if args.root else default_root()
             return run_uninstall(root, remove_data=args.remove_data, assume_yes=args.yes)
-        return run_install(args)
+        return run_install(args, report)
     except InstallError as exc:
         print(f"\nError: {exc}", file=sys.stderr)
+        if not args.uninstall:
+            path = finish_report(Path(args.root).expanduser() if args.root else default_root(), report, "failed")
+            if path:
+                print(f"An install report without paths or names is in {path}; attach it if you ask for help.",
+                      file=sys.stderr)
         return 1
 
 

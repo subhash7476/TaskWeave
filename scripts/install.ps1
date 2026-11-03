@@ -46,6 +46,12 @@
 .PARAMETER NoShortcuts
     Do not create the Start-menu shortcuts for the control center.
 
+.PARAMETER SendReport
+    Send the anonymous install report without asking (only when the release has a report endpoint).
+
+.PARAMETER NoSendReport
+    Never send the install report, and do not ask. It is still kept as install-report.json in the install folder.
+
 .PARAMETER Repo
     The GitHub repository to download from (owner/name). Default: the public TaskWeave releases repository.
 
@@ -66,7 +72,9 @@ param(
     [switch]$Gh,
     [string]$Repo,
     [switch]$NoPath,
-    [switch]$NoShortcuts
+    [switch]$NoShortcuts,
+    [switch]$SendReport,
+    [switch]$NoSendReport
 )
 
 $ErrorActionPreference = "Stop"
@@ -191,6 +199,8 @@ if ($Gh) { $forward += "--gh" }
 if ($Repo) { $forward += "--repo", $Repo }
 if ($NoPath) { $forward += "--no-path" }
 if ($NoShortcuts) { $forward += "--no-shortcuts" }
+if ($SendReport) { $forward += "--send-report" }
+if ($NoSendReport) { $forward += "--no-send-report" }
 
 # -I: ignore the current folder and PYTHONPATH, so a stray file next to the shell cannot be imported.
 $forward += $script:BootstrapArgs
