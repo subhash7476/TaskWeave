@@ -387,6 +387,36 @@ How it is enforced (details, full tool matrix and limits: [docs/permission-modes
 
 `full_repository` is **not** a sandbox. Test and build commands run code from the repository, and git runs repository hooks, with your user's OS rights. Use it only on repositories you trust, ideally in a container or a low-privilege account.
 
+## Sign in with an API key, Bedrock or Vertex
+
+TaskWeave runs the Claude Code on your computer, so jobs use whatever that Claude Code signs in with. By default that is your Claude subscription (run `claude` once and sign in). Claude Code can also sign in with an Anthropic API key, through Amazon Bedrock, or through Google Cloud's Vertex AI, which suits teams, companies with a cloud agreement, and servers. Anthropic's guides: [Amazon Bedrock](https://code.claude.com/docs/en/amazon-bedrock), [Google Vertex AI](https://code.claude.com/docs/en/google-vertex-ai), [authentication](https://code.claude.com/docs/en/iam).
+
+TaskWeave gives Claude Code a cleaned environment (see **Security, read this first** above): `ANTHROPIC_*` and `CLAUDE_CODE_*` variables pass, cloud credentials such as `AWS_*` and `GOOGLE_*` are removed unless you name them in `TASKWEAVE_PASS_ENV`.
+
+| Sign-in | Set these where TaskWeave starts | Reaches Claude Code |
+|---|---|---|
+| Anthropic API key (Claude Console) | `ANTHROPIC_API_KEY` | by itself |
+| Subscription token from `claude setup-token` (for servers without a browser) | `CLAUDE_CODE_OAUTH_TOKEN` | by itself |
+| Amazon Bedrock | `CLAUDE_CODE_USE_BEDROCK=1`; `AWS_REGION` unless your AWS profile sets one; credentials as one of: `AWS_PROFILE` (after `aws sso login` or `aws configure`), `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`), or `AWS_BEARER_TOKEN_BEDROCK` | `CLAUDE_CODE_USE_BEDROCK` by itself; each `AWS_*` name only when listed in `TASKWEAVE_PASS_ENV` |
+| Google Vertex AI | `CLAUDE_CODE_USE_VERTEX=1`, `CLOUD_ML_REGION` (for example `global` or `us-east5`), `ANTHROPIC_VERTEX_PROJECT_ID`; credentials from `gcloud auth application-default login`, or `GOOGLE_APPLICATION_CREDENTIALS` | the first three by themselves; `GOOGLE_APPLICATION_CREDENTIALS` only when listed in `TASKWEAVE_PASS_ENV` |
+
+For example, Bedrock with an AWS SSO profile, starting the server from a terminal on macOS or Linux:
+
+```bash
+aws sso login --profile my-bedrock
+export CLAUDE_CODE_USE_BEDROCK=1 AWS_PROFILE=my-bedrock AWS_REGION=us-east-1
+export TASKWEAVE_PASS_ENV=AWS_PROFILE,AWS_REGION
+taskweave doctor --profile taskweave
+```
+
+On Windows, set them as user environment variables (`setx CLAUDE_CODE_USE_BEDROCK 1`, and so on), then open a new window.
+
+- **Where they go.** They must be in the environment of the process that starts TaskWeave. In a terminal or a service, export them. In Docker, pass them with `-e` ([docs/docker.md](docs/docker.md)). Claude Desktop starts TaskWeave itself: add them to the `env` object of the `taskweave` entry in `claude_desktop_config.json`, which keeps them in plain text, so prefer `AWS_PROFILE` or gcloud's application-default sign-in there over keys. The Claude Desktop extension (`.mcpb`) has no field for them in this release. A settings profile holds only TaskWeave's own settings, never credentials; the environment is applied on top of the profile, so `TASKWEAVE_PASS_ENV` from the environment works with any profile.
+- **Which one wins.** When several are present, Claude Code chooses by its own order: a cloud provider (`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`) first, then `ANTHROPIC_API_KEY`, then `CLAUDE_CODE_OAUTH_TOKEN`, then the subscription you signed in with. TaskWeave jobs are non-interactive, so an `ANTHROPIC_API_KEY` left in the environment is used without asking and bills that API account; remove it if you meant to use your subscription.
+- **Check it.** `taskweave doctor` and Health show the method Claude Code reports (`claude.ai` for a subscription, `api_key`, `oauth_token`, `third_party` for Bedrock and Vertex). That does not prove the cloud credentials work: run the setup test task (Setup, step 3, **Test task**) or one small read-only job.
+- **Models and cost.** Bedrock and Vertex may name models differently; set `TASKWEAVE_MODELS` and `TASKWEAVE_DEFAULT_MODEL` to names your account offers, or leave them empty for Claude Code's default (which follows `ANTHROPIC_MODEL`). With an API key or a cloud account each job is billed by usage. The cost Claude Code reports, which the per-job cap and the budgets use, is its own estimate; the bill from Anthropic or your cloud provider is what counts.
+- **Terms.** The terms of the account you sign in with apply to every job TaskWeave runs: Anthropic's terms for a subscription or an API key, your cloud agreement for Bedrock or Vertex.
+
 ## Use with Claude Desktop (stdio)
 
 **The easiest way: the extension.** Download `TaskWeave-<version>.mcpb` from the [releases page](https://github.com/subhash7476/taskweave-releases/releases/latest) and double-click it, or drag it into Claude Desktop's **Settings, Extensions**. Claude Desktop installs it (no Python and no TaskWeave installer needed; it fetches the tested dependency versions with uv) and asks for the workspace folder and, optionally, the Claude Code program, a jobs folder and the spending limits. The control center and the other commands are not part of the extension; install TaskWeave too if you want them. Jobs run read-only, as everywhere.

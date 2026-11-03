@@ -29,7 +29,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 - **`-p 127.0.0.1:8080:8080`** publishes the port on this machine only. Put a reverse proxy or tunnel with TLS in front for anything remote (README, "Use remotely").
 - **`TASKWEAVE_AUTH_TOKEN`** is required: the HTTP transport refuses to start without a token of 16 characters or more. Clients send `Authorization: Bearer <token>` to `http://<host>:8080/mcp`.
-- **`ANTHROPIC_API_KEY`** signs Claude Code in non-interactively. TaskWeave passes `ANTHROPIC_*` variables to Claude Code and removes other secrets from its environment. Bedrock and Vertex work the same way with their variables and `TASKWEAVE_PASS_ENV` (README, "Sign in with an API key, Bedrock or Vertex").
+- **`ANTHROPIC_API_KEY`** signs Claude Code in non-interactively. TaskWeave passes `ANTHROPIC_*` variables to Claude Code and removes other secrets from its environment. Bedrock and Vertex work the same way with their variables and `TASKWEAVE_PASS_ENV` ([Sign in with an API key, Bedrock or Vertex](../README.md#sign-in-with-an-api-key-bedrock-or-vertex)).
 - **The workspace** is mounted read-only above, which is all a `read_only` job needs. For `read_write` or `full_repository` jobs, mount it read-write and raise `TASKWEAVE_MAX_PERMISSION_MODE` (`-e TASKWEAVE_MAX_PERMISSION_MODE=read_write`); the container runs as user 10001, so that user needs write access to the folder (or add `--user "$(id -u):$(id -g)"`).
 - **Jobs** live on the `taskweave-jobs` volume, so reports survive a new container.
 - **Spending limits** default to $2 per job and $10 a day for all jobs (`TASKWEAVE_MAX_COST_USD`, `TASKWEAVE_DAILY_BUDGET_USD`); override them with `-e`.

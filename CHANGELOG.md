@@ -34,6 +34,10 @@ All notable changes to TaskWeave. Releases are published on the public TaskWeave
 - **Add to Claude Desktop** changes only Claude Desktop's own config file in the places Claude Desktop keeps it. Before, the page would preview and write any file named `claude_desktop_config.json`.
 - Windows: a job's `metadata.json`, `report.txt`, manifests, cancel requests and the settings file are written even while another program (the viewer, the control center, a virus scanner) is reading the old file. Before, the write could fail with `PermissionError`, which is the likely cause of the occasional failure of the timeout test on Windows.
 
+### Docs
+
+- **Sign in with an API key, Bedrock or Vertex.** A README section lists the variables for each way Claude Code can sign in, which of them reach Claude Code by themselves and which need `TASKWEAVE_PASS_ENV`, where to set them for a terminal, Docker and Claude Desktop, which one Claude Code picks when several are present, and how to check it.
+
 ## 0.2.0rc3 (2026-11-03)
 
 Third release candidate for 0.2.0. It adds named working folders and the launcher fix below to `0.2.0rc2`; install it with `-Tag v0.2.0rc3`.
