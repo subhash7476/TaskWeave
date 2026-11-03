@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import fsutil
 from .pathing import is_link_like, resolves_within
 
 REQUEST_FILE = "cancel.request"
@@ -36,16 +37,7 @@ def _now() -> str:
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
+    fsutil.write_text_atomic(path, text)
 
 
 def _safe_job_dir(jobs_dir: Path, job_id: str) -> Path | None:

@@ -11,7 +11,6 @@ import base64
 import binascii
 import hashlib
 import json
-import os
 import re
 import uuid
 from collections.abc import Iterable
@@ -20,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import fsutil
 from .pathing import is_link_like, resolves_within
 from .providers.base import AttachmentRequest
 
@@ -313,7 +313,7 @@ class AttachmentStore:
                 with open(tmp, "xb") as handle:
                     written.append(tmp)
                     handle.write(attachment.data)
-                os.replace(tmp, target)
+                fsutil.replace(tmp, target)
                 written.pop()  # the temp name no longer exists
                 written.append(target)
                 self._require_inside(target, job_root)
@@ -338,7 +338,7 @@ class AttachmentStore:
             with open(tmp, "w", encoding="utf-8") as handle:
                 written.append(tmp)
                 json.dump({"job_id": job_dir.name, "attachments": metadata}, handle, indent=2)
-            os.replace(tmp, manifest)
+            fsutil.replace(tmp, manifest)
             written.remove(tmp)
             self._require_inside(manifest, job_root)
             return metadata

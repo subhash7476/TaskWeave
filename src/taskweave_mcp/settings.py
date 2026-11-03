@@ -29,6 +29,7 @@ from typing import Any
 from platformdirs import user_config_dir
 
 from . import config as cfg
+from . import fsutil
 from .permissions import MODES
 from .providers import catalog
 
@@ -439,4 +440,4 @@ def write_profiles(path: Path, profiles: Mapping[str, Mapping[str, Any]]) -> Non
     if path.exists():
         backup = path.with_name(path.name + ".bak")
         backup.write_bytes(path.read_bytes())
-    os.replace(tmp, path)
+    fsutil.replace(tmp, path)

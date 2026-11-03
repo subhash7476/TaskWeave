@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import shutil
 import subprocess
@@ -20,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import __version__, cancel_requests, notify, permissions, report_artifacts, runner, settings
+from . import __version__, cancel_requests, fsutil, notify, permissions, report_artifacts, runner, settings
 from . import config as cfg
 from .artifacts import ArtifactError, ArtifactStore
 from .attachments import AttachmentError, AttachmentStore, coerce_requests
@@ -115,16 +114,7 @@ def _write_text_atomic(path: Path, text: str) -> None:
     partially written one. The temp file is removed when the write or replace
     fails.
     """
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
+    fsutil.write_text_atomic(path, text)
 
 
 def _public_error_code(reason: str | None) -> str | None:
