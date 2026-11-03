@@ -277,9 +277,8 @@ def test_a_wrong_sha256_stops_before_anything_is_installed(tmp_path, capsys):
 # ------------------------------------------------------------------ the wheel next to the installer
 
 
-def stub_install(monkeypatch, tmp_path, installed):
-    """Replace everything after the wheel is found, so only the selection is under test."""
-    monkeypatch.setattr(ti, "verify_wheel", lambda *a, **k: None)
+def stub_after_wheel(monkeypatch, tmp_path, installed):
+    """Replace everything after the wheel is verified, so the artifact checks stay real."""
     monkeypatch.setattr(ti, "create_venv", lambda venv: Path(sys.executable))
     monkeypatch.setattr(ti, "install_wheel", lambda python, wheel, *a: installed.append(Path(wheel)))
     monkeypatch.setattr(ti, "settings_file", lambda python: tmp_path / "settings.toml")
@@ -288,6 +287,12 @@ def stub_install(monkeypatch, tmp_path, installed):
     monkeypatch.setattr(ti, "_stream", lambda cmd: 0)
     monkeypatch.setattr(ti, "open_control_center", lambda *a, **k: None)
     monkeypatch.setattr(ti, "claude_notes", lambda *a, **k: [])
+
+
+def stub_install(monkeypatch, tmp_path, installed):
+    """Replace everything after the wheel is found, so only the selection is under test."""
+    monkeypatch.setattr(ti, "verify_wheel", lambda *a, **k: None)
+    stub_after_wheel(monkeypatch, tmp_path, installed)
 
 
 def test_one_local_wheel_is_used_announced_and_not_downloaded(monkeypatch, tmp_path, capsys):
@@ -398,6 +403,114 @@ def test_names_that_only_resemble_a_wheel_are_ignored_and_named(tmp_path, capsys
     out = capsys.readouterr().out
     assert "Using the wheel" not in out
     assert all(name in out for name in names)
+
+
+# ------------------------------------------------------------------ SHA256SUMS.txt
+
+
+def sums_line(path: Path) -> str:
+    return f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
+
+
+def test_a_local_wheel_with_a_matching_sums_file_installs_and_says_verified(monkeypatch, tmp_path, capsys):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    wheel = folder / "taskweave_mcp-1.0.0-py3-none-any.whl"
+    wheel.write_bytes(b"content")
+    (folder / "SHA256SUMS.txt").write_text(sums_line(wheel), encoding="utf-8")
+    installed = []
+    stub_after_wheel(monkeypatch, tmp_path, installed)
+
+    assert ti.run_install(options(wheel=str(wheel), root=str(tmp_path / "r"),
+                                  workspace=str(tmp_path / "w"))) == 0
+    assert installed == [wheel.resolve()]
+    assert "SHA-256 verified" in capsys.readouterr().out
+
+
+def test_a_sums_mismatch_stops_before_anything_is_installed(monkeypatch, tmp_path):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    wheel = folder / "taskweave_mcp-1.0.0-py3-none-any.whl"
+    wheel.write_bytes(b"content")
+    (folder / "SHA256SUMS.txt").write_text(f"{'0' * 64}  {wheel.name}\n", encoding="utf-8")
+    installed = []
+    stub_after_wheel(monkeypatch, tmp_path, installed)
+
+    with pytest.raises(ti.InstallError) as caught:
+        ti.run_install(options(wheel=str(wheel), root=str(tmp_path / "r"),
+                               workspace=str(tmp_path / "w")))
+    assert str(caught.value) == ti.SUMS_MISMATCH
+    assert installed == [] and not (tmp_path / "r").exists()
+
+
+def test_a_sums_file_without_the_wheels_line_says_so_and_continues(monkeypatch, tmp_path, capsys):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    wheel = folder / "taskweave_mcp-1.0.0-py3-none-any.whl"
+    wheel.write_bytes(b"content")
+    other = folder / "taskweave_mcp-2.0.0-py3-none-any.whl"
+    other.write_bytes(b"other")
+    (folder / "SHA256SUMS.txt").write_text(sums_line(other), encoding="utf-8")
+    installed = []
+    stub_after_wheel(monkeypatch, tmp_path, installed)
+
+    assert ti.run_install(options(wheel=str(wheel), root=str(tmp_path / "r"),
+                                  workspace=str(tmp_path / "w"))) == 0
+    out = capsys.readouterr().out
+    assert "SHA256SUMS.txt has no line for" in out and "not verified" in out
+    assert installed == [wheel.resolve()]
+
+
+def test_no_sums_file_keeps_the_unverified_note(monkeypatch, tmp_path, capsys):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    wheel = folder / "taskweave_mcp-1.0.0-py3-none-any.whl"
+    wheel.write_bytes(b"content")
+    installed = []
+    stub_after_wheel(monkeypatch, tmp_path, installed)
+
+    assert ti.run_install(options(wheel=str(wheel), root=str(tmp_path / "r"),
+                                  workspace=str(tmp_path / "w"))) == 0
+    assert "no SHA-256 was available" in capsys.readouterr().out
+    assert installed == [wheel.resolve()]
+
+
+def test_an_explicit_sha256_wins_over_the_sums_file(monkeypatch, tmp_path, capsys):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    wheel = folder / "taskweave_mcp-1.0.0-py3-none-any.whl"
+    wheel.write_bytes(b"content")
+    (folder / "SHA256SUMS.txt").write_text(sums_line(wheel), encoding="utf-8")
+    installed = []
+    stub_after_wheel(monkeypatch, tmp_path, installed)
+
+    with pytest.raises(ti.InstallError) as caught:
+        ti.run_install(options(wheel=str(wheel), sha256="0" * 64, root=str(tmp_path / "r"),
+                               workspace=str(tmp_path / "w")))
+    assert "The SHA-256 of" in str(caught.value) and str(caught.value) != ti.SUMS_MISMATCH
+    assert installed == []
+
+    good = hashlib.sha256(b"content").hexdigest()
+    (folder / "SHA256SUMS.txt").write_text(f"{'0' * 64}  {wheel.name}\n", encoding="utf-8")
+    assert ti.run_install(options(wheel=str(wheel), sha256=good, root=str(tmp_path / "r2"),
+                                  workspace=str(tmp_path / "w2"))) == 0
+    assert installed == [wheel.resolve()]
+
+
+def test_the_wheel_next_to_the_installer_is_verified_against_the_sums_file(monkeypatch, tmp_path, capsys):
+    folder = tmp_path / "installer"
+    folder.mkdir()
+    wheel = folder / "taskweave_mcp-1.0.0-py3-none-any.whl"
+    wheel.write_bytes(b"content")
+    (folder / "SHA256SUMS.txt").write_text(sums_line(wheel), encoding="utf-8")
+    monkeypatch.setattr(ti, "__file__", str(folder / "taskweave_install.py"))
+    monkeypatch.setattr(ti, "fetch_wheel", lambda *a, **k: pytest.fail("must not download"))
+    installed = []
+    stub_after_wheel(monkeypatch, tmp_path, installed)
+
+    assert ti.run_install(options(root=str(tmp_path / "r"), workspace=str(tmp_path / "w"))) == 0
+    assert installed == [wheel]
+    assert "SHA-256 verified" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------ control center launch

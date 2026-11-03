@@ -164,7 +164,7 @@ def test_readme_install_and_run_commands():
     install = README.split("## Install", 1)[1].split("\n## ", 1)[0]
     assert "It is not on PyPI or any other public package index" in install
     assert 'gh release download --repo subhash7476/TaskWeave --pattern "install.ps1"' in install
-    assert "install.cmd" in install
+    assert "install.cmd" in install and "SHA256SUMS.txt" in install
     assert "-m pip install C:\\path\\to\\taskweave_mcp-" in install
     assert "-m pip install /path/to/taskweave_mcp-" in install
     assert "uvx --from . taskweave --help" in install

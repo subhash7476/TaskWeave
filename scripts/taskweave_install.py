@@ -33,6 +33,11 @@ MIN_PYTHON = (3, 10)
 CONTROL_PORT = 8765
 WHEEL_NAME = re.compile(r"^taskweave_mcp-[0-9][^/\\]*-py3-none-any\.whl$")
 SHIM_SUFFIXES = (".cmd", ".bat", ".ps1")
+GNU_CHECKSUM = re.compile(r"^(?P<hex>[0-9a-fA-F]{64})[ \t]{1,2}\*?(?P<name>.+?)\s*$")
+BSD_CHECKSUM = re.compile(r"^SHA256\s*\((?P<name>.+)\)\s*=\s*(?P<hex>[0-9a-fA-F]{64})\s*$", re.IGNORECASE)
+SUMS_MISMATCH = (
+    "The file does not match the checksum published with the release. Download it again. Do not install it."
+)
 
 NO_GH = (
     "No TaskWeave wheel was found, and the GitHub CLI (gh) was not found. Do one of these:\n"
@@ -123,17 +128,60 @@ def sha256_of(path: Path) -> str:
 # ------------------------------------------------------------------ finding and checking the wheel
 
 
-def verify_wheel(path: Path, expected: str | None) -> None:
+def parse_checksums(text: str) -> dict[str, str]:
+    """Base name -> lowercase SHA-256 from GNU or BSD checksum text. Unparseable lines are ignored."""
+    entries: dict[str, str] = {}
+    for raw in text.lstrip("\ufeff").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = GNU_CHECKSUM.match(line) or BSD_CHECKSUM.match(line)
+        if not match:
+            continue
+        name = match.group("name").strip()
+        digest = match.group("hex").lower()
+        if not name:
+            continue
+        if name in entries and entries[name] != digest:
+            raise InstallError(
+                f"The checksum file lists {name} twice with different checksums. Download it again."
+            )
+        entries[name] = digest
+    return entries
+
+
+def checksum_from_sums(wheel: Path) -> tuple[str | None, str | None]:
+    """(expected SHA-256, the file it came from) for a wheel next to SHA256SUMS.txt.
+
+    The second value is the sums file's name even when it has no line for the wheel, so the
+    caller can say why nothing was verified. Both are None when the file is absent or unreadable.
+    """
+    sums = wheel.parent / "SHA256SUMS.txt"
+    if not sums.is_file():
+        return None, None
+    try:
+        text = sums.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        note(f"Note: {sums.name} could not be read; the file was not verified.")
+        return None, None
+    return parse_checksums(text).get(wheel.name), sums.name
+
+
+def verify_wheel(path: Path, expected: str | None, mismatch: str | None = None,
+                 source: str | None = None) -> None:
     """Stop on a SHA-256 mismatch. Without an expected value, say plainly that nothing was checked."""
     if not expected:
-        note("Note: no SHA-256 was available for this file, so it was not verified.")
+        if source:
+            note(f"Note: {source} has no line for {path.name}, so the file was not verified.")
+        else:
+            note("Note: no SHA-256 was available for this file, so it was not verified.")
         return
     actual = sha256_of(path)
     if actual.lower() != expected.lower():
-        raise InstallError(
+        raise InstallError(mismatch or (
             f"The SHA-256 of {path.name} does not match.\n  expected {expected.lower()}\n  found    {actual}\n"
             "The file was not installed. Download it again."
-        )
+        ))
     note(f"SHA-256 verified ({actual[:12]}...).")
 
 
@@ -337,11 +385,14 @@ def run_install(args: argparse.Namespace) -> int:
     root = Path(args.root).expanduser() if args.root else default_root()
     workspace = Path(args.workspace).expanduser() if args.workspace else default_workspace()
 
+    source = None
     if args.wheel:
         wheel = Path(args.wheel).expanduser().resolve()
         if not wheel.is_file():
             raise InstallError(f"Not a wheel file: {wheel}")
         expected = args.sha256
+        if expected is None:
+            expected, source = checksum_from_sums(wheel)
     elif args.tag:
         wheel, expected = fetch_wheel(args.repo, args.tag, root / "downloads")
     else:
@@ -350,7 +401,9 @@ def run_install(args: argparse.Namespace) -> int:
             wheel, expected = fetch_wheel(args.repo, None, root / "downloads")
         else:
             expected = args.sha256
-    verify_wheel(wheel, expected)
+            if expected is None:
+                expected, source = checksum_from_sums(wheel)
+    verify_wheel(wheel, expected, mismatch=SUMS_MISMATCH if expected and source else None, source=source)
 
     say("Creating folders")
     root.mkdir(parents=True, exist_ok=True)
