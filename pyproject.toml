@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "taskweave-mcp"
-version = "0.2.0rc1"
+version = "0.2.0rc2"
 description = "TaskWeave runs long tasks in the background using your own signed-in Claude Code (an MCP server with a background job model)."
 readme = "README.md"
 requires-python = ">=3.10"
