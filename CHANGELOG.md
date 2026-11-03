@@ -4,6 +4,10 @@ All notable changes to TaskWeave. Releases are private GitHub Releases; TaskWeav
 
 ## Unreleased
 
+## 0.2.0rc2 (2026-11-03)
+
+Second release candidate for 0.2.0. It adds the fixes below to `0.2.0rc1`; install it with `-Tag v0.2.0rc2`.
+
 ### Fixed
 
 - Claude Code 2.1.317 prints `--output-format json` as one JSON array of every session event when `--restricted` is passed. TaskWeave now takes only the final `result` element, in jobs, the viewer and the setup test, and never returns the other events (they hold host paths, the user name and tool output). Before this fix every job's report was the raw array, cut short, and the setup test failed with *The reply did not contain the expected text*.
