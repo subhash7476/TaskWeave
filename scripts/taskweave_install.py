@@ -38,6 +38,12 @@ BSD_CHECKSUM = re.compile(r"^SHA256\s*\((?P<name>.+)\)\s*=\s*(?P<hex>[0-9a-fA-F]
 SUMS_MISMATCH = (
     "The file does not match the checksum published with the release. Download it again. Do not install it."
 )
+# Written once into a new workspace. Jobs are read-only unless a write mode is allowed, so say that.
+STARTER_README = (
+    b"This folder is the TaskWeave workspace.\n"
+    b"TaskWeave jobs can read files here. Editing needs a write mode that you enable in the control "
+    b"center's Settings (Permission cap).\n"
+)
 
 NO_GH = (
     "No TaskWeave wheel was found, and the GitHub CLI (gh) was not found. Do one of these:\n"
@@ -410,9 +416,7 @@ def run_install(args: argparse.Namespace) -> int:
     workspace.mkdir(parents=True, exist_ok=True)
     starter = workspace / "README.txt"
     if not starter.exists():
-        starter.write_bytes(
-            b"This folder is the TaskWeave workspace.\nThe coding agent can read and edit files here.\n"
-        )
+        starter.write_bytes(STARTER_README)
 
     for line in claude_notes():
         note(f"Note: {line}")
