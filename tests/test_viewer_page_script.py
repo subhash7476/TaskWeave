@@ -35,3 +35,12 @@ def test_the_page_script_parses_with_node(tmp_path):
     script.write_text(inline_script(), encoding="utf-8")
     result = subprocess.run(["node", "--check", str(script)], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
+
+def test_the_connect_step_uses_the_server_supplied_claude_desktop_entry():
+    html = PAGE.read_text(encoding="utf-8")
+    assert "Add to Claude Desktop" in html
+    assert "/api/claude-desktop/preview" in html and "/api/claude-desktop/apply" in html
+    assert "wiz.claude.entry" in html
+    start = html.index("function wizSnippet")
+    end = html.index("async function wizClaudeLoad")
+    assert "sug.taskweave_command" not in html[start:end], "the page must display the server entry, not build its own"

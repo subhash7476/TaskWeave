@@ -29,6 +29,7 @@ from starlette.routing import Route
 
 from . import (
     cancel_requests,
+    claude_desktop,
     health,
     onboarding,
     settings,
@@ -674,7 +675,95 @@ def create_control_app(
         found = await run_in_threadpool(tunnel_checks.jobs_since, Path(watched), since)
         return _json({**found, "since": since.isoformat()})
 
+    # ---- Claude Desktop config: preview, backup and atomic replace (no file contents ever leave) ----
+
+    def claude_entry(profile: str) -> dict:
+        return claude_desktop.entry(
+            onboarding.suggestions()["taskweave_command"], profile, settings_file,
+            settings.default_settings_path(),
+        )
+
+    async def claude_desktop_state(request: Request) -> Response:
+        if (bad := token_guard(request)) is not None:
+            return bad
+        profile = request.query_params.get("profile") or ""
+        profiles, error = profiles_or_error()
+        server_entry = claude_entry(profile) if profile and not error and profile in profiles else None
+        found = await run_in_threadpool(claude_desktop.candidates)
+        return _json({
+            "platform": sys.platform, "candidates": found, "entry": server_entry,
+            "profile": profile or None, "error": error,
+        })
+
+    async def claude_desktop_preview(request: Request) -> Response:
+        if (bad := write_guard(request)) is not None:
+            return bad
+        payload = await json_body(request)
+        if isinstance(payload, Response):
+            return payload
+        profile, raw_path = payload.get("profile"), payload.get("path")
+        if not isinstance(profile, str) or not profile:
+            return _json({"error": "Choose a saved profile first."}, 422)
+        if not isinstance(raw_path, str) or not raw_path.strip() or len(raw_path) > 1000:
+            return _json({"error": "Choose the Claude Desktop config file."}, 400)
+        profiles, error = profiles_or_error()
+        if error:
+            return _json({"error": error}, 409)
+        if profile not in profiles:
+            return _json({"error": "Choose a saved profile first."}, 422)
+        try:
+            result = await run_in_threadpool(
+                claude_desktop.preview, Path(raw_path).expanduser(), claude_entry(profile))
+        except claude_desktop.ClaudeDesktopError as exc:
+            return _json({"error": str(exc)}, 409)
+        except OSError:
+            return _json({"error": "That file could not be read. It was not changed."}, 409)
+        return _json(result)
+
+    async def claude_desktop_apply(request: Request) -> Response:
+        if (bad := write_guard(request)) is not None:
+            return bad
+        payload = await json_body(request)
+        if isinstance(payload, Response):
+            return payload
+        profile, raw_path, config_hash = payload.get("profile"), payload.get("path"), payload.get("config_hash")
+        if not isinstance(profile, str) or not profile:
+            return _json({"error": "Choose a saved profile first."}, 422)
+        if not isinstance(raw_path, str) or not raw_path.strip() or len(raw_path) > 1000:
+            return _json({"error": "Choose the Claude Desktop config file."}, 400)
+        if "config_hash" not in payload:
+            return _json({"error": "Preview the change again before applying it."}, 400)
+        if config_hash is not None and (
+            not isinstance(config_hash, str) or len(config_hash) != 64
+            or any(char not in "0123456789abcdef" for char in config_hash)
+        ):
+            return _json({"error": "Preview the change again before applying it."}, 400)
+        if payload.get("confirm") is not True:
+            return _json({"error": "Confirm the change first."}, 400)
+        profiles, error = profiles_or_error()
+        if error:
+            return _json({"error": error}, 409)
+        if profile not in profiles:
+            return _json({"error": "Choose a saved profile first."}, 422)
+        try:
+            result = await run_in_threadpool(
+                claude_desktop.apply, Path(raw_path).expanduser(), claude_entry(profile), config_hash,
+                confirm=True, replace=payload.get("replace") is True,
+            )
+        except claude_desktop.ConfigChanged as exc:
+            return _json({"error": str(exc), "code": "changed"}, 409)
+        except claude_desktop.ConfigBusy as exc:
+            return _json({"error": str(exc), "code": "busy"}, 409)
+        except claude_desktop.ClaudeDesktopError as exc:
+            return _json({"error": str(exc)}, 409)
+        except OSError:
+            return _json({"error": "That file could not be written. Nothing was changed."}, 409)
+        return _json(result)
+
     routes = [
+        Route("/api/claude-desktop", claude_desktop_state, methods=["GET"]),
+        Route("/api/claude-desktop/preview", claude_desktop_preview, methods=["POST"]),
+        Route("/api/claude-desktop/apply", claude_desktop_apply, methods=["POST"]),
         Route("/api/connect/ready", connect_ready, methods=["GET"]),
         Route("/api/connect/first-job", connect_first_job, methods=["GET"]),
         Route("/api/connect/profile", connect_profile, methods=["POST"]),

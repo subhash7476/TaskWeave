@@ -342,24 +342,22 @@ How it is enforced (details, full tool matrix and limits: [docs/permission-modes
 
 ## Use with Claude Desktop (stdio)
 
-Add to `claude_desktop_config.json`:
+**The easy way.** In the control center's Setup wizard, open **Connect** and choose **Claude Desktop**. The page finds `claude_desktop_config.json`, shows a preview (the command and arguments it will add, and the names of the other servers, never their values), and **Add to Claude Desktop** writes the entry after keeping a byte-for-byte backup. Quit Claude Desktop completely first, including from the system tray, and start it again afterwards. The page shows the backup name; put it back to undo.
+
+The button writes the entry for the saved profile, so the workspace and Claude CLI path in that profile are used:
 
 ```json
 {
   "mcpServers": {
     "taskweave": {
       "command": "/absolute/path/to/venv/bin/taskweave",
-      "args": ["--transport", "stdio"],
-      "env": {
-        "TASKWEAVE_WORKSPACE": "/absolute/path/to/workspace",
-        "TASKWEAVE_CLAUDE_BIN": "/absolute/path/to/claude"
-      }
+      "args": ["--profile", "taskweave", "--transport", "stdio"]
     }
   }
 }
 ```
 
-`command` is the `taskweave` command from your [install](#install) (on Windows, `C:\\TaskWeave\\venv\\Scripts\\taskweave.exe`, with doubled backslashes inside JSON). Setting `TASKWEAVE_CLAUDE_BIN` explicitly is recommended because desktop apps often start with a smaller `PATH` than your shell.
+Add `"--config", "/absolute/path/to/taskweave.toml"` after the profile name when the profile is in a non-default settings file. `command` is the `taskweave` command from your [install](#install) (on Windows, `C:\\TaskWeave\\venv\\Scripts\\taskweave.exe`). Set the Claude CLI path in the profile if Claude Desktop starts with a smaller `PATH` than your shell. Adding the entry by hand is the fallback: edit the file Claude Desktop opens from **Settings, Developer, Edit Config**. On Linux, Claude Desktop is not an official application, so the button is hidden and this snippet is the only way.
 
 ## Use remotely (HTTP behind a tunnel)
 

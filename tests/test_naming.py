@@ -177,8 +177,9 @@ def test_readme_claude_desktop_snippet_is_valid_and_current():
     config = json.loads(block)
     (name, server), = config["mcpServers"].items()
     assert name == "taskweave" and server["command"].endswith("/taskweave")
-    assert server["args"] == ["--transport", "stdio"]
-    assert all(key.startswith("TASKWEAVE_") for key in server["env"])
+    assert server["args"][:2] == ["--profile", "taskweave"]
+    assert server["args"][-2:] == ["--transport", "stdio"]
+    assert "env" not in server
 
 
 def test_windows_launcher_template_matches_the_readme():

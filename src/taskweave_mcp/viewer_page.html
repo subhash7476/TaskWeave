@@ -674,7 +674,9 @@ function wizStart() {
   const sug = settingsData.onboarding;
   const pre = sug.prefill || {};
   wiz = {step: 0, values: {workspace: pre.workspace || sug.suggested_workspace, jobs_dir: pre.jobs_dir || settingsData.default_jobs_dir || "", claude_bin: pre.claude_bin || ""},
-         errors: {}, notice: null, picker: null, check: null, busy: false, test: null, name: "taskweave", saved: null, client: "claude"};
+         errors: {}, notice: null, picker: null, check: null, busy: false, test: null, name: "taskweave", saved: null, client: "claude",
+         claude: null, claudeLoading: false, claudeError: null, claudePath: "", claudePreview: null, claudeResult: null,
+         claudeReplace: false, claudeBusy: false};
   renderWizard();
 }
 function wizValues() {
@@ -811,12 +813,124 @@ function wizSnippet() {
   const sug = settingsData.onboarding, name = wiz.saved;
   const custom = settingsData.path !== sug.default_settings_path;
   if (wiz.client === "claude") {
-    const args = ["--profile", name, ...(custom ? ["--config", settingsData.path] : []), "--transport", "stdio"];
-    return [JSON.stringify({mcpServers: {taskweave: {command: sug.taskweave_command, args}}}, null, 2),
-      "Add this under mcpServers in claude_desktop_config.json (Claude Desktop, Settings, Developer, Edit Config), then restart Claude Desktop."];
+    if (!wiz.claude || !wiz.claude.entry) {
+      return ["", "The TaskWeave entry is loading from the control center."];
+    }
+    return [JSON.stringify({mcpServers: {taskweave: wiz.claude.entry}}, null, 2),
+      "This is the same entry the button writes. You can also add it under mcpServers in claude_desktop_config.json (Claude Desktop, Settings, Developer, Edit Config), then restart Claude Desktop."];
   }
   return ["taskweave --profile " + name + (custom ? " --config \"" + settingsData.path + "\"" : "") + " --transport http --port 8080",
     "ChatGPT needs a public HTTPS address for the local endpoint 127.0.0.1:8080/mcp, so it needs a tunnel and a connector that you create yourself, plus TASKWEAVE_AUTH_TOKEN set to a secret of your own. TaskWeave does not automate that part yet; the README walks through it."];
+}
+async function wizClaudeLoad() {
+  if (!wiz.saved || wiz.claudeLoading) return;
+  wiz.claudeLoading = true; wiz.claudeError = null; renderWizard();
+  const {ok, data} = await wizCall("GET", "/api/claude-desktop?profile=" + encodeURIComponent(wiz.saved));
+  wiz.claudeLoading = false;
+  if (!ok) { wiz.claudeError = data.error || "The Claude Desktop config could not be read."; renderWizard(); return; }
+  wiz.claude = data;
+  const list = data.candidates || [];
+  if (!wiz.claudePath && list.length) wiz.claudePath = list[0].path;
+  if (!data.entry) wiz.claudeError = "Save the profile first, then try again.";
+  renderWizard();
+}
+async function wizClaudePreview() {
+  const path = (wiz.claudePath || "").trim();
+  if (!path) { wiz.claudeError = "Choose the config file first."; renderWizard(); return; }
+  wiz.claudeBusy = true; wiz.claudeError = null; wiz.claudeResult = null; renderWizard();
+  const {ok, data} = await wizCall("POST", "/api/claude-desktop/preview", {profile: wiz.saved, path});
+  wiz.claudeBusy = false;
+  if (!ok) { wiz.claudeError = data.error || "The change could not be previewed."; wiz.claudePreview = null; renderWizard(); return; }
+  wiz.claudePreview = data; wiz.claudeReplace = false; renderWizard();
+}
+async function wizClaudeApply() {
+  const p = wiz.claudePreview;
+  if (!p) return;
+  wiz.claudeBusy = true; wiz.claudeError = null; renderWizard();
+  const {ok, data} = await wizCall("POST", "/api/claude-desktop/apply", {
+    profile: wiz.saved, path: p.path, config_hash: p.config_hash, confirm: true,
+    replace: p.status === "different" && wiz.claudeReplace});
+  wiz.claudeBusy = false;
+  if (!ok) {
+    wiz.claudeError = data.error || "The change could not be applied.";
+    if (data.code === "changed") wiz.claudePreview = null;
+    renderWizard(); return;
+  }
+  wiz.claudeResult = data; wiz.claudePreview = null; wiz.claudeError = null; renderWizard();
+}
+function wizClaudePanel() {
+  const box = el("div", {class:"group"}, el("div", {class:"gh"}, el("span", {text:"Add to Claude Desktop"})));
+  if (wiz.claudeLoading) { box.append(el("div", {class:"banner", text:"Looking for the Claude Desktop config file..."})); return box; }
+  if (wiz.claudeError) {
+    box.append(el("div", {class:"banner bad", text: wiz.claudeError}));
+    box.append(el("div", {class:"actions"}, el("button", {text:"Try again", onclick: () => { wiz.claudeError = null; wiz.claude = null; renderWizard(); }})));
+    return box;
+  }
+  if (wiz.claudeResult) {
+    const r = wiz.claudeResult;
+    box.append(el("div", {class:"banner ok"},
+      el("div", {text: r.status === "unchanged" ? r.message : "TaskWeave was added to Claude Desktop."}),
+      r.backup ? el("div", {class:"help", text:"Backup: " + r.backup}) : null,
+      r.restart_required ? el("div", {class:"help", text:"Quit Claude Desktop completely, including from the system tray, then start it again."}) : null));
+    if (r.backup) box.append(el("div", {class:"help", text:"To undo, close Claude Desktop and put the backup file back in place of claude_desktop_config.json."}));
+    box.append(el("div", {class:"actions"}, el("button", {text:"Check again", onclick: () => { wiz.claudeResult = null; wiz.claude = null; wiz.claudePreview = null; renderWizard(); }})));
+    return box;
+  }
+  if (!wiz.claude) { box.append(el("div", {class:"help", text:"The config file has not been checked yet."})); return box; }
+  if (wiz.claude.platform && wiz.claude.platform.indexOf("linux") === 0) {
+    box.append(el("div", {class:"help", text:"Claude Desktop is not an official Linux application. Use the snippet above."}));
+    return box;
+  }
+  if (!wiz.claude.entry) { box.append(el("div", {class:"banner bad", text:"Save the profile first, then try again."})); return box; }
+  const list = wiz.claude.candidates || [];
+  if (!list.length) {
+    box.append(el("div", {class:"banner warn", text:"No claude_desktop_config.json was found. Open Claude Desktop, then Settings, Developer, Edit Config. That creates and opens the file. Copy its full path here."}));
+    const input = el("input", {type:"text", id:"w-claude-path"});
+    input.value = wiz.claudePath;
+    input.addEventListener("input", e => { wiz.claudePath = e.target.value; });
+    box.append(el("div", {class:"row"}, el("label", {text:"Config file", for:"w-claude-path"}), el("div", {}, input)));
+  } else if (list.length === 1) {
+    box.append(el("div", {class:"help", text:"Found " + list[0].path}));
+  } else {
+    const select = el("select");
+    for (const candidate of list) {
+      const option = el("option", {value: candidate.path, text: candidate.path + (candidate.has_taskweave ? " (TaskWeave is already there)" : "")});
+      if (candidate.path === wiz.claudePath) option.selected = true;
+      select.append(option);
+    }
+    select.addEventListener("change", e => { wiz.claudePath = e.target.value; wiz.claudePreview = null; renderWizard(); });
+    box.append(el("div", {class:"row"}, el("label", {text:"Config file"}), el("div", {}, select)));
+  }
+  if (wiz.claudePreview) {
+    const p = wiz.claudePreview;
+    box.append(el("div", {class:"banner", text: p.description}));
+    if (p.other_servers && p.other_servers.length) box.append(el("div", {class:"help", text:"Other servers in the file: " + p.other_servers.join(", ")}));
+    if (p.status === "different" && p.old) {
+      box.append(el("div", {class:"help", text:"Current command: " + (p.old.command || "(none)")}));
+      box.append(el("div", {class:"help", text:"Current args: " + ((p.old.args || []).join(" ") || "(none)")}));
+      box.append(el("div", {class:"help", text:"New command: " + p.entry.command}));
+      box.append(el("div", {class:"help", text:"New args: " + ((p.entry.args || []).join(" "))}));
+      if (p.old.env_keys && p.old.env_keys.length) box.append(el("div", {class:"help", text:"Current env names: " + p.old.env_keys.join(", ")}));
+      const check = el("input", {type:"checkbox", id:"w-claude-replace"});
+      check.checked = wiz.claudeReplace;
+      check.addEventListener("change", e => { wiz.claudeReplace = e.target.checked; renderWizard(); });
+      box.append(el("div", {class:"row"}, el("label", {for:"w-claude-replace", text:"Replace the existing TaskWeave entry"}), check));
+    }
+    if (p.status !== "unchanged") {
+      box.append(el("div", {class:"help", text:"Quit Claude Desktop completely, including from the system tray, before you apply. The file formatting may change; the backup keeps the original."}));
+      const can = p.status !== "different" || wiz.claudeReplace;
+      const apply = el("button", {class:"primary", text: p.status === "different" ? "Replace the entry" : "Add to Claude Desktop", onclick: wizClaudeApply});
+      apply.disabled = !can || wiz.claudeBusy;
+      box.append(el("div", {class:"actions"}, apply, el("button", {text:"Preview again", onclick: wizClaudePreview})));
+    } else {
+      box.append(el("div", {class:"actions"}, el("button", {text:"Check again", onclick: wizClaudePreview})));
+    }
+    return box;
+  }
+  const preview = el("button", {class:"primary", text:"Preview the change", onclick: wizClaudePreview});
+  preview.disabled = !wiz.claudePath || wiz.claudeBusy;
+  box.append(el("div", {class:"actions"}, preview));
+  return box;
 }
 async function wizSave() {
   const name = wiz.name.trim();
@@ -825,7 +939,9 @@ async function wizSave() {
   wiz.errors = {};
   const {ok, data} = await writeSettings("PUT", name, {values: wizValues()});
   if (!ok) { wiz.errors = {_name: data.error || "Saving failed."}; renderWizard(); return; }
-  settingsData = data; fillFolderPicker(); wiz.saved = name; renderWizard();
+  settingsData = data; fillFolderPicker(); wiz.saved = name;
+  wiz.claude = null; wiz.claudeError = null; wiz.claudePreview = null; wiz.claudeResult = null; wiz.claudePath = "";
+  renderWizard();
 }
 function wizConnect() {
   const form = el("div", {class:"form"}, el("h2", {text:"Save and connect a client"}));
@@ -851,6 +967,10 @@ function wizConnect() {
     el("div", {class:"hb", style:"padding:10px 14px"}, tabs, el("pre", {class:"raw", style:"background:var(--code);border-radius:6px;margin-top:8px", text: snippet}),
       el("div", {class:"actions", style:"margin:8px 0"}, copyBtn(() => snippet)), el("div", {class:"help", style:"color:var(--muted);font-size:12.5px", text: note}),
       wiz.client === "chatgpt" ? el("div", {class:"actions"}, el("button", {text:"Open the Connect page", onclick: () => showView("connect")})) : null)));
+  if (wiz.client === "claude") {
+    if (!wiz.claude && !wiz.claudeLoading && !wiz.claudeError) setTimeout(wizClaudeLoad, 0);
+    form.append(wizClaudePanel());
+  }
   form.append(el("div", {class:"actions"}, el("button", {class:"primary", text:"Open the control center", onclick: () => showView("jobs")}),
     el("button", {text:"Review in Settings", onclick: () => showView("settings", wiz.saved)})));
   return form;
