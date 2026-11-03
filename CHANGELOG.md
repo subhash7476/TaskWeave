@@ -6,6 +6,7 @@ All notable changes to TaskWeave. Releases are published on the public TaskWeave
 
 ### Added
 
+- **Task names for the tools.** The tools now have names that fit any task: `start_task`, `check_task`, `get_task_result`, `cancel_task`, `list_tasks`, `list_task_artifacts` and `get_task_artifact` (`list_providers` is unchanged). The older `start_research_job` names stay next to them and run the same code, so existing setups and saved prompts keep working; a client now lists fifteen tools. `TASKWEAVE_TOOL_NAMES` (or **Settings** > Tool names) picks `both` (default), `task` or `research`. Replies point to the names the server offers.
 - **Codex CLI provider (switched off).** An adapter for OpenAI's Codex CLI ships with this release. It offers no permission mode until `scripts/verify_permissions.py --provider codex --candidate` passes with the real CLI; until then start-up refuses `codex` in `TASKWEAVE_PROVIDERS` and says how to verify it. See `docs/providers/codex.md`.
 - **Docker image.** `packaging/docker/Dockerfile` runs TaskWeave's HTTP server with Claude Code inside a container as an unprivileged user, signed in with an API key; see `docs/docker.md`.
 - **Claude Desktop extension.** `TaskWeave-<version>.mcpb` installs TaskWeave into Claude Desktop with a double-click: no Python and no installer. Claude Desktop installs the tested dependency versions itself (MCPB `uv` type) and asks for the workspace folder, optionally the Claude Code program and jobs folder, and the spending limits.

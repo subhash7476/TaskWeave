@@ -131,7 +131,7 @@ def extract(
         result.written.append(stored)
         out.append(
             f"[Artifact saved: {stored} ({len(data)} bytes). "
-            "Fetch it with list_job_artifacts and get_job_artifact.]\n"
+            "It is listed in the job's artifacts.]\n"
         )
         i = end + 1
     result.report = "".join(out)

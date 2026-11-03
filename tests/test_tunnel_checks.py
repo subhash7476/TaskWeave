@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from taskweave_mcp import control, tunnel_checks, tunnel_setup
+from taskweave_mcp.tool_names import TOOL_NAMES
 
 HERE = Path(__file__).parent
 TOKEN = "t" * 43
@@ -189,6 +190,16 @@ def test_the_expected_tools_come_from_the_registry_not_a_count():
     assert missing["ok"] is False and missing["tools_missing"] == [TOOL_NAMES[-1]]
 
 
+def test_a_launcher_offering_one_set_of_tool_names_passes():
+    from taskweave_mcp import tool_names
+
+    for choice in ("task", "research"):
+        result = tunnel_checks.prove_launcher(script(tools=tool_names.names_for(choice)))
+        assert result["ok"] is True and result["tools_missing"] == [] and result["tools_extra"] == [], choice
+    half = tunnel_checks.prove_launcher(script(tools=tool_names.TASK_NAMES[:-2]))
+    assert half["ok"] is False and half["tools_missing"] == sorted(tool_names.TASK_NAMES[-2:])
+
+
 def test_something_that_is_not_taskweave_fails():
     result = tunnel_checks.prove_launcher(script(name="Other"))
     assert result["ok"] is False and "not TaskWeave" in result["reason"]
@@ -237,7 +248,7 @@ def test_failure_text_is_redacted_scrubbed_and_capped(tmp_path):
 def test_the_launcher_proof_runs_the_real_server_end_to_end(stub_env):
     result = tunnel_checks.prove_launcher([sys.executable, "-m", "taskweave_mcp", "--transport", "stdio",
                                            "--setup-check"])
-    assert result["ok"] is True and result["tools"] == 8
+    assert result["ok"] is True and result["tools"] == len(TOOL_NAMES) == 15
 
 
 @windows_only
@@ -444,7 +455,7 @@ def test_connect_writes_need_a_json_body_and_are_windows_only(make_client, path)
 def test_connect_state(make_client, profile):
     data = make_client(profiles=profile).get("/api/connect", headers=headers()).json()
     assert data["windows"] is True and data["profiles"] == ["taskweave"]
-    assert data["launcher_name"] == "taskweave-stdio.cmd" and len(data["tools"]) == 8
+    assert data["launcher_name"] == "taskweave-stdio.cmd" and data["tools"] == list(TOOL_NAMES)
     assert data["manifest"]["floor"] == "0.0.17"
     assert make_client(windows=False).get("/api/connect", headers=headers()).json()["windows"] is False
 

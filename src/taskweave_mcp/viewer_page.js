@@ -290,7 +290,9 @@ const GROUPS = [
   ["Claude Code: models and effort", "Applies to the next job, no restart", ["models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model"]],
 ];
 const LABELS = {read_only: "Read only", read_write: "Read and write", full_repository: "Full repository",
-                low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max"};
+                low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max",
+                both: "Both (start_task and start_research_job)", task: "Task names only (start_task ...)",
+                research: "Research names only (start_research_job ...)"};
 async function loadSettings() {
   const r = await fetch("/api/settings");
   settingsData = await r.json();
@@ -1139,7 +1141,7 @@ function renderConnect() {
   form.append(connCard(3, "Tunnel profile and start script", ...profKids));
   const prompts = [
     "List the TaskWeave tools you can use.",
-    "Use TaskWeave start_research_job with the prompt: Read readme.txt in the workspace and summarize it in one sentence. Do not modify anything. Then check that job until it finishes and show me the result.",
+    "Use TaskWeave to start a job with the prompt: Read readme.txt in the workspace and summarize it in one sentence. Do not modify anything. Then check that job until it finishes and show me the result.",
   ];
   const watchKids = [
     el("div", {class:"help", style:"color:var(--muted);margin-bottom:6px", text:"Run taskweave-tunnel.cmd in a window of its own and leave it open. The light below asks the tunnel client health listener on this computer only. It is advisory: it does not check your key, your roles or the connector, and a healthy tunnel does not create the connector. Create it in ChatGPT (README Step 4) while the tunnel is running."}),

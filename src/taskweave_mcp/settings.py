@@ -29,7 +29,7 @@ from typing import Any
 from platformdirs import user_config_dir
 
 from . import config as cfg
-from . import fsutil
+from . import fsutil, tool_names
 from .permissions import MODES
 from .providers import catalog
 
@@ -99,6 +99,10 @@ FIELDS: tuple[Field, ...] = (
     Field("stream_output", "Follow running jobs", "bool", cfg.ENV_STREAM_OUTPUT, True,
           "Claude jobs write their events as they happen, so the control center can show a live tail. "
           "Larger output files; the report is unchanged. Off keeps one result document at the end."),
+    Field("tool_names", "Tool names", "choice", cfg.ENV_TOOL_NAMES, True,
+          "Which names the MCP tools have. Both (default): start_task, check_task and the rest, plus the "
+          "older start_research_job names so existing setups keep working. Task or Research: one set only. "
+          "Clients may need to reconnect to see a change.", tool_names.CHOICES),
     Field("max_concurrent", "Jobs at a time", "int", cfg.ENV_MAX_CONCURRENT, True,
           "How many jobs run at once; the rest wait in the queue."),
     Field("job_timeout_seconds", "Timeout (seconds)", "int", cfg.ENV_TIMEOUT, True,

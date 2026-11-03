@@ -27,7 +27,7 @@ from typing import Any
 from . import runner, tunnel_setup, verified_manifest
 from .pathing import is_link_like
 from .redaction import is_secret_name, redact, secret_values
-from .tool_names import TOOL_NAMES
+from .tool_names import CHOICES, names_for
 
 ALLOWED_SUFFIXES: tuple[str, ...] = ("", ".exe")
 CLIENT_STEM = "tunnel-client"
@@ -138,7 +138,7 @@ def _server_info(body: str) -> dict[str, Any] | None:
 
 def prove_launcher(
     argv: Sequence[str], *, log_path: Path | None = None, timeout: float = 60.0,
-    expected_tools: Sequence[str] = TOOL_NAMES, hide: Sequence[str] = (),
+    expected_tools: Sequence[str] | None = None, hide: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Start ``argv`` the way the tunnel client will and require exactly two MCP replies on stdout.
 
@@ -146,6 +146,10 @@ def prove_launcher(
     arrived (a server that sees end-of-input at once may exit before it answers the last request), waits a
     moment for any extra output, then closes stdin. A different number of stdout lines means something other
     than MCP messages reached stdout (or nothing started).
+
+    With no ``expected_tools``, the reply is compared with each set of tool names TASKWEAVE_TOOL_NAMES can
+    choose (tool_names.py) and the closest one is used, so a launcher whose profile picks ``task`` or
+    ``research`` passes too.
     """
     try:
         proc = subprocess.Popen(
@@ -224,8 +228,9 @@ def prove_launcher(
     names = sorted(t.get("name") for t in tools if isinstance(t, dict)) if isinstance(tools, list) else []
     if not isinstance(info, dict) or info.get("name") != "TaskWeave":
         return _fail("The launcher started something that is not TaskWeave.", hide=hide, lines=2)
-    missing = sorted(set(expected_tools) - set(names))
-    extra = sorted(set(names) - set(expected_tools))
+    candidates = [expected_tools] if expected_tools is not None else [names_for(c) for c in CHOICES]
+    missing, extra = min(((sorted(set(e) - set(names)), sorted(set(names) - set(e))) for e in candidates),
+                         key=lambda pair: len(pair[0]) + len(pair[1]))
     exited_badly = not killed and proc.returncode not in (0, None)
     ok = not missing and not exited_badly
     result: dict[str, Any] = {

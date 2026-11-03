@@ -35,9 +35,11 @@ SCRIPTS = {
     "claude-research-bridge": "taskweave_mcp._legacy:main",
     "claude-research-bridge-viewer": "taskweave_mcp._legacy:viewer_main",
 }
-TOOLS = {
+TOOLS = {  # the default TASKWEAVE_TOOL_NAMES=both: the task names and the older research names
+    "start_task", "check_task", "get_task_result", "cancel_task",
+    "list_tasks", "list_task_artifacts", "get_task_artifact", "list_providers",
     "start_research_job", "check_research_job", "get_research_result", "cancel_research_job",
-    "list_research_jobs", "list_job_artifacts", "get_job_artifact", "list_providers",
+    "list_research_jobs", "list_job_artifacts", "get_job_artifact",
 }
 OWN_PREFIXES = ("TASKWEAVE_", "CLAUDE_BRIDGE_", "MODEL_CLI_", "CLAUDE_BIN")
 
@@ -178,7 +180,7 @@ def check_mcp(fake_claude: Path, version: str) -> None:
         check("MCP server reports the name TaskWeave", results.get("name") == "TaskWeave", str(results.get("name")))
         check("MCP server reports the TaskWeave version, not the MCP SDK version",
               results.get("version") == version, str(results.get("version")))
-        check("MCP server lists the eight tools", results.get("tools") == TOOLS, str(results.get("tools")))
+        check("MCP server lists the tools", results.get("tools") == TOOLS, str(results.get("tools")))
         check("a job runs to completion through the installed command", results.get("status") == "completed",
               str(results.get("status")))
         check("the job defaults to read_only", results.get("mode") == "read_only", str(results.get("mode")))

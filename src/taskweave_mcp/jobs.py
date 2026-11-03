@@ -572,7 +572,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
             return {
                 "job_id": job_id, "status": status, "provider": provider_id,
                 "model": self._job_model(meta), "effort": meta.get("effort"),
-                "message": "Not finished yet; call check_research_job again later.",
+                "message": "Not finished yet; check the job again later.",
             }
         report, truncated, total_chars = self._read_report_for_result(job_id)
         report = redact(report, secret_values())
