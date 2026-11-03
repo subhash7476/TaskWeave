@@ -43,7 +43,7 @@ Install TaskWeave into its own virtual environment and open the control center. 
 
 5. Read the installer output. It should say `Using the wheel found in this folder: ...`, then `SHA-256 verified`, then `Installing from the dependencies bundled in wheelhouse (no download)`, then run `taskweave doctor` and open the control center at `http://127.0.0.1:8765/#setup`.
 
-6. In a new PowerShell window, check the installed command:
+6. Open a **new** PowerShell window (macOS and Linux: a new Terminal window) and check the command; the installer put it on your PATH:
 
    ```powershell
    taskweave --version

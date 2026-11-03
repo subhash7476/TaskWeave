@@ -561,6 +561,124 @@ def control_running(port: int = CONTROL_PORT) -> bool:
         return False
 
 
+# ------------------------------------------------------------------ commands on PATH (item 3.5)
+
+COMMANDS = ("taskweave", "taskweave-control", "taskweave-viewer")
+RC_MARK = "# Added by the TaskWeave installer; `taskweave uninstall` removes it."
+
+
+def add_commands_to_path(root: Path, venv: Path, *, windows: bool | None = None, environ=None,
+                         home: Path | None = None, registry=None) -> dict:
+    """Make `taskweave`, `taskweave-control` and `taskweave-viewer` work in a new terminal.
+
+    Windows: copy the three launchers into <root>/bin (each one names the venv's python, so a copy
+    works from anywhere) and add that folder to the user PATH in the registry. macOS and Linux: link
+    them into ~/.local/bin, and when that folder is not on PATH, add one marked line to the shell's
+    start-up file. Returns what was done, for install.json and uninstall. Never touches another
+    program's command of the same name.
+    """
+    windows = (os.name == "nt") if windows is None else windows
+    environ = os.environ if environ is None else environ
+    done: dict = {}
+    if windows:
+        bin_dir = root / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        for name in COMMANDS:
+            source = venv / "Scripts" / f"{name}.exe"
+            if source.is_file():
+                shutil.copy2(source, bin_dir / source.name)
+        done["bin_dir"] = str(bin_dir)
+        if _windows_path_add(str(bin_dir), registry):
+            done["path_entry"] = str(bin_dir)
+            note(f"Added {bin_dir} to your PATH. Open a new window to use `taskweave`.")
+        return done
+    home = Path.home() if home is None else home
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    linked = []
+    for name in COMMANDS:
+        source, link = venv / "bin" / name, bin_dir / name
+        if not source.is_file():
+            continue
+        if link.is_symlink() and Path(os.readlink(link)) == source:
+            linked.append(str(link))
+            continue
+        if link.exists() or link.is_symlink():
+            note(f"Note: {link} already exists and is not TaskWeave's; it was left alone. Run {source} instead.")
+            continue
+        link.symlink_to(source)
+        linked.append(str(link))
+    done["links"] = linked
+    on_path = str(bin_dir) in environ.get("PATH", "").split(os.pathsep)
+    if not on_path:
+        rc = _shell_rc(home, environ.get("SHELL", ""))
+        text = rc.read_text(encoding="utf-8") if rc.is_file() else ""
+        if RC_MARK not in text:
+            line = 'export PATH="$HOME/.local/bin:$PATH"'
+            with rc.open("a", encoding="utf-8") as handle:
+                handle.write(("" if not text or text.endswith("\n") else "\n") + f"{RC_MARK}\n{line}\n")
+        done["rc_file"] = str(rc)
+        note(f"Added ~/.local/bin to PATH in {rc}. Open a new terminal to use `taskweave`.")
+    return done
+
+
+def _shell_rc(home: Path, shell: str) -> Path:
+    name = Path(shell).name
+    if name == "zsh":
+        return home / ".zshrc"
+    if name == "bash":
+        return home / (".bash_profile" if sys.platform == "darwin" else ".bashrc")
+    return home / ".profile"
+
+
+def _windows_path_add(folder: str, registry=None) -> bool:
+    """Append ``folder`` to the user PATH (the registry key HKCU/Environment). True when it was added now."""
+    try:
+        reg = registry or __import__("winreg")
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, "Environment", 0, reg.KEY_READ | reg.KEY_WRITE) as key:
+            try:
+                current, kind = reg.QueryValueEx(key, "Path")
+            except FileNotFoundError:
+                current, kind = "", reg.REG_EXPAND_SZ
+            entries = [e for e in str(current).split(";") if e]
+            if any(e.rstrip("\\").lower() == folder.rstrip("\\").lower() for e in entries):
+                return False
+            reg.SetValueEx(key, "Path", 0, kind or reg.REG_EXPAND_SZ, ";".join([*entries, folder]))
+    except OSError as exc:
+        note(f"Note: could not add {folder} to PATH ({exc}). Run the commands from that folder instead.")
+        return False
+    _broadcast_environment_change()
+    return True
+
+
+def _windows_path_remove(folder: str, registry=None) -> None:
+    try:
+        reg = registry or __import__("winreg")
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, "Environment", 0, reg.KEY_READ | reg.KEY_WRITE) as key:
+            current, kind = reg.QueryValueEx(key, "Path")
+            entries = [e for e in str(current).split(";") if e]
+            kept = [e for e in entries if e.rstrip("\\").lower() != folder.rstrip("\\").lower()]
+            if kept != entries:
+                reg.SetValueEx(key, "Path", 0, kind, ";".join(kept))
+    except OSError:
+        return
+    _broadcast_environment_change()
+
+
+def _broadcast_environment_change() -> None:
+    """Tell running programs (Explorer) that PATH changed, so new windows see it."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        result = ctypes.c_ulong()
+        ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, "Environment", 0x0002, 2000,
+                                                 ctypes.byref(result))
+    except (OSError, AttributeError):
+        pass
+
+
 def open_control_center(control: Path, settings: Path, port: int = CONTROL_PORT) -> None:
     # A fresh install lands in the control center's first-run setup (folders, checks, test task).
     url = f"http://127.0.0.1:{port}/#setup"
@@ -679,6 +797,9 @@ def run_install(args: argparse.Namespace) -> int:
         (root / "jobs").mkdir(exist_ok=True)  # the starter profile's jobs_dir; doctor would warn that it is missing
     taskweave = venv_command(venv, "taskweave")
     control = venv_command(venv, "taskweave-control")
+    if not getattr(args, "no_path", False):
+        say("Putting the taskweave commands on PATH")
+        write_record(root, path=add_commands_to_path(root, venv))
     profiles = [] if created else existing_profiles(settings)
     doctor = 0
     if created or args.profile in profiles:
@@ -729,6 +850,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--bootstrapped-uv", help=argparse.SUPPRESS)
     p.add_argument("--bootstrapped-python-dir", help=argparse.SUPPRESS)
     p.add_argument("--no-open", action="store_true", help="do not start and open the control center")
+    p.add_argument("--no-path", action="store_true",
+                   help="do not put the taskweave commands on PATH (Windows: user PATH; macOS, Linux: ~/.local/bin)")
     p.add_argument("--pip-arg", action="append", default=[], help=argparse.SUPPRESS)
     return p
 

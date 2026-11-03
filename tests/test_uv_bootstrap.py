@@ -192,7 +192,8 @@ def test_the_installer_records_a_bootstrapped_python_for_uninstall(monkeypatch, 
     root = tmp_path / "root"
     args = ti.build_parser().parse_args([
         "--wheel", str(wheel), "--root", str(root), "--workspace", str(tmp_path / "w"), "--accept-eula",
-        "--no-open", "--bootstrapped-uv", str(root / "uv" / "uv"), "--bootstrapped-python-dir", str(root / "python"),
+        "--no-open", "--no-path", "--bootstrapped-uv", str(root / "uv" / "uv"),
+        "--bootstrapped-python-dir", str(root / "python"),
     ])
     ti.run_install(args)
     record = json.loads((root / "install.json").read_text(encoding="utf-8"))

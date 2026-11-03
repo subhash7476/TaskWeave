@@ -40,6 +40,9 @@
 .PARAMETER Gh
     Download with the GitHub CLI instead of HTTPS (for a private repository; needs `gh auth login`).
 
+.PARAMETER NoPath
+    Do not put the taskweave commands on PATH.
+
 .PARAMETER Repo
     The GitHub repository to download from (owner/name). Default: the public TaskWeave releases repository.
 
@@ -58,7 +61,8 @@ param(
     [switch]$NoOpen,
     [switch]$AcceptEula,
     [switch]$Gh,
-    [string]$Repo
+    [string]$Repo,
+    [switch]$NoPath
 )
 
 $ErrorActionPreference = "Stop"
@@ -181,6 +185,7 @@ if ($NoOpen) { $forward += "--no-open" }
 if ($AcceptEula) { $forward += "--accept-eula" }
 if ($Gh) { $forward += "--gh" }
 if ($Repo) { $forward += "--repo", $Repo }
+if ($NoPath) { $forward += "--no-path" }
 
 # -I: ignore the current folder and PYTHONPATH, so a stray file next to the shell cannot be imported.
 $forward += $script:BootstrapArgs
