@@ -43,9 +43,15 @@ Keep TaskWeave healthy when a new release arrives, move it to another computer, 
 
 8. **Remove the tunnel profile (ChatGPT path).** In the control center's Connect page, remove the generated profile and start script, or delete the profile folder the page named. The runtime key is never stored there; if you saved it elsewhere, delete it too.
 
-9. **Remove the jobs and settings.** Stop the control center and any tunnel client first. Delete the jobs folder only if you no longer need the history. Delete the settings file only if you no longer need the profiles. The installer never deletes either for you.
+9. **Remove TaskWeave.** Close any tunnel client window first. On Windows, open **Settings, Apps, Installed apps**, find **TaskWeave** and choose **Uninstall**; or, on any system, run this in a terminal and type `yes` when it asks:
 
-10. **Remove the virtual environment.** Stop every TaskWeave process, then delete the virtual environment folder. On Windows the default is under `%LOCALAPPDATA%\TaskWeave`; on macOS and Linux it is `~/taskweave`. This removes the program, not your settings or jobs.
+   ```text
+   taskweave uninstall
+   ```
+
+   It stops the control center, removes the shortcuts, the PATH entry, the program and a private Python if the installer set one up. Your settings file and jobs stay; add `--remove-data` to remove them too. Your workspace folder is never removed.
+
+10. **If the uninstaller is missing** (an install made by hand), stop every TaskWeave process, then delete the virtual environment folder. On Windows the default is under `%LOCALAPPDATA%\TaskWeave`; on macOS and Linux it is `~/taskweave`. This removes the program, not your settings or jobs.
 
 11. **Check nothing is left running.** Stop the control center with the **Stop TaskWeave Control Center** shortcut (Start menu on Windows, Applications on a Mac, the app menu on Linux) or `taskweave-control --stop`, and close the tunnel client window. If a job was running, it is stopped when its server stops; a restart may mark it failed or re-attach it, depending on whether its process is still alive.
 

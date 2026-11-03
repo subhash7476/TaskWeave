@@ -56,6 +56,11 @@ def build_parser() -> argparse.ArgumentParser:
                           help="seconds before the test is stopped")
     run_test.add_argument("--max-cost", type=float, default=onboarding.DEFAULT_MAX_COST_USD,
                           help="spending cap in USD passed to the CLI")
+    uninstall = commands.add_parser(
+        "uninstall", help="remove TaskWeave (installed by the TaskWeave installer); settings and jobs stay",
+    )
+    uninstall.add_argument("--remove-data", action="store_true", help="also remove the settings file and jobs")
+    uninstall.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     return p
 
 
@@ -134,6 +139,10 @@ def main(argv: list[str] | None = None) -> int:
         return run_doctor(args)
     if getattr(args, "command", None) == "run-test":
         return run_run_test(args)
+    if getattr(args, "command", None) == "uninstall":
+        from . import maintenance
+
+        return maintenance.run_uninstall(args.remove_data, args.yes)
     if args.setup_check and args.transport != "stdio":
         print("--setup-check works with --transport stdio only.", file=sys.stderr)
         return 2

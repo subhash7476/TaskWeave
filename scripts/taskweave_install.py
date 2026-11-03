@@ -861,6 +861,11 @@ def run_install(args: argparse.Namespace) -> int:
     created = write_profile(settings, args.profile, root, workspace)
     if created:
         (root / "jobs").mkdir(exist_ok=True)  # the starter profile's jobs_dir; doctor would warn that it is missing
+    installer_copy = keep_installer_copy(root)
+    write_record(root, settings=str(settings), installer=str(installer_copy) if installer_copy else None,
+                 **({"settings_created": True, "jobs_dir": str(root / "jobs")} if created else {}))
+    if os.name == "nt" and installer_copy and not getattr(args, "no_shortcuts", False):  # listed like a shortcut
+        write_record(root, uninstall_key=register_uninstall(root, installer_copy, installed_version(python)))
     taskweave = venv_command(venv, "taskweave")
     control = venv_command(venv, "taskweave-control")
     if not getattr(args, "no_path", False):
@@ -902,6 +907,163 @@ def run_install(args: argparse.Namespace) -> int:
     return doctor
 
 
+# ------------------------------------------------------------------ uninstall (item 3.7)
+
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\TaskWeave"
+
+
+def keep_installer_copy(root: Path) -> Path | None:
+    """Keep this installer in the install folder, so uninstall and update can run it later."""
+    target = root / "installer" / "taskweave_install.py"
+    source = Path(__file__).resolve()
+    if not source.is_file():
+        note("Note: the installer could not keep a copy of itself; `taskweave uninstall` will not be available.")
+        return None
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if source != target.resolve():
+        shutil.copy2(source, target)
+    return target
+
+
+def installed_version(python: Path) -> str:
+    proc = _capture([str(python), "-c", "import taskweave_mcp; print(taskweave_mcp.__version__)"])
+    return (proc.stdout or "").strip().splitlines()[-1] if proc.returncode == 0 and proc.stdout.strip() else ""
+
+
+def uninstall_command(root: Path, installer: Path, python: str | None = None) -> list[str]:
+    return [python or sys.executable, str(installer), "--uninstall", "--root", str(root)]
+
+
+def register_uninstall(root: Path, installer: Path, version: str, registry=None) -> str | None:
+    """List TaskWeave under Windows Settings, Apps, with an Uninstall button that runs ours."""
+    command = " ".join(f'"{part}"' for part in uninstall_command(root, installer))
+    try:
+        reg = registry or __import__("winreg")
+        with reg.CreateKey(reg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+            for name, value in (("DisplayName", "TaskWeave"), ("DisplayVersion", version),
+                                ("Publisher", "TaskWeave"), ("InstallLocation", str(root)),
+                                ("UninstallString", command)):
+                reg.SetValueEx(key, name, 0, reg.REG_SZ, value)
+            for name in ("NoModify", "NoRepair"):
+                reg.SetValueEx(key, name, 0, reg.REG_DWORD, 1)
+    except OSError as exc:
+        note(f"Note: TaskWeave could not be listed under Settings, Apps ({exc}); `taskweave uninstall` still works.")
+        return None
+    return UNINSTALL_KEY
+
+
+def _remove(path: Path, attempts: int = 20) -> bool:
+    """Delete a file or folder, retrying briefly while Windows still holds it (a program just exited)."""
+    for attempt in range(attempts):
+        try:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+            elif path.is_dir():
+                shutil.rmtree(path)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            if attempt == attempts - 1:
+                return False
+            import time
+
+            time.sleep(0.5)
+    return False
+
+
+def _remove_rc_block(rc: Path) -> None:
+    try:
+        lines = rc.read_text(encoding="utf-8").splitlines(keepends=True)
+    except OSError:
+        return
+    kept, skip_next = [], False
+    for line in lines:
+        if skip_next:
+            skip_next = False
+            if line.strip() == 'export PATH="$HOME/.local/bin:$PATH"':
+                continue
+        if line.strip() == RC_MARK:
+            skip_next = True
+            continue
+        kept.append(line)
+    rc.write_text("".join(kept), encoding="utf-8")
+
+
+def run_uninstall(root: Path, *, remove_data: bool = False, assume_yes: bool = False, ask=None,
+                  registry=None) -> int:
+    """Remove what the installer added. Settings and jobs stay unless remove_data; the workspace always stays."""
+    record = read_record(root)
+    if not record:
+        raise InstallError(f"No TaskWeave install was found in {root} (no {INSTALL_RECORD}).")
+    what = "TaskWeave, its settings file and its jobs" if remove_data else "TaskWeave (your settings and jobs stay)"
+    if not assume_yes:
+        say(f"Uninstall {what} from {root}")
+        answer = (ask or input)("Type yes to remove it: ")
+        if answer.strip().lower() not in ("yes", "y"):
+            note("Nothing was removed.")
+            return 1
+    venv = Path(record.get("venv") or root / "venv")
+    settings = Path(record["settings"]) if record.get("settings") else None
+    control = venv / ("Scripts/taskweave-control.exe" if os.name == "nt" else "bin/taskweave-control")
+    if settings and control.is_file():
+        say("Stopping the control center")
+        _capture([str(control), "--stop", "--config", str(settings)], timeout=30)
+    say("Removing shortcuts and PATH entries")
+    for shortcut in record.get("shortcuts") or []:
+        _remove(Path(shortcut))
+    path_info = record.get("path") or {}
+    if path_info.get("path_entry"):
+        _windows_path_remove(path_info["path_entry"], registry)
+    for link in path_info.get("links") or []:
+        link_path = Path(link)
+        if link_path.is_symlink() and str(Path(os.readlink(link_path))).startswith(str(venv)):
+            _remove(link_path)
+    if path_info.get("rc_file"):
+        _remove_rc_block(Path(path_info["rc_file"]))
+    if record.get("uninstall_key"):
+        try:
+            reg = registry or __import__("winreg")
+            reg.DeleteKey(reg.HKEY_CURRENT_USER, record["uninstall_key"])
+        except OSError:
+            pass
+    say("Removing the program")
+    left = []
+    for name in ("bin", "venv", "downloads", "uv", "uv-cache", "installer"):
+        if not _remove(root / name):
+            left.append(root / name)
+    bootstrap = record.get("bootstrap") or {}
+    python_dir = Path(bootstrap["python_dir"]) if bootstrap.get("python_dir") else None
+    if python_dir is not None:
+        if os.name == "nt" and Path(sys.executable).resolve().is_relative_to(python_dir.resolve()):
+            # This uninstaller runs on that Python; Windows cannot delete it until it exits.
+            subprocess.Popen(["cmd.exe", "/d", "/c", f'ping -n 4 127.0.0.1 >nul & rmdir /s /q "{python_dir}"'],
+                             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif not _remove(python_dir):
+            left.append(python_dir)
+    if remove_data:
+        say("Removing the settings file and jobs")
+        if settings:
+            for path in (settings, settings.with_name(settings.name + ".bak")):
+                _remove(path)
+        if record.get("jobs_dir"):
+            _remove(Path(record["jobs_dir"]))
+    _remove(root / INSTALL_RECORD)
+    try:
+        root.rmdir()  # only when nothing else is left in it
+    except OSError:
+        pass
+    if left:
+        note("These could not be removed (close any TaskWeave window and delete them by hand):\n  "
+             + "\n  ".join(str(p) for p in left))
+        return 1
+    note("\nTaskWeave was removed." + ("" if remove_data else f" Your settings ({settings}) and jobs were kept.")
+         + " Your workspace folder is never removed. If you added TaskWeave to Claude Desktop, remove its entry "
+         "there too (guide 09).")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="install", description="Install TaskWeave into its own virtual environment and check it.",
@@ -927,12 +1089,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-path", action="store_true",
                    help="do not put the taskweave commands on PATH (Windows: user PATH; macOS, Linux: ~/.local/bin)")
     p.add_argument("--pip-arg", action="append", default=[], help=argparse.SUPPRESS)
+    p.add_argument("--uninstall", action="store_true",
+                   help="remove TaskWeave from --root (settings and jobs stay unless --remove-data)")
+    p.add_argument("--remove-data", action="store_true", help="with --uninstall: also remove the settings and jobs")
+    p.add_argument("--yes", action="store_true", help="with --uninstall: do not ask for confirmation")
     return p
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.uninstall:
+            root = Path(args.root).expanduser() if args.root else default_root()
+            return run_uninstall(root, remove_data=args.remove_data, assume_yes=args.yes)
         return run_install(args)
     except InstallError as exc:
         print(f"\nError: {exc}", file=sys.stderr)

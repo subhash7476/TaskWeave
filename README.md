@@ -161,6 +161,8 @@ python3 -m venv ~/taskweave/venv
 
 To build the wheel from a checkout instead: `python -m pip install build`, then `python -m build` (the wheel lands in `dist/`). To run straight from a checkout without building: `uvx --from . taskweave --help`.
 
+**Uninstall.** `taskweave uninstall` (or, on Windows, **Settings, Apps, Installed apps, TaskWeave, Uninstall**) stops the control center and removes the shortcuts, the PATH entry, the program and a private Python if the installer set one up. It asks first (`--yes` skips the question). Your settings file and jobs stay unless you add `--remove-data`, and the workspace is never removed. It runs the installer's own copy, kept in `<install folder>/installer`, with the Python that built the program, because Windows cannot delete a program while it runs.
+
 ## Upgrading from claude-research-bridge
 
 TaskWeave was previously known as `claude-research-bridge`, and some local setups still use that name. Nothing breaks immediately: the old names keep working for at least one release, and the old commands print a one-line notice on stderr (never on stdout, so MCP clients are unaffected) before running as usual.
