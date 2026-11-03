@@ -15,9 +15,15 @@ Keep TaskWeave healthy when a new release arrives, move it to another computer, 
 
 ## Steps
 
-1. **Update on Windows.** Download the new release's zip for your computer, extract it, then double-click `install.cmd` in the extracted folder. The installer keeps your settings file and jobs; a newer version upgrades the package in place.
+1. **Update.** When the control center shows that a new version is available, run this in a terminal (on Windows it continues in a new window; type `yes` if the licence agreement changed):
 
-2. **Update on macOS or Linux.** Download the new release's zip for your computer, extract it, open Terminal in the extracted folder, then run:
+   ```text
+   taskweave update
+   ```
+
+   It downloads the new release's installer, checks it, and installs the new version over the old one. Your settings and jobs stay. `taskweave update --check` only says whether a newer release exists. **Or by hand on Windows:** download the new release's zip for your computer, extract it, then double-click `install.cmd` in the extracted folder. The installer keeps your settings file and jobs; a newer version upgrades the package in place.
+
+2. **Or by hand on macOS or Linux.** Download the new release's zip for your computer, extract it, open Terminal in the extracted folder, then run:
 
    ```bash
    sh install.sh

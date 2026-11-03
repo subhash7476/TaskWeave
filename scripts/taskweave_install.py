@@ -863,6 +863,7 @@ def run_install(args: argparse.Namespace) -> int:
         (root / "jobs").mkdir(exist_ok=True)  # the starter profile's jobs_dir; doctor would warn that it is missing
     installer_copy = keep_installer_copy(root)
     write_record(root, settings=str(settings), installer=str(installer_copy) if installer_copy else None,
+                 workspace=str(workspace), profile=args.profile,
                  **({"settings_created": True, "jobs_dir": str(root / "jobs")} if created else {}))
     if os.name == "nt" and installer_copy and not getattr(args, "no_shortcuts", False):  # listed like a shortcut
         write_record(root, uninstall_key=register_uninstall(root, installer_copy, installed_version(python)))

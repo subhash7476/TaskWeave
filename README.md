@@ -161,6 +161,8 @@ python3 -m venv ~/taskweave/venv
 
 To build the wheel from a checkout instead: `python -m pip install build`, then `python -m build` (the wheel lands in `dist/`). To run straight from a checkout without building: `uvx --from . taskweave --help`.
 
+**Update.** `taskweave update` installs the newest public release with that release's own installer (checked against GitHub's checksum); `--check` only says whether one exists, and `--tag v0.2.0rc4` picks a release. Settings and jobs are kept. The control center also shows a notice when a newer release exists (see `TASKWEAVE_UPDATE_CHECK`).
+
 **Uninstall.** `taskweave uninstall` (or, on Windows, **Settings, Apps, Installed apps, TaskWeave, Uninstall**) stops the control center and removes the shortcuts, the PATH entry, the program and a private Python if the installer set one up. It asks first (`--yes` skips the question). Your settings file and jobs stay unless you add `--remove-data`, and the workspace is never removed. It runs the installer's own copy, kept in `<install folder>/installer`, with the Python that built the program, because Windows cannot delete a program while it runs.
 
 ## Upgrading from claude-research-bridge
@@ -217,6 +219,7 @@ Settings come from environment variables, or from a named profile in a settings 
 | `TASKWEAVE_MAX_COST_USD` | unset (no cap) | Spending cap per job in US dollars, passed to Claude as `--max-budget-usd`. |
 | `TASKWEAVE_FALLBACK_MODEL` | unset | Model to fall back to when the chosen one is overloaded (`--fallback-model`). |
 | `TASKWEAVE_<ID>_BIN`, `TASKWEAVE_<ID>_PASS_ENV`, `TASKWEAVE_<ID>_MODELS`, ... | unset | The same settings for another provider listed in `TASKWEAVE_PROVIDERS` (for example `TASKWEAVE_CODEX_BIN`). The unprefixed model settings above are Claude's. A cost cap the provider's CLI cannot enforce is refused unless `TASKWEAVE_<ID>_ALLOW_UNCAPPED=true`. See [docs/providers.md](docs/providers.md#enabling-and-configuring-providers). |
+| `TASKWEAVE_UPDATE_CHECK` | `true` | The control center checks the public releases page for a newer TaskWeave at most once a day and shows a notice (`taskweave update` installs it). `false` turns the check off. Only GitHub's public release information is fetched; nothing about you or your jobs is sent. The MCP server never checks. |
 | `TASKWEAVE_PROFILE` | unset | Settings profile to start with (same as `--profile`). |
 | `TASKWEAVE_CONFIG` | per-user `taskweave.toml` | Settings file to read profiles from (same as `--config`). |
 

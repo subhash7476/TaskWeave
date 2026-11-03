@@ -6,6 +6,7 @@ All notable changes to TaskWeave. Releases are published on the public TaskWeave
 
 ### Added
 
+- **Updates.** `taskweave update` installs the newest public release with its own installer (checked against GitHub's checksum); `--check` only reports, `--tag` picks a release. The control center shows a notice when a newer release exists, checking at most once a day; `TASKWEAVE_UPDATE_CHECK=false` turns that off.
 - **Uninstall.** `taskweave uninstall` removes what the installer added (the program, shortcuts, PATH entries, a private Python) and asks first; settings and jobs stay unless `--remove-data`, and the workspace is never removed. On Windows TaskWeave is also listed under **Settings, Apps** with an **Uninstall** button.
 - **Control center shortcuts.** `taskweave-control --background` opens the running control center, or starts one without a window first; `taskweave-control --stop` stops it. The installer adds **TaskWeave Control Center** and **Stop TaskWeave Control Center** shortcuts (Start menu, `~/Applications`, the Linux app menu), so the control center is one click away after a restart and no longer needs Task Manager to stop.
 - **Commands on PATH.** After an install, `taskweave`, `taskweave-control` and `taskweave-viewer` work in a new terminal: on Windows through `<install folder>\bin` on the user PATH, on macOS and Linux through `~/.local/bin`. `-NoPath` / `--no-path` skips it. This makes the `taskweave --version` steps in guides 02 and 09 work as written.

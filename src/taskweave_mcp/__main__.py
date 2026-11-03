@@ -61,6 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     uninstall.add_argument("--remove-data", action="store_true", help="also remove the settings file and jobs")
     uninstall.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    update = commands.add_parser(
+        "update", help="install the newest public release with its own installer (settings and jobs stay)",
+    )
+    update.add_argument("--check", action="store_true", help="only say whether a newer release exists")
+    update.add_argument("--tag", help="install this release tag instead of the newest, for example v0.2.0rc4")
     return p
 
 
@@ -143,6 +148,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import maintenance
 
         return maintenance.run_uninstall(args.remove_data, args.yes)
+    if getattr(args, "command", None) == "update":
+        from . import maintenance
+
+        return maintenance.run_update(args.check, args.tag, __version__)
     if args.setup_check and args.transport != "stdio":
         print("--setup-check works with --transport stdio only.", file=sys.stderr)
         return 2

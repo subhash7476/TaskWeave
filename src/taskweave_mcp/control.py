@@ -677,6 +677,16 @@ def create_control_app(
         found = await run_in_threadpool(tunnel_checks.jobs_since, Path(watched), since)
         return _json({**found, "since": since.isoformat()})
 
+    # ---- update notice (item 3.8): at most one check a day, TASKWEAVE_UPDATE_CHECK=false turns it off ----
+
+    async def update_state(request: Request) -> Response:
+        if (bad := token_guard(request)) is not None:
+            return bad
+        from . import __version__, maintenance
+
+        result = await run_in_threadpool(maintenance.cached_check, settings_file.parent, __version__)
+        return _json(result)
+
     # ---- Claude Desktop config: preview, backup and atomic replace (no file contents ever leave) ----
 
     NOT_CLAUDE_CONFIG = "That is not Claude Desktop's config file, so TaskWeave will not change it."
@@ -769,6 +779,7 @@ def create_control_app(
         return _json(result)
 
     routes = [
+        Route("/api/update", update_state, methods=["GET"]),
         Route("/api/claude-desktop", claude_desktop_state, methods=["GET"]),
         Route("/api/claude-desktop/preview", claude_desktop_preview, methods=["POST"]),
         Route("/api/claude-desktop/apply", claude_desktop_apply, methods=["POST"]),

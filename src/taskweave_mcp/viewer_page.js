@@ -1186,8 +1186,21 @@ window.addEventListener("hashchange", () => {
   const h = hashId();
   if (h && (view !== "jobs" || h !== selected)) { if (view !== "jobs") showView("jobs", h); else select(h); }
 });
+async function checkForUpdate() {
+  // At most one check a day, done by the control center (TASKWEAVE_UPDATE_CHECK=false turns it off).
+  let data = null;
+  try { const r = await fetch("/api/update", {headers: {"X-TaskWeave-Token": BOOT.token || ""}}); if (r.ok) data = await r.json(); } catch {}
+  if (!data || !data.newer) return;
+  const note = el("div", {class: "banner ok", id: "update-note"});
+  note.append(el("span", {text: "TaskWeave " + data.latest + " is available (this is " + data.current + "). Run "}),
+    el("code", {text: "taskweave update"}), el("span", {text: " in a terminal, or download it from the "}),
+    el("a", {href: data.download_page, target: "_blank", rel: "noopener", text: "releases page"}), el("span", {text: "."}));
+  document.querySelector("header").after(note);
+}
+
 if (CONTROL) {
   $("#title").textContent = "TaskWeave";
+  checkForUpdate();
   document.title = "TaskWeave Control Center";
   $("#nav").hidden = false;
   for (const b of document.querySelectorAll(".navb")) b.addEventListener("click", () => showView(b.dataset.view));
