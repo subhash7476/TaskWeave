@@ -11,7 +11,7 @@ Make sure the three things TaskWeave depends on are ready before you run the ins
 - A Windows, macOS or Linux computer.
 - Permission to install software for your user.
 - The [TaskWeave releases page](https://github.com/subhash7476/taskweave-releases/releases/latest) open in a browser. It is public; no GitHub account is needed.
-- A folder path made only of plain ASCII characters, for example `C:\TaskWeave` or `/home/you/taskweave`. The Windows launcher cannot hold some other characters.
+- A download folder, for example `C:\TaskWeave-download` or `/home/you/taskweave-download`. Plain letters and digits are safest. If your Windows user name has other characters (such as é, ü or letters of another alphabet), the ChatGPT launcher uses Windows' short folder names instead; if your drive has those turned off, the Connect page says so, and installing with `-Root C:\TaskWeave` fixes it.
 
 ## Steps
 

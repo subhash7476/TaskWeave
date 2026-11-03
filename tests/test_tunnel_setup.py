@@ -378,3 +378,39 @@ async def test_proving_in_the_background_does_not_block_the_event_loop(real_stat
     result = await asyncio.get_running_loop().run_in_executor(None, lambda: tunnel_checks.prove_launcher(
         [sys.executable, "-m", "taskweave_mcp", "--transport", "stdio", "--setup-check"]))
     assert result["ok"] is True
+
+
+# ------------------------------------------------------------------ non-ASCII paths (review item 3.10)
+
+
+def test_a_non_ascii_path_uses_its_short_name_in_the_launcher(monkeypatch):
+    exe = r"C:\Home\José\AppData\Local\TaskWeave\venv\Scripts\taskweave.exe"
+    short = {exe: r"C:\Home\JOS~1\APPDATA\LOCAL\TASKWE~1\venv\Scripts\TASKWE~1.EXE",
+             r"C:\Home\José\work": r"C:\Home\JOS~1\work",
+             r"C:\Home\José\jobs": r"C:\Home\JOS~1\jobs",
+             r"C:\Home\José\data": r"C:\Home\JOS~1\data"}
+    monkeypatch.setattr(tunnel_setup, "_short_path", short.get)
+    text = tunnel_setup.launcher_text(
+        taskweave_exe=exe,
+        workspace=r"C:\Home\José\work", jobs_dir=r"C:\Home\José\jobs",
+        data_dirs=r"C:\Home\José\data;E:\plain", folders=r"site|read_write|C:\Home\José\work",
+    )
+    assert text.isascii()
+    assert r'set "TASKWEAVE_WORKSPACE=C:\Home\JOS~1\work"' in text
+    assert r'set "TASKWEAVE_DATA_DIRS=C:\Home\JOS~1\data;E:\plain"' in text
+    assert r'set "TASKWEAVE_FOLDERS=site|read_write|C:\Home\JOS~1\work"' in text
+    assert r"TASKWE~1.EXE" in text
+
+
+def test_without_a_short_name_the_refusal_says_how_to_fix_it(monkeypatch):
+    monkeypatch.setattr(tunnel_setup, "_short_path", lambda path: None)
+    with pytest.raises(tunnel_setup.LauncherError) as caught:
+        tunnel_setup.launcher_text(taskweave_exe=r"C:\TW\taskweave.exe", workspace=r"C:\Home\José\work",
+                                   jobs_dir=r"C:\jobs")
+    assert "short (8.3) name" in str(caught.value) and "-Root" in str(caught.value)
+
+
+def test_plain_ascii_paths_are_never_shortened(monkeypatch):
+    monkeypatch.setattr(tunnel_setup, "_short_path", lambda path: pytest.fail("asked for an ASCII path"))
+    assert tunnel_setup.ascii_path(r"C:\TaskWeave\venv") == r"C:\TaskWeave\venv"
+    assert tunnel_setup.ascii_path(None) is None

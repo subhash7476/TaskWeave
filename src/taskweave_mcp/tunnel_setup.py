@@ -26,6 +26,52 @@ class LauncherError(ValueError):
     """A value cannot be written into a launcher safely; the message is for the user."""
 
 
+def _short_path(path: str) -> str | None:
+    """Windows' 8.3 short name for an existing path (plain ASCII), or None when there is none."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        size = ctypes.windll.kernel32.GetShortPathNameW(path, None, 0)
+        if not size:
+            return None
+        buffer = ctypes.create_unicode_buffer(size)
+        if not ctypes.windll.kernel32.GetShortPathNameW(path, buffer, size):
+            return None
+        return buffer.value
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def ascii_path(value: str | None) -> str | None:
+    """A path a launcher can hold: unchanged when plain ASCII, else its 8.3 short name when that is ASCII.
+
+    A user name like "José" puts non-ASCII characters into %LOCALAPPDATA% and so into the default install
+    folder. Windows keeps a short name (for "José", something like JOS~1) for such folders on most system drives;
+    the launcher uses it. When the drive has short names turned off, the value is returned unchanged and
+    ``_check_text`` explains what to do.
+    """
+    if value is None or value.isascii():
+        return value
+    short = _short_path(value)
+    return short if short and short.isascii() else value
+
+
+def _ascii_path_list(value: str | None, named: bool = False) -> str | None:
+    """``ascii_path`` for each entry of a ;-separated list (``name|mode|path`` entries when ``named``)."""
+    if value is None or value.isascii():
+        return value
+    entries = []
+    for entry in value.split(";"):
+        if named and entry.count("|") >= 2:
+            name, mode, path = entry.split("|", 2)
+            entries.append(f"{name}|{mode}|{ascii_path(path)}")
+        else:
+            entries.append(ascii_path(entry) or entry)
+    return ";".join(entries)
+
+
 def _check_text(label: str, value: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise LauncherError(f"{label} is empty.")
@@ -35,8 +81,10 @@ def _check_text(label: str, value: str) -> str:
         # A .cmd file is read in the console code page, and `chcp 65001` would print to stdout and corrupt
         # the MCP stream. Refusing is better than silently writing a mangled path.
         raise LauncherError(
-            f"{label} contains characters outside plain ASCII. A Windows launcher cannot hold them safely; "
-            "use a folder whose full path is plain ASCII.")
+            f"{label} contains characters outside plain ASCII, and Windows has no short (8.3) name for it "
+            "(short names are turned off on that drive). A Windows launcher cannot hold such a path safely. "
+            "Use a folder whose full path is plain ASCII, for example by installing TaskWeave with "
+            "-Root C:\\TaskWeave.")
     return value
 
 
@@ -77,6 +125,9 @@ def launcher_text(
     which a Microsoft Store PowerShell cannot see. The TaskWeave line forwards extra arguments, so the same
     launcher can run ``--setup-check``.
     """
+    taskweave_exe, workspace, jobs_dir = ascii_path(taskweave_exe), ascii_path(workspace), ascii_path(jobs_dir)
+    claude_bin, config_path = ascii_path(claude_bin), ascii_path(config_path)
+    data_dirs, folders = _ascii_path_list(data_dirs), _ascii_path_list(folders, named=True)
     exe = _batch_value("The taskweave command path", taskweave_exe)
     lines = [
         "@echo off",

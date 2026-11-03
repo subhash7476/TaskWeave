@@ -19,6 +19,7 @@ All notable changes to TaskWeave. Releases are published on the public TaskWeave
 
 ### Fixed
 
+- **Windows user names with accents or other alphabets.** The Connect page's launcher refused any path with a non-ASCII character, and the default install folder is under the user's profile, so a user named "José" could not use the ChatGPT path. It now writes Windows' plain short (8.3) name for such a folder, and only refuses when the drive has short names turned off, with the fix (`-Root C:\TaskWeave`) in the message.
 - **Intel Macs.** cryptography (needed by the MCP SDK) stopped publishing Intel-Mac wheels in 49.0, so pip would try to build it from source there and the install would fail. TaskWeave now requires `cryptography<49` on Intel Macs, and `constraints.txt` pins 48.0.1 everywhere.
 - The README's `gh` install command now downloads `SHA256SUMS.txt` too; before, that path installed the wheel without checking it. The README and guide 02 no longer tell you to add `--tag` to `gh release download`, which has no such flag: put the tag right after `download`.
 - The starter workspace's `README.txt` now says jobs are read-only by default, instead of saying the agent can edit files there.
