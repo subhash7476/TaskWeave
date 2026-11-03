@@ -4,6 +4,13 @@ All notable changes to TaskWeave. Releases are private GitHub Releases; TaskWeav
 
 ## Unreleased
 
+### Fixed
+
+- The README's `gh` install command now downloads `SHA256SUMS.txt` too; before, that path installed the wheel without checking it. The README and guide 02 no longer tell you to add `--tag` to `gh release download`, which has no such flag: put the tag right after `download`.
+- The starter workspace's `README.txt` now says jobs are read-only by default, instead of saying the agent can edit files there.
+- **Add to Claude Desktop** changes only Claude Desktop's own config file in the places Claude Desktop keeps it. Before, the page would preview and write any file named `claude_desktop_config.json`.
+- Windows: a job's `metadata.json`, `report.txt`, manifests, cancel requests and the settings file are written even while another program (the viewer, the control center, a virus scanner) is reading the old file. Before, the write could fail with `PermissionError`, which is the likely cause of the occasional failure of the timeout test on Windows.
+
 ## 0.2.0rc3 (2026-11-03)
 
 Third release candidate for 0.2.0. It adds named working folders and the launcher fix below to `0.2.0rc2`; install it with `-Tag v0.2.0rc3`.
@@ -30,9 +37,9 @@ Second release candidate for 0.2.0. It adds the fixes below to `0.2.0rc1`; insta
 
 - Windows: the guides, the README and `taskweave doctor` now explain that an npm install of Claude Code gives a `claude.cmd` shim TaskWeave refuses, how to install the native `claude.exe` (`irm https://claude.ai/install.ps1 | iex`), how to check with `where.exe claude`, and how to remove the npm copy.
 
-## 0.2.0 (2026-11-03)
+## 0.2.0 (not released yet)
 
-The first release with a browser installer, user guides and a Claude Desktop button. The release candidate for this version is `0.2.0rc1`; the final release carries the same files plus the version string and, at most, README and guide edits.
+Planned notes for the final 0.2.0. It is not tagged or released; the date is added when it is. The first release with a browser installer, user guides and a Claude Desktop button. The final release carries the same files as its last candidate plus the version string and, at most, README and guide edits.
 
 ### Install
 
