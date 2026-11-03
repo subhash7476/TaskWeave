@@ -51,6 +51,12 @@ ENV_VIEWER_URL = "TASKWEAVE_VIEWER_URL"
 # Extra folders read_only jobs may read (separated like PATH: ";" on Windows, ":" elsewhere).
 ENV_DATA_DIRS = "TASKWEAVE_DATA_DIRS"
 MAX_DATA_DIRS = 20
+# Named working folders a job may be run in, each with the highest permission mode it allows.
+# Entries are "name|mode|path", separated like PATH (";" on Windows, ":" elsewhere).
+ENV_FOLDERS = "TASKWEAVE_FOLDERS"
+MAX_FOLDERS = 20
+WORKSPACE_FOLDER = "workspace"  # the implicit folder name for the configured workspace
+FOLDER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 ENV_MAX_CONCURRENT = "TASKWEAVE_MAX_CONCURRENT"
 ENV_TIMEOUT = "TASKWEAVE_JOB_TIMEOUT_SECONDS"
 ENV_MAX_PERMISSION_MODE = "TASKWEAVE_MAX_PERMISSION_MODE"  # canonical permission ceiling
@@ -109,7 +115,7 @@ _CLAUDE_SETTING_NAMES = {
 }
 # Names introduced with multi-provider support have no CLAUDE_BRIDGE_ alias.
 _NO_LEGACY_NAMES = {
-    ENV_PROVIDERS, ENV_DATA_DIRS, ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY, ENV_STREAM_OUTPUT,
+    ENV_PROVIDERS, ENV_DATA_DIRS, ENV_FOLDERS, ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY, ENV_STREAM_OUTPUT,
     _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"],
 }
 
@@ -171,11 +177,22 @@ class ProviderSettings:
 
 
 @dataclass(frozen=True)
+class NamedFolder:
+    """A folder a job may be run in, chosen by name. ``max_mode`` is the highest permission mode a
+    job may use there; a job's mode is also limited by the server's permission ceiling."""
+
+    name: str
+    path: Path
+    max_mode: str
+
+
+@dataclass(frozen=True)
 class Config:
     workspace: Path
     claude_bin: str
     jobs_dir: Path
     data_dirs: tuple[Path, ...] = ()  # read-only folders added to read_only jobs (see data_dirs_for)
+    folders: tuple[NamedFolder, ...] = ()  # extra working folders, each with its own highest mode
     max_concurrent: int = 1
     job_timeout_seconds: int = 1800
     max_permission_mode: str = READ_ONLY
@@ -561,6 +578,51 @@ def _data_dirs(env: Mapping[str, str], workspace: Path, jobs_dir: Path, problems
     return tuple(out)
 
 
+def _folders(env: Mapping[str, str], workspace: Path, jobs_dir: Path, problems: list[str],
+             warnings: list[str]) -> tuple[NamedFolder, ...]:
+    """The named working folders: ``name|mode|path`` entries. Each must exist, be an absolute path,
+    have a unique name (``workspace`` is taken) and a known mode, and stay clear of the jobs folder."""
+    name, raw = _setting(env, ENV_FOLDERS, problems, warnings, sensitive=True)
+    if raw is None:
+        return ()
+    out: list[NamedFolder] = []
+    for entry in (e.strip() for e in raw.split(os.pathsep)):
+        if not entry:
+            continue
+        parts = [p.strip() for p in entry.split("|")]
+        if len(parts) != 3:
+            problems.append(f"{name}: each entry must be name|mode|path; got {entry!r}.")
+            continue
+        label, mode, location = parts
+        if not FOLDER_NAME_RE.fullmatch(label):
+            problems.append(f"{name}: folder name {label!r} must use letters, digits, - and _ (up to 40).")
+            continue
+        if label.lower() == WORKSPACE_FOLDER or any(f.name.lower() == label.lower() for f in out):
+            problems.append(f"{name}: folder name {label!r} is already used ({WORKSPACE_FOLDER!r} is the workspace).")
+            continue
+        if mode not in MODES:
+            problems.append(f"{name}: folder {label!r} has mode {mode!r}; use one of {', '.join(MODES)}.")
+            continue
+        path = Path(location).expanduser()
+        if not path.is_absolute():
+            problems.append(f"{name}: folder {label!r} must be an absolute path.")
+            continue
+        if not path.exists() or not path.is_dir():
+            problems.append(f"{name}: folder {label!r} does not exist or is not a directory.")
+            continue
+        path = path.resolve()
+        if _is_within(jobs_dir, path) or _is_within(path, jobs_dir):
+            problems.append(
+                f"{name}: folder {label!r} overlaps {ENV_JOBS_DIR} ({jobs_dir}). Keep job prompts, "
+                "reports and returned files out of working folders."
+            )
+            continue
+        out.append(NamedFolder(label, path, mode))
+    if len(out) > MAX_FOLDERS:
+        problems.append(f"{name}: {len(out)} folders listed; at most {MAX_FOLDERS} are allowed.")
+    return tuple(out)
+
+
 def _viewer_url(
     env: Mapping[str, str], problems: list[str], warnings: list[str]
 ) -> str | None:
@@ -719,6 +781,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         )
 
     data_dirs = _data_dirs(env, workspace, jobs_dir, problems, warnings)
+    folders = _folders(env, workspace, jobs_dir, problems, warnings)
 
     max_concurrent = _int(env, ENV_MAX_CONCURRENT, 1, 1, problems, warnings)
     timeout = _int(env, ENV_TIMEOUT, 1800, 1, problems, warnings)
@@ -839,6 +902,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         claude_bin=claude_bin,
         jobs_dir=jobs_dir,
         data_dirs=data_dirs,
+        folders=folders,
         max_concurrent=max_concurrent,
         job_timeout_seconds=timeout,
         max_permission_mode=max_mode,

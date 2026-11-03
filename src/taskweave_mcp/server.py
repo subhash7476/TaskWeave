@@ -59,6 +59,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         thread_id: str | None = None,
         effort: str | None = None,
         carry_context: bool = False,
+        folder: str | None = None,
     ) -> str:
         """Start a long-running research job in the background.
 
@@ -89,6 +90,12 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         tracked files with git. The server operator sets the highest mode it will accept;
         a request above it is rejected before any job starts.
 
+        folder names the working folder the job runs in. Omit it (or pass "workspace") for
+        the server's workspace. list_providers shows each available folder under
+        "job_choices" > "folders", with the highest permission_mode that folder allows;
+        a mode above it is rejected before any job starts. You choose a folder by name; a
+        path is never accepted. The response's "folder" says where the job runs.
+
         provider defaults to the configured provider (Claude in this release).
         model (for example "claude-sonnet-5-5" or "claude-opus-5-5") and effort ("low",
         "medium", "high", "xhigh" or "max") are optional; the server operator decides which
@@ -107,6 +114,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                 provider=provider, model=model,
                 provider_options=provider_options, attachments=attachments,
                 thread_id=thread_id, effort=effort, carry_context=carry_context,
+                folder=folder,
             )
             job["next"] = (
                 "Poll check_research_job(job_id), then call get_research_result(job_id). "

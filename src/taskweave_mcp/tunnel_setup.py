@@ -59,6 +59,8 @@ def launcher_text(
     workspace: str | None = None,
     jobs_dir: str | None = None,
     claude_bin: str | None = None,
+    data_dirs: str | None = None,
+    folders: str | None = None,
     max_permission_mode: str = "read_only",
     max_concurrent: int = 1,
     timeout_seconds: int = 1800,
@@ -98,6 +100,16 @@ def launcher_text(
         ]
         if claude_bin:
             lines += [f'set "TASKWEAVE_CLAUDE_BIN={_batch_value("The Claude CLI path", claude_bin)}"']
+        if data_dirs:
+            lines += [
+                "rem Extra folders read_only jobs may read (never writable).",
+                f'set "TASKWEAVE_DATA_DIRS={_batch_value("The data folders", data_dirs)}"',
+            ]
+        if folders:
+            lines += [
+                "rem Named working folders, each as name|highest mode|path. A job picks one by name.",
+                f'set "TASKWEAVE_FOLDERS={_batch_value("The working folders", folders)}"',
+            ]
         lines += [
             "rem Highest mode any caller may request. Keep read_only until you trust every caller.",
             f'set "TASKWEAVE_MAX_PERMISSION_MODE={max_permission_mode}"',

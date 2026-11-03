@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, cancel_requests, notify, permissions, report_artifacts, runner, settings
+from . import config as cfg
 from .artifacts import ArtifactError, ArtifactStore
 from .attachments import AttachmentError, AttachmentStore, coerce_requests
 from .config import EFFORTS, Config, valid_model_name
@@ -598,6 +599,25 @@ class JobManager:
             return permissions.parse_mode(meta["permission_mode"])
         return permissions.READ_WRITE if meta.get("mode") == "read_write" else permissions.READ_ONLY
 
+    def _named_folder(self, name: object, mode: str) -> cfg.NamedFolder | None:
+        """The working folder a job asked for, or None for the workspace. The name must be one the
+        operator listed and the mode must not exceed that folder's own highest mode; a prompt can
+        never supply a path."""
+        if name is None or name == cfg.WORKSPACE_FOLDER:
+            return None
+        found = next((f for f in self.config.folders if isinstance(name, str) and f.name == name), None)
+        if found is None:
+            known = ", ".join([cfg.WORKSPACE_FOLDER, *(f.name for f in self.config.folders)])
+            raise JobError(f"Unknown folder. Choose one of: {known}.", code="unknown_folder")
+        try:
+            permissions.check_allowed(mode, found.max_mode)
+        except permissions.ModeError:
+            raise JobError(
+                f"Folder {found.name!r} allows at most {found.max_mode!r}; permission_mode {mode!r} was asked.",
+                code="permission_mode_rejected",
+            ) from None
+        return found
+
     def _data_dirs(self, mode: str, provider) -> tuple[Path, ...]:
         """The data folders a job gets: all of them for a read_only job on a provider that can
         keep them read-only, otherwise none. Taken from the settings at launch, like the
@@ -615,6 +635,14 @@ class JobManager:
             mode = self._job_mode(meta)
             # Re-checked at launch: the ceiling may have been lowered since the job was queued.
             permissions.check_allowed(mode, self.config.max_permission_mode)
+            workdir = None
+            if meta.get("folder"):
+                try:  # the folder list or its mode may have changed since the job was queued
+                    named = self._named_folder(meta["folder"], mode)
+                except JobError as exc:
+                    self._finish(job_id, FAILED, reason="permission_mode_rejected", error=str(exc))
+                    return
+                workdir = named.path if named else None
             provider = self._provider_for(meta)
             prompt = self._file(job_id, "prompt.txt").read_text(encoding="utf-8")
             data_dirs = self._data_dirs(mode, provider)
@@ -645,6 +673,7 @@ class JobManager:
                 fallback_model=meta.get("fallback_model") if valid_model_name(meta.get("fallback_model")) else None,
                 data_dirs=data_dirs,
                 tool_free=meta.get("tool_free") is True,
+                workdir=workdir,
             )
             provider.validate(request, self.config)
         except permissions.ModeError as exc:
@@ -1251,14 +1280,18 @@ class JobManager:
         carry_context: bool = False,
         tool_free: bool = False,
         max_cost_usd: float | None = None,
+        folder: str | None = None,
     ) -> dict[str, Any]:
         """Queue a job. ``tool_free`` and ``max_cost_usd`` are for the first-run test task only
-        (see onboarding); the MCP tools never pass them. ``max_cost_usd`` replaces the profile's cap."""
+        (see onboarding); the MCP tools never pass them. ``max_cost_usd`` replaces the profile's cap.
+        ``folder`` names one of the operator's working folders (``Config.folders``); None or
+        ``workspace`` means the configured workspace."""
         try:  # validated before anything is created or launched
             mode = permissions.parse_mode(permission_mode)
             permissions.check_allowed(mode, self.config.max_permission_mode)
         except permissions.ModeError as exc:
             raise JobError(str(exc), code="permission_mode_rejected") from None
+        named_folder = self._named_folder(folder, mode)
         if thread_id is not None and not valid_job_id(thread_id):
             raise JobError("Invalid thread ID format.", code="invalid_thread_id")
         if not isinstance(prompt, str) or not prompt.strip():
@@ -1398,6 +1431,7 @@ class JobManager:
                     "carry_context_chars": carry_chars,
                     "carry_context_from_mode": carry_mode,
                     **({"tool_free": True} if tool_free else {}),
+                    **({"folder": named_folder.name} if named_folder else {}),
                 }
                 try:
                     self._save(job_id)
@@ -1420,6 +1454,7 @@ class JobManager:
             "turn": turn,
             "status": status,
             "permission_mode": mode,
+            "folder": named_folder.name if named_folder else cfg.WORKSPACE_FOLDER,
             "provider": provider_id,
             "model": request.model,
             "effort": request.effort,
@@ -1717,6 +1752,13 @@ class JobManager:
                 "efforts": list(policy["efforts"] or spec.effort_levels),
                 "default_effort": policy["default_effort"],
                 "max_cost_usd": policy["max_cost_usd"] if spec.enforces_cost_cap else None,
+                # Names and the highest mode of each folder; never a path.
+                "folders": [
+                    {"name": cfg.WORKSPACE_FOLDER, "max_permission_mode": self.config.max_permission_mode},
+                    *({"name": f.name, "max_permission_mode": min(
+                        f.max_mode, self.config.max_permission_mode, key=permissions.mode_rank)}
+                      for f in self.config.folders),
+                ],
             }
 
         return [

@@ -35,7 +35,7 @@ def test_a_ready_profile_passes_every_check(profile):
     report = run(profile)
     checks = by_id(report)
     assert report["overall"] == "ok", report
-    assert list(checks) == ["settings", "cli", "workspace", "data_dirs", "jobs_dir", "jobs"]
+    assert list(checks) == ["settings", "cli", "workspace", "data_dirs", "folders", "jobs_dir", "jobs"]
     assert checks["cli"]["summary"] == "Claude Code 9.9.9, signed in (fake)."
     assert checks["workspace"]["summary"] == "1 item at the top level."
     assert checks["jobs_dir"]["summary"] == "Exists and is writable."
