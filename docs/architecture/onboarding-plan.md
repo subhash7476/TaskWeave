@@ -61,7 +61,7 @@ A new subcommand builds a `JobManager` in its own process, runs one tiny job and
 2. **Read-only, whatever the profile says.** The permission mode is `min(profile cap, read_only)`.
 3. **Zero tools.** The prompt asks for a fixed reply and the job runs with the tool-free policy. If the policy cannot guarantee no tools for a mode, the test fails closed instead of running with tools.
 4. **Short hard timeout.** A small fixed limit (default 120 s), enforced by the watchdog and by the spawning route.
-5. **Cost cap.** A small `--max-budget-usd` set explicitly, and the page states that the test spends a few cents of model usage before the click.
+5. **Cost cap.** A small `--max-budget-usd` set explicitly ($0.50; $0.05 was too low, because creating Claude Code's prompt cache alone costs about $0.25 on a large model and the CLI then stops with `error_max_budget_usd`), and the page states the cap before the click.
 6. **Capped result.** The JSON carries status, the reply truncated to a few hundred characters, the redacted reason and the CLI version. No raw output, no host paths.
 7. **Throwaway folder.** A `onboarding-test` subfolder of the profile's jobs folder, outside the workspace, excluded from retention cleanup and from the Jobs list's counts, and removed when the test finishes unless it failed.
 8. **One at a time.** A second click while a test runs is refused.

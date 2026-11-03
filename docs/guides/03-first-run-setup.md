@@ -22,7 +22,7 @@ Use the control center's Setup page to choose folders, check the setup, run one 
 
 4. Fix every **fail**, then press **Check again**. The usual fixes are: sign in to Claude Code, set the Claude CLI path to the real `claude.exe`, create a missing workspace or jobs folder, or change the settings file path.
 
-5. Press **Next: test task**, then **Send the test task**. This sends one tiny read-only request with no tools to your signed-in Claude Code. It should end at **Ready: the agent answered the test task** in under a minute. It spends a few cents of model usage, capped at the amount shown on the page.
+5. Press **Next: test task**, then **Send the test task**. This sends one tiny read-only request with no tools to your signed-in Claude Code. It should end at **Ready: the agent answered the test task** in under a minute. It spends some model usage, capped at the amount shown on the page ($0.50). Even this one-line request can cost about $0.20 to $0.25, because Claude Code sends a large system prompt the first time.
 
 6. If the test fails, read the message. A sign-in problem shows Claude Code's own message; a missing or shim CLI shows the path problem. Nothing is installed or changed by the test itself. Run it again after the fix.
 
@@ -47,7 +47,9 @@ Use the control center's Setup page to choose folders, check the setup, run one 
 | The test fails with a model or cost message | Read the message. The test is capped; a model that is not allowed in the profile fails before it starts. |
 | The test says a test is already running | A second browser tab started one. Wait for the first to end. |
 | A folder check fails | Create the folder with **Create it for me**, or choose an existing folder. |
-| The Claude CLI path is a `.cmd` | Install the native Claude Code and choose its `claude.exe`; the `.cmd` shim cannot be used. |
+| The Claude CLI path is a `.cmd` | Claude Code was installed with npm. Install the native Claude Code (`irm https://claude.ai/install.ps1 \| iex` in PowerShell) and choose its `claude.exe`, usually `%USERPROFILE%\.local\bin\claude.exe`; the `.cmd` shim cannot be used. See [Before you install](01-before-you-install.md). |
+| The test fails with **The reply did not contain the expected text** on TaskWeave 0.2.0rc1 | Claude Code 2.1.317 and newer print their result in a shape 0.2.0rc1 does not read. Install a TaskWeave build that includes the fix, then send the test again. |
+| The test says the cost cap was reached | The test request cost more than its cap. Send it again once; if it fails again, continue to Connect and set a cheaper default model in Settings. |
 | You cannot pass the test today | Continue to the Connect step; the checks still tell you what to fix. Do not raise the permission mode to make the test pass. |
 
 ## Done when

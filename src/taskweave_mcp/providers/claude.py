@@ -9,6 +9,7 @@ provider-neutral entry point.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -195,8 +196,9 @@ class ClaudeProvider:
 
     def parse_output(self, raw: str) -> ProviderOutput:
         if stream_output.is_stream(raw):
-            # A streamed job: the result document is the last `result` line. A killed or truncated
-            # stream has none; its report is only the assistant text so far, never the raw events
+            # A streamed job, or the event array CLI 2.1.317 prints for `--output-format json` with
+            # `--restricted`: the result document is the last `result` event. A killed or truncated
+            # output has none; its report is only the assistant text so far, never the raw events
             # (the first one holds host paths and the user name).
             payload = stream_output.find_result(raw)
             if payload is None:
@@ -216,6 +218,8 @@ class ClaudeProvider:
         models = tuple(sorted(str(k) for k in usage)) if isinstance(usage, dict) else ()
         session_id = payload.get("session_id") if isinstance(payload.get("session_id"), str) else None
         is_error = bool(payload.get("is_error"))
+        if is_error and not report.strip():
+            report = _error_without_text(payload.get("subtype"))
         return ProviderOutput(
             report=report,
             models_used=models,
@@ -225,3 +229,18 @@ class ClaudeProvider:
             error_message=report if is_error else None,
             raw_metadata=payload,
         )
+
+
+_SUBTYPE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+def _error_without_text(subtype: Any) -> str:
+    """A readable report for an error result with no text of its own (the CLI's `subtype` names it)."""
+    if subtype == "error_max_budget_usd":
+        return ("Claude Code stopped because the job's cost cap was reached before it finished "
+                "(error_max_budget_usd). Raise the cost cap, or choose a cheaper model.")
+    if subtype == "error_max_turns":
+        return "Claude Code stopped because the job reached its turn limit (error_max_turns)."
+    if isinstance(subtype, str) and _SUBTYPE_RE.match(subtype):
+        return f"Claude Code reported an error without a message ({subtype})."
+    return "Claude Code reported an error without a message."

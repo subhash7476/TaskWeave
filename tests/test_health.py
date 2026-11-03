@@ -214,3 +214,13 @@ def test_endpoint_checks_the_environment(client, monkeypatch, tmp_path, fake_bin
     body = get(client).json()
     assert body["target"] == {"kind": "environment", "name": None}
     assert body["overall"] == "ok", body
+
+
+def test_an_npm_shim_gets_the_native_install_hint():
+    shim = ("Claude CLI resolves to a .cmd/.bat shim (C:/x/npm/claude.CMD). Windows would pass prompts "
+            "through cmd.exe. Point Claude CLI at the native claude.exe instead.")
+    check = health._cli_check({}, [shim])
+    assert check["status"] == health.FAIL
+    assert "install.ps1" in check["hint"] and "npm uninstall -g @anthropic-ai/claude-code" in check["hint"]
+    other = health._cli_check({}, ["Claude Code CLI not found on PATH."])
+    assert "install.ps1" not in other["hint"]

@@ -38,7 +38,9 @@ STARTER_PROFILE = "taskweave"  # the profile the installer writes and the wizard
 MARKER = "TASKWEAVE_TEST_OK"
 PROMPT = f"Reply with exactly {MARKER}. Do not use tools."
 DEFAULT_TIMEOUT = 120
-DEFAULT_MAX_COST_USD = 0.05
+# One tiny call creates Claude Code's prompt cache (about 30k tokens), which alone can cost about
+# $0.25 on a large model; a lower cap stops the CLI with error_max_budget_usd before it replies.
+DEFAULT_MAX_COST_USD = 0.50
 MAX_REPLY_CHARS = 300
 MAX_REASON_CHARS = 300
 RELAY_GRACE_SECONDS = 45  # the spawning route allows this much beyond the job's own timeout

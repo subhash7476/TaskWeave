@@ -15,6 +15,10 @@ Behavior is selected with environment variables:
   FAKE_CLAUDE_AUTH        "auth status" output: in (default) | out | missing (no such command)
   FAKE_CLAUDE_STREAM_HOLD seconds to wait before the result event when --output-format stream-json is used
                           (default 0); the events before it are printed (and flushed) first
+  FAKE_CLAUDE_EVENT_ARRAY "1": with --output-format json and --restricted, print every event and the
+                          result as one JSON array, as Claude Code 2.1.317 does
+  FAKE_CLAUDE_SUBTYPE     the result's subtype; with FAKE_CLAUDE_IS_ERROR=1 the result text is then
+                          empty (e.g. error_max_budget_usd)
 """
 
 import json
@@ -135,18 +139,20 @@ def main() -> int:
         for event in stream_events(text):
             print(json.dumps(event), flush=True)
         time.sleep(float(os.environ.get("FAKE_CLAUDE_STREAM_HOLD", "0")))
-    print(
-        json.dumps(
-            {
-                "type": "result",
-                "subtype": "success",
-                "is_error": is_error,
-                "result": "fake provider error" if is_error else text,
-                "session_id": "fake-session-id",
-                "modelUsage": {"fake-model": {"inputTokens": 1, "outputTokens": 1}},
-            }
-        )
-    )
+    subtype = os.environ.get("FAKE_CLAUDE_SUBTYPE")
+    result = {
+        "type": "result",
+        "subtype": subtype or "success",
+        "is_error": is_error,
+        "result": ("" if subtype else "fake provider error") if is_error else text,
+        "session_id": "fake-session-id",
+        "modelUsage": {"fake-model": {"inputTokens": 1, "outputTokens": 1}},
+    }
+    if (not streaming and os.environ.get("FAKE_CLAUDE_EVENT_ARRAY") == "1"
+            and "--restricted" in argv):
+        print(json.dumps([*stream_events(text), result]))
+    else:
+        print(json.dumps(result))
     return 0
 
 

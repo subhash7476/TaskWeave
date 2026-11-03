@@ -341,3 +341,90 @@ def test_without_the_setting_jobs_use_the_single_document(make_config):
         assert not m.get_result(job_id)["metadata"].get("stream_output")
     finally:
         m.close()
+
+
+# ---------------------------------------------------------------- the event array (CLI 2.1.317)
+#
+# Claude Code 2.1.317 prints `--output-format json` as one JSON array of every event when
+# `--restricted` is passed, which TaskWeave always does. The array carries the same host details as
+# a stream, so only the final `result` element may become the report.
+
+ARRAY = json.dumps([*stream_events("the report"), result_event()])
+
+
+def test_an_event_array_gives_the_same_result_as_the_plain_document():
+    out = ClaudeProvider().parse_output(ARRAY)
+    assert out.report == "the report" and out.envelope_success is True
+    assert out.session_id == "s-1" and out.models_used == ("m-1",)
+    assert_clean(out.report)
+
+
+def test_an_event_array_with_the_result_keys_in_any_order_is_found():
+    reordered = {"usage": {"iterations": [{"type": "message"}]}, "result": "late keys",
+                 "is_error": False, "type": "result", "session_id": "s-2"}
+    out = ClaudeProvider().parse_output(json.dumps([*stream_events("x"), reordered]))
+    assert out.report == "late keys" and out.envelope_success is True
+
+
+@pytest.mark.parametrize("raw", [
+    json.dumps(stream_events("x")),                               # finished without a result
+    json.dumps([*stream_events("x"), result_event()])[:-40],      # cut off inside the result
+    json.dumps(stream_events("x"))[:-1] + ',{"type":"assistant","mess',  # cut off inside an element
+    '[{"type":"system","subtype":"ini',                           # half-written first element
+    '[ {"type": "system", "cwd": "' + HOST_MARK,                   # spaced, half-written
+])
+def test_an_event_array_without_a_result_reports_only_safe_text(raw):
+    out = ClaudeProvider().parse_output(raw)
+    assert out.envelope_success is None
+    assert_clean(out.report)
+    assert_clean(json.dumps(out.raw_metadata or {}))
+
+
+def test_the_end_of_a_big_event_array_is_found_without_its_start():
+    filler = [{"type": "assistant", "message": {"content": [{"type": "text", "text": "y" * 100}]}}] * 50
+    text = json.dumps([*stream_events("x"), *filler, result_event("tail", usage={"a": {"b": [{"c": 1}]}})])
+    found = stream_output.find_result(text[len(text) // 2:])
+    assert found and found["result"] == "tail"
+
+
+def test_a_json_list_that_is_not_events_is_not_a_stream():
+    assert not stream_output.is_stream("[1, 2, 3]")
+    assert not stream_output.is_stream('["a"]')
+    assert stream_output.is_stream(ARRAY)
+
+
+def test_the_viewer_shows_an_event_array_only_as_safe_text(tmp_path):
+    job = tmp_path / "job"
+    job.mkdir()
+    (job / "stdout.txt").write_text(ARRAY, encoding="utf-8")
+    shown, _cut, _size, report, envelope = viewer.load_stdout(job)
+    assert report == "the report" and envelope and envelope["type"] == "result"
+    assert_clean(shown)
+    assert viewer.extract_report(ARRAY)[0] == "the report"
+
+
+def test_a_job_whose_cli_prints_an_event_array_returns_only_the_report(make_config, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_EVENT_ARRAY", "1")
+    monkeypatch.setenv("FAKE_CLAUDE_RESULT", "BRIDGE_JOB_OK")
+    m = JobManager(make_config(), poll_interval=0.05)
+    try:
+        job_id = m.submit("x")["job_id"]
+        assert wait_for(lambda: m.get_status(job_id)["status"] == "completed", 30)
+        result = m.get_result(job_id)
+        assert result["report"] == "BRIDGE_JOB_OK"
+        assert_clean(json.dumps(result))
+        stdout = (m.job_dir(job_id) / "stdout.txt").read_text(encoding="utf-8")
+        assert stdout.lstrip().startswith("[") and HOST_MARK in stdout  # the raw file stays on disk
+    finally:
+        m.close()
+
+
+def test_an_error_result_without_text_gets_a_readable_report():
+    budget = ClaudeProvider().parse_output(json.dumps(
+        result_event("", is_error=True, subtype="error_max_budget_usd")))
+    assert budget.envelope_success is False and "cost cap" in budget.report
+    assert "error_max_budget_usd" in budget.report
+    other = ClaudeProvider().parse_output(json.dumps(result_event("", is_error=True, subtype="error_x")))
+    assert "error_x" in other.report
+    odd = ClaudeProvider().parse_output(json.dumps(result_event("", is_error=True, subtype="<b>" * 30)))
+    assert "<b>" not in odd.report and odd.report

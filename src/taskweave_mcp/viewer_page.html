@@ -795,7 +795,7 @@ function wizPoll() {
 }
 function wizTest() {
   const sug = settingsData.onboarding, t = wiz.test, form = el("div", {class:"form"}, el("h2", {text:"Send a test task"}),
-    el("div", {class:"help", style:"color:var(--muted);margin-bottom:6px", text:`This sends one tiny read-only request with no tools to your signed-in coding agent and expects an exact reply. It spends a few cents of model usage (capped at $${sug.test_cost_usd}) and stops after ${sug.test_timeout_seconds} seconds.`}));
+    el("div", {class:"help", style:"color:var(--muted);margin-bottom:6px", text:`This sends one tiny read-only request with no tools to your signed-in coding agent and expects an exact reply. It spends some model usage, usually well under the cap of $${Number(sug.test_cost_usd).toFixed(2)}, and stops after ${sug.test_timeout_seconds} seconds.`}));
   const running = t && t.state === "running", done = t && t.state === "done", r = done ? t.result : null;
   if (running) form.append(el("div", {class:"banner", text:"Running the test… this usually takes under a minute."}));
   if (r && r.ok) form.append(el("div", {class:"banner ok"}, el("div", {text:"Ready: the agent answered the test task."}), r.cli_version ? el("div", {class:"help", text:"Coding CLI " + r.cli_version}) : null));
