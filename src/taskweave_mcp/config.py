@@ -688,23 +688,24 @@ def _resolve_cli(env: Mapping[str, str], spec: ProviderSpec, problems: list[str]
             problems.append(f"{name} not found on PATH. Install it and sign in, or set {setting}.")
         else:
             cli = found
-    if cli and os.name == "nt" and launchers.is_shim(cli):
-        if not spec.node_entry:
+    if cli and _is_windows() and launchers.is_shim(cli):
+        if launchers.resolve_npm_shim(cli, allow_node=spec.node_entry) is None:
+            reason = launchers.shim_problem(cli)
             problems.append(
-                f"{used} resolves to a .cmd/.bat shim ({cli}). Windows would pass prompts "
-                "through cmd.exe, which truncates multi-line prompts and allows command injection. "
-                + (f"Point {setting} at the native claude.exe instead. A .cmd here usually means "
-                   "Claude Code was installed with npm; the native installer provides claude.exe."
+                f"{used} resolves to a .cmd/.bat shim ({cli}) that TaskWeave cannot run without cmd.exe: "
+                f"{reason}. cmd.exe truncates multi-line prompts and allows command injection, so it is never used. "
+                + ("Reinstall Claude Code with npm (npm install -g @anthropic-ai/claude-code, without "
+                   "--ignore-scripts), or install the native claude.exe (irm https://claude.ai/install.ps1 | iex "
+                   f"in PowerShell) and point {setting} at it."
                    if spec.id == "claude"
                    else f"Point {setting} at the CLI's executable instead.")
             )
-        elif launchers.resolve_npm_shim(cli) is None:
-            problems.append(
-                f"{used} resolves to a .cmd/.bat shim ({cli}) whose Node entry point could not be "
-                "found. TaskWeave never runs CLIs through cmd.exe; point "
-                f"{setting} at the CLI's .js entry point instead."
-            )
     return cli
+
+
+def _is_windows() -> bool:
+    """Where .cmd shims exist (a function, so tests can check the Windows rules on any system)."""
+    return os.name == "nt"
 
 
 def load_config(env: Mapping[str, str] | None = None) -> Config:

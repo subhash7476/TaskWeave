@@ -32,10 +32,11 @@ RECENT = timedelta(hours=24)
 
 
 NATIVE_CLAUDE_HINT = (
-    "This is Claude Code installed with npm. Install the native Claude Code in PowerShell with "
-    "irm https://claude.ai/install.ps1 | iex (it puts claude.exe in %USERPROFILE%\\.local\\bin), "
-    "then set the Claude CLI path in Settings to that claude.exe. You can then remove the npm copy "
-    "with npm uninstall -g @anthropic-ai/claude-code."
+    "This is Claude Code installed with npm, and its claude.exe is missing. Reinstall it with "
+    "npm install -g @anthropic-ai/claude-code (without --ignore-scripts), or install the native Claude Code "
+    "in PowerShell with irm https://claude.ai/install.ps1 | iex (it puts claude.exe in "
+    "%USERPROFILE%\\.local\\bin) and set the Claude CLI path in Settings to that claude.exe; you can then "
+    "remove the npm copy with npm uninstall -g @anthropic-ai/claude-code."
 )
 
 

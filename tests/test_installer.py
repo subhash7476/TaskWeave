@@ -153,7 +153,7 @@ def test_verify_wheel_accepts_a_match_rejects_a_mismatch_and_says_when_it_cannot
 def test_claude_notes_cover_missing_shim_and_native():
     assert "not found" in ti.claude_notes(which=lambda name: None)[0]
     shim = ti.claude_notes(which=lambda name: r"C:\npm\claude.CMD", windows=True)
-    assert "shim" in shim[0] and "claude.exe" in shim[0]
+    assert "shim" in shim[0] and "claude.exe" in shim[0] and "That is fine" in shim[0]
     assert ti.claude_notes(which=lambda name: r"C:\tools\claude.exe", windows=True) == []
     assert ti.claude_notes(which=lambda name: "/usr/local/bin/claude", windows=False) == []
 

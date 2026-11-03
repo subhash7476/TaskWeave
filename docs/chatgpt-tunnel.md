@@ -18,7 +18,7 @@ These steps were tested on Windows 11 with tunnel-client 0.0.17 and 0.0.18. Vers
 ## Prerequisites
 
 - **TaskWeave** installed in its own virtual environment (see [Install](../README.md#install)). This guide uses `C:\TaskWeave\venv`.
-- **Claude Code** installed and signed in, as the native `claude.exe` (not a `.cmd` shim). `claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."` prints `BRIDGE_JOB_OK`.
+- **Claude Code** installed and signed in (the native installer or npm; for npm, TaskWeave runs the `claude.exe` behind `claude.cmd`). `claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."` prints `BRIDGE_JOB_OK`.
 - **The OpenAI tunnel client** (`tunnel-client.exe`). Step 3a shows which file to download and where to put it.
 - **On the OpenAI Platform (organization settings):** a tunnel, whose **tunnel ID** you can see in Tunnels management, and a **runtime API key** for the tunnel client. Running the tunnel client and selecting the tunnel in ChatGPT need the *Tunnels Read + Use* permissions; creating or editing a tunnel needs *Tunnels Read + Manage*. An organization owner or RBAC administrator grants these. A new role can take up to 30 minutes to take effect.
 - **In ChatGPT:** a plan and workspace in which you are allowed to add custom MCP servers. Which plans offer this, and whether a workspace admin has to allow it, is decided by OpenAI and your admin; check the official guide. The tunnel must be associated with that ChatGPT workspace, not only with a Platform organization.

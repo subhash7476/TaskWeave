@@ -430,9 +430,10 @@ def claude_notes(which=shutil.which, windows: bool | None = None) -> list[str]:
         return ["Claude Code was not found on PATH. TaskWeave uses your own Claude Code, so install it from "
                 "https://www.anthropic.com/claude-code and sign in by running `claude` once. " + check]
     if (os.name == "nt" if windows is None else windows) and found.lower().endswith(SHIM_SUFFIXES):
-        return [f"`claude` on PATH is a script shim ({found}). TaskWeave needs the native claude.exe and "
-                "refuses shims. Install Claude Code from https://www.anthropic.com/claude-code, then set the "
-                "Claude CLI path in the control center's Settings to the real claude.exe. " + check]
+        # TaskWeave runs the claude.exe that npm's claude.cmd starts (never the .cmd); doctor checks it is there.
+        return [f"`claude` on PATH is npm's script shim ({found}). That is fine: TaskWeave runs the claude.exe it "
+                "starts, never the shim itself. If doctor says that claude.exe is missing, reinstall with "
+                "`npm install -g @anthropic-ai/claude-code` (without --ignore-scripts). " + check]
     return []
 
 

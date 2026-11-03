@@ -35,7 +35,7 @@ class ClaudeProvider:
         id="claude",
         display_name="Claude Code",
         bin_names=("claude",),
-        node_entry=False,  # the native claude.exe exists; a .cmd shim is refused
+        node_entry=False,  # never node <script>; an npm claude.cmd runs the claude.exe it points to (launchers)
         env_keep_prefixes=("ANTHROPIC_", "CLAUDE_CODE_"),
         effort_levels=EFFORTS,
         enforces_cost_cap=True,  # --max-budget-usd

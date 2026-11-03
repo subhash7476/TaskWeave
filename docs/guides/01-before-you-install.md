@@ -33,20 +33,14 @@ Make sure the three things TaskWeave depends on are ready before you run the ins
 
    You should see a version line. If the command is not found, install Claude Code from <https://www.anthropic.com/claude-code>, then open a new terminal so the command is found.
 
-   **Windows: use the native installer, not npm.** Claude Code can be installed two ways, and TaskWeave works with only one of them on Windows:
+   **Windows: either install works.** Claude Code can be installed two ways:
 
    | Installed with | What `claude` is | Works with TaskWeave |
    |---|---|---|
    | The native installer: `irm https://claude.ai/install.ps1 \| iex` in PowerShell | `claude.exe`, usually in `%USERPROFILE%\.local\bin` | Yes |
-   | npm: `npm install -g @anthropic-ai/claude-code` | `claude.cmd`, a script in `%APPDATA%\npm` that runs Node through `cmd.exe` | No |
+   | npm: `npm install -g @anthropic-ai/claude-code` | `claude.cmd` in `%APPDATA%\npm`, which starts the `claude.exe` npm put in its `node_modules` folder | Yes: TaskWeave runs that `claude.exe` directly, never the `.cmd` |
 
-   TaskWeave refuses the `.cmd` because `cmd.exe` cuts multi-line prompts short and lets prompt text run as commands. Check which one you have:
-
-   ```text
-   where.exe claude
-   ```
-
-   If the only line ends in `claude.cmd`, run the native installer above, open a new terminal, and run `where.exe claude` again until a line ends in `claude.exe`. When both are listed, `claude` in a terminal may still run the npm copy; TaskWeave uses the `claude.exe` path you give it in the profile. You can remove the npm copy with `npm uninstall -g @anthropic-ai/claude-code`, after the native one works. Both copies share the same sign-in. On macOS and Linux either install works.
+   TaskWeave never runs a `.cmd` file, because `cmd.exe` cuts multi-line prompts short and lets prompt text run as commands. For an npm install it reads which `claude.exe` the `.cmd` starts and runs that instead. If npm was told to skip install scripts (`--ignore-scripts`), that `claude.exe` is missing; the checks then say so, and reinstalling with npm or using the native installer fixes it. On macOS and Linux either install works too.
 
 4. Prove that Claude Code is signed in. Run this one-line task:
 
@@ -78,8 +72,8 @@ Make sure the three things TaskWeave depends on are ready before you run the ins
 | `python` is not found after installing | Close and reopen the terminal. If it still fails, the PATH was not updated; reinstall Python with the PATH option. |
 | `claude` is not found | Install Claude Code from the official page, then open a new terminal. If it is installed, the command may be in a folder that is not on PATH; set the Claude CLI path in the TaskWeave profile later. |
 | The one-line task asks you to sign in | Run `claude` once and finish the sign-in. Then run the one-line task again. |
-| The one-line task prints something else | Read the message. A `.cmd` shim on Windows is not the native `claude.exe`; install the native CLI, or set the Claude CLI path in the profile. |
-| `where.exe claude` lists only `...\npm\claude.cmd` | Claude Code was installed with npm. Run `irm https://claude.ai/install.ps1 \| iex` in PowerShell, open a new terminal, and check again. |
+| The one-line task prints something else | Read the message. If it says the native binary is not installed, Claude Code was installed with npm while install scripts were skipped; run `npm install -g @anthropic-ai/claude-code` again, or use the native installer. |
+| The checks say the `claude.exe` behind `claude.cmd` is missing | npm skipped Claude Code's install script. Run `npm install -g @anthropic-ai/claude-code` again without `--ignore-scripts`, or run `irm https://claude.ai/install.ps1 \| iex` in PowerShell. |
 | The releases page does not open | Check the internet connection, or ask whether a company proxy blocks GitHub. |
 | Windows warns about the download | For a file from the TaskWeave releases page, choose **More info**, then **Run anyway**. |
 
