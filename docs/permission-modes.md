@@ -41,7 +41,7 @@ that mode is not offered for it.
 
 | Flag | Effect (verified) |
 |---|---|
-| `--restricted` | File tools refuse paths outside the working directory, including through symlinks/junctions; user, project and local settings files are ignored (a repository cannot plant hooks or permission rules); writes to `.git/` and `.claude/` are refused. |
+| `--restricted` | File tools refuse paths outside the working directory, including through symlinks/junctions; user, project and local settings files are ignored (a repository cannot plant hooks or permission rules); writes to `.git/` and `.claude/` are refused. With CLI 2.1.317 it also makes `--output-format json` print one JSON array of every event instead of the single result document; TaskWeave takes only the final `result` element. |
 | `--strict-mcp-config` | No MCP servers load. Without it, `--tools Read,Glob,Grep` still left **117 MCP tools** (Gmail, Docs, ...) loaded on this machine. The earlier read-only configuration had this gap. |
 | `--permission-mode dontAsk` + `--permission-prompts none` | Unlisted tools and commands are denied; nothing can prompt. |
 | `--tools <list>` | Only these built-in tools exist for the session (and its sub-agents). |

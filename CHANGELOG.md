@@ -2,6 +2,18 @@
 
 All notable changes to TaskWeave. Releases are private GitHub Releases; TaskWeave is not published to PyPI.
 
+## Unreleased
+
+### Fixed
+
+- Claude Code 2.1.317 prints `--output-format json` as one JSON array of every session event when `--restricted` is passed. TaskWeave now takes only the final `result` element, in jobs, the viewer and the setup test, and never returns the other events (they hold host paths, the user name and tool output). Before this fix every job's report was the raw array, cut short, and the setup test failed with *The reply did not contain the expected text*.
+- An error result with no text of its own (for example `error_max_budget_usd`) now has a readable report naming the cause, instead of an empty one.
+- The setup test's cost cap is $0.50 instead of $0.05. Creating Claude Code's prompt cache alone can cost about $0.25 on a large model, so $0.05 stopped the CLI before it replied.
+
+### Docs
+
+- Windows: the guides, the README and `taskweave doctor` now explain that an npm install of Claude Code gives a `claude.cmd` shim TaskWeave refuses, how to install the native `claude.exe` (`irm https://claude.ai/install.ps1 | iex`), how to check with `where.exe claude`, and how to remove the npm copy.
+
 ## 0.2.0 (2026-11-03)
 
 The first release with a browser installer, user guides and a Claude Desktop button. The release candidate for this version is `0.2.0rc1`; the final release carries the same files plus the version string and, at most, README and guide edits.

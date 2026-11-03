@@ -7,6 +7,10 @@ job runs. Three things are needed from that file:
 * a live tail for the control center;
 * a view of the raw file for the viewer.
 
+The same events also arrive as one JSON *array* (``[{...}, {...}]``) instead of JSON lines: Claude
+Code 2.1.317 prints that for ``--output-format json`` when ``--restricted`` is passed (or verbose is
+on), which TaskWeave always does. Everything below treats both shapes as an event list.
+
 The stream carries more than the report. Its first event (`system/init`) holds the workspace path,
 the home folder, the user name and plugin lists; `user` events hold tool results (file contents);
 `thinking` blocks hold reasoning. None of that may be shown, so the tail and the raw view keep only
@@ -40,9 +44,47 @@ def _event(line: str) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def is_stream(text: str) -> bool:
-    """True when the text is JSON lines (a stream) rather than one JSON document."""
+MAX_RESULT_CANDIDATES = 5_000  # `{` positions tried when the start of an array is not available
+_DECODER = json.JSONDecoder()
+
+
+def _array_events(text: str) -> list[dict[str, Any]]:
+    """The events of a JSON array document, complete or cut off (a killed job, a truncated read).
+
+    Elements are decoded one by one, so a cut-off array still yields every element before the cut.
+    """
+    events: list[dict[str, Any]] = []
     stripped = text.lstrip()
+    if not stripped.startswith("["):
+        return events
+    pos, end = 1, len(stripped)
+    while pos < end:
+        while pos < end and stripped[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= end or stripped[pos] != "{":
+            break
+        try:
+            value, pos = _DECODER.raw_decode(stripped, pos)
+        except (json.JSONDecodeError, ValueError):
+            break
+        if isinstance(value, dict):
+            events.append(value)
+    return events
+
+
+def _is_array(text: str) -> bool:
+    return text.lstrip().startswith("[")
+
+
+def is_stream(text: str) -> bool:
+    """True when the text is a list of events (JSON lines or a JSON array) rather than one document."""
+    stripped = text.lstrip()
+    if stripped.startswith("["):
+        # Even a half-written first element (the init event) must not be shown raw.
+        if re.match(r'\[\s*\{\s*"type"\s*:\s*"system"', stripped):
+            return True
+        events = _array_events(stripped)
+        return bool(events) and isinstance(events[0].get("type"), str)
     if not stripped.startswith("{"):
         return False
     if stripped.startswith('{"type":"system"'):
@@ -54,13 +96,56 @@ def is_stream(text: str) -> bool:
     return not (single_line and event["type"] == "result")  # that is the plain, non-streaming document
 
 
+def events(text: str) -> list[dict[str, Any]]:
+    """Every complete event of a stream or event array, in order."""
+    if _is_array(text):
+        return _array_events(text)
+    return [e for e in (_event(line) for line in text.splitlines()) if e is not None]
+
+
+def _result_in_array_tail(text: str) -> dict[str, Any] | None:
+    """The last top-level `result` element of an array whose start was not read (the end of a big file).
+
+    The last element ends just before the closing `]`. Positions of `{` are tried from the end; the
+    first one that decodes to an object ending exactly there is that element.
+    """
+    stripped = text.rstrip()
+    if not stripped.endswith("]"):
+        return None
+    last = stripped.rstrip("]").rstrip()
+    if not last.endswith("}"):
+        return None
+    target = len(last)
+    pos, tried = target, 0
+    while tried < MAX_RESULT_CANDIDATES:
+        pos = stripped.rfind("{", 0, pos)
+        if pos < 0:
+            return None
+        tried += 1
+        try:
+            value, stop = _DECODER.raw_decode(stripped, pos)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if stop == target:
+            return value if isinstance(value, dict) and value.get("type") == "result" else None
+    return None
+
+
 def find_result(text: str) -> dict[str, Any] | None:
-    """The last `result` event of a stream, or None (killed job, truncated file, not a stream)."""
+    """The last `result` event of a stream or event array, or None (killed job, truncated file, not a stream).
+
+    `text` may also be the end of a big file read without its start: a JSON-lines stream then starts
+    in the middle of a line, and an event array has lost its opening `[`.
+    """
+    if _is_array(text):
+        for event in reversed(_array_events(text)):
+            if event.get("type") == "result":
+                return event
     for line in reversed(text.splitlines()):
         event = _event(line)
         if event is not None and event.get("type") == "result":
             return event
-    return None
+    return _result_in_array_tail(text)
 
 
 def items_from_event(event: dict[str, Any]) -> list[dict[str, str]]:
@@ -87,12 +172,9 @@ def items_from_event(event: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def safe_view(text: str) -> str:
-    """The viewer's raw view of a stream: the tail items as lines, never the raw events."""
+    """The viewer's raw view of a stream or event array: the tail items as lines, never the raw events."""
     lines: list[str] = []
-    for raw_line in text.splitlines():
-        event = _event(raw_line)
-        if event is None:
-            continue
+    for event in events(text):
         for item in items_from_event(event):
             lines.append(item["text"] if item["kind"] == "text" else f"[tool: {item['name']}]")
     return "\n".join(lines)

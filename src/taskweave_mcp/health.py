@@ -31,6 +31,14 @@ RECENT = timedelta(hours=24)
 
 
 
+NATIVE_CLAUDE_HINT = (
+    "This is Claude Code installed with npm. Install the native Claude Code in PowerShell with "
+    "irm https://claude.ai/install.ps1 | iex (it puts claude.exe in %USERPROFILE%\\.local\\bin), "
+    "then set the Claude CLI path in Settings to that claude.exe. You can then remove the npm copy "
+    "with npm uninstall -g @anthropic-ai/claude-code."
+)
+
+
 def _cli_id(provider_id: str) -> str:
     return "cli" if provider_id == "claude" else f"cli_{provider_id}"
 
@@ -148,6 +156,8 @@ def _cli_check(env: Mapping[str, str], problems: list[str], provider: Provider |
     field = settings.field_by_key().get("claude_bin" if spec.id == "claude" else f"{spec.id}_bin")
     setup_hint = f"Install {name} and sign in, or set the {field.label if field else title} path in Settings."
     path = _find_cli(env, spec.id)
+    if spec.id == "claude" and problems and ".cmd/.bat shim" in problems[0]:
+        setup_hint = NATIVE_CLAUDE_HINT
     if problems:
         return _check(check_id, title, FAIL, problems[0], problems[1:] + ([f"Found: {path}"] if path else []),
                       setup_hint)

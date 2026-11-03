@@ -631,7 +631,9 @@ def _resolve_cli(env: Mapping[str, str], spec: ProviderSpec, problems: list[str]
             problems.append(
                 f"{used} resolves to a .cmd/.bat shim ({cli}). Windows would pass prompts "
                 "through cmd.exe, which truncates multi-line prompts and allows command injection. "
-                + (f"Point {setting} at the native claude.exe instead." if spec.id == "claude"
+                + (f"Point {setting} at the native claude.exe instead. A .cmd here usually means "
+                   "Claude Code was installed with npm; the native installer provides claude.exe."
+                   if spec.id == "claude"
                    else f"Point {setting} at the CLI's executable instead.")
             )
         elif launchers.resolve_npm_shim(cli) is None:

@@ -84,7 +84,7 @@ def test_run_test_passes_with_the_expected_reply_and_cleans_up(tmp_path, workspa
     argv = seen["argv"]
     assert argv[argv.index("--tools") + 1] == ""  # no tool exists
     assert "--allowedTools" not in argv and "--disallowedTools" not in argv
-    assert argv[argv.index("--max-budget-usd") + 1] == "0.05"  # explicit cost cap
+    assert argv[argv.index("--max-budget-usd") + 1] == "0.5"  # explicit cost cap
     assert "--model" not in argv and "--effort" not in argv and "--fallback-model" not in argv
     assert not any(a.startswith("--add-dir") for a in argv)
     assert seen["cwd"].endswith("workspace")
@@ -480,3 +480,17 @@ def test_taskweave_control_can_open_the_setup_page(tmp_path, monkeypatch, flag, 
     argv = ["--config", str(tmp_path / "t.toml"), "--jobs-dir", str(tmp_path), "--port", "18766", *flag]
     assert control.main(argv) == 0
     assert opened == ["http://127.0.0.1:18766/" + suffix]
+
+
+def test_run_test_passes_when_the_cli_prints_an_event_array(tmp_path, workspace, fake_bin, passing, monkeypatch):
+    """Claude Code 2.1.317 prints every event as one JSON array with --restricted."""
+    monkeypatch.setenv("FAKE_CLAUDE_EVENT_ARRAY", "1")
+    result = onboarding.run_test(workspace, tmp_path / "jobs", fake_bin, timeout=30)
+    assert result["ok"] is True and result["reply"] == onboarding.MARKER
+
+
+def test_run_test_names_the_cost_cap_when_the_budget_runs_out(tmp_path, workspace, fake_bin, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_IS_ERROR", "1")
+    monkeypatch.setenv("FAKE_CLAUDE_SUBTYPE", "error_max_budget_usd")
+    result = onboarding.run_test(workspace, tmp_path / "jobs", fake_bin, timeout=30)
+    assert result["ok"] is False and "cost cap" in result["reason"]
