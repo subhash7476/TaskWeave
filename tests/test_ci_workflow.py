@@ -25,6 +25,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 README = (ROOT / "README.md").read_text(encoding="utf-8")
+MAINTAINERS = (ROOT / "docs" / "maintainers" / "releasing.md").read_text(encoding="utf-8")  # review item 2.2
 CLAUDE_MD = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
 PYPROJECT = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 STALE = re.compile(r"claude[-_ ]research[-_ ]bridge|CLAUDE_BRIDGE|MODEL_CLI", re.I)
@@ -241,14 +242,14 @@ def test_plain_file_hygiene():
 
 
 def test_readme_describes_what_ci_does():
-    section = README.split("## Releasing (maintainer)", 1)[1]
+    section = MAINTAINERS.split("# Releasing (maintainer)", 1)[1]
     for phrase in ("Run workflow", "scripts/check_dist.py", "clean environment", "Python 3.10 and 3.13",
                    "one Ubuntu job", "only when started by hand", "Windows", "macOS"):
         assert phrase in section, phrase
 
 
 def test_docs_no_longer_promise_automatic_github_runs():
-    for text in (README, CLAUDE_MD):
+    for text in (README, MAINTAINERS, CLAUDE_MD):
         assert "Windows/macOS/Linux matrix in GitHub Actions" not in text
         assert "runs on pushes to `main`" not in text
         assert "Run `pytest` on Windows, macOS and Linux (CI)" not in text

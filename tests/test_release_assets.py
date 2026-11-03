@@ -6,7 +6,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-README = (ROOT / "README.md").read_text(encoding="utf-8")
+# The release steps moved from the README to docs/maintainers/releasing.md (review item 2.2).
+README = (ROOT / "docs" / "maintainers" / "releasing.md").read_text(encoding="utf-8")
 
 
 def load(name):

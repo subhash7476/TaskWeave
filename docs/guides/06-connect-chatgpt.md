@@ -104,7 +104,7 @@ tunnel-client --version
 | What you see | What to do |
 |---|---|
 | The launcher proof fails | Run it again and read the message. Extra output on stdout is the usual cause; the launcher must print only the protocol. |
-| The tunnel client is newer than the checked versions | Continue; the page says which version was checked. If a command fails, use the manual steps in the README. |
+| The tunnel client is newer than the checked versions | Continue; the page says which version was checked. If a command fails, use the manual steps in [the ChatGPT walkthrough](../chatgpt-tunnel.md). |
 | No option to add a custom MCP server | Your plan or workspace does not allow it, or an administrator has not enabled it. See [Prepare ChatGPT on OpenAI](05-prepare-chatgpt-on-openai.md). |
 | Your tunnel is not in the list | The tunnel is associated with another workspace or organization, or the role has not taken effect. Wait up to 30 minutes, then check again. |
 | `Tunnels access required` | Ask for **Tunnels Read + Use**; confirm the Platform organization. |

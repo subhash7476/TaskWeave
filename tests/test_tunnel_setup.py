@@ -258,7 +258,7 @@ def test_the_manifest_the_stub_and_the_readme_agree():
     stub = (ROOT / "tests" / "fake_tunnel_client.py").read_text(encoding="utf-8")
     default = re.search(r'DEFAULT_VERSION = "([^"]+)"', stub).group(1)
     assert verified_manifest.assess(default)["verified"] is True
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    readme = (ROOT / "docs" / "chatgpt-tunnel.md").read_text(encoding="utf-8")  # moved from the README (item 2.2)
     for version in verified_manifest.VERIFIED_VERSIONS:
         assert version in readme, f"the README does not mention verified tunnel-client {version}"
     newest_in_readme = max(

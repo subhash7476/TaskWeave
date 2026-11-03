@@ -129,13 +129,18 @@ def test_startup_errors_use_the_new_names(tmp_path, workspace, fake_bin):
 # ------------------------------------------------------------------ README
 
 README = (ROOT / "README.md").read_text(encoding="utf-8")
+# Review item 2.2 moved the ChatGPT walkthrough and the maintainer sections out of the README; their
+# commands are still copied by people, so the README checks below cover them as well.
+CHATGPT = (ROOT / "docs" / "chatgpt-tunnel.md").read_text(encoding="utf-8")
+MAINTAINERS = (ROOT / "docs" / "maintainers" / "releasing.md").read_text(encoding="utf-8")
+REFERENCE = "\n".join((README, CHATGPT, MAINTAINERS))
 UPGRADING = "Upgrading from claude-research-bridge"
 
 
 def readme_code_blocks():
-    """(section heading, fenced block text) for every fenced block in the README."""
+    """(section heading, fenced block text) for every fenced block in the README and its two split-off pages."""
     heading, fence, lines, blocks = "", False, [], []
-    for line in README.splitlines():
+    for line in REFERENCE.splitlines():
         if line.startswith("```"):
             if fence:
                 blocks.append((heading, "\n".join(lines)))
@@ -175,7 +180,7 @@ def test_readme_install_and_run_commands():
     assert "-m pip install /path/to/taskweave_mcp-" in install
     assert "uvx --from . taskweave --help" in install
     for command in ("taskweave --transport http", "taskweave-viewer --jobs-dir", "taskweave --transport stdio"):
-        assert command in README, command
+        assert command in REFERENCE, command
 
 
 def test_readme_claude_desktop_snippet_is_valid_and_current():
@@ -204,7 +209,7 @@ def test_windows_launcher_template_matches_the_readme():
 
 
 def test_readme_tunnel_profile_uses_forward_slashes_and_no_literal_secrets():
-    section = README.split("## Connect TaskWeave to ChatGPT", 1)[1].split("\n## ", 1)[0]
+    section = CHATGPT
     profile = next(b for h, b in readme_code_blocks() if "mcp:\n  commands:" in b)
     assert 'api_key: "env:CONTROL_PLANE_API_KEY"' in profile
     assert 'tunnel_id: "tunnel_<your-tunnel-id>"' in profile
@@ -212,14 +217,14 @@ def test_readme_tunnel_profile_uses_forward_slashes_and_no_literal_secrets():
     assert 'listen_addr: "127.0.0.1:' in profile
     assert "\\" not in profile
     assert not re.search(
-        r"tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}", README
+        r"tunnel_([a-z0-9]{4}_)?[a-z0-9]{32}|sk-(proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{40,}", REFERENCE
     )
     assert "does **not** create anything in ChatGPT" in section
 
 
 def test_readme_tunnel_guide_covers_a_new_machine_start_to_finish():
     # A new machine needs: which download, where profiles live, how to run, and how to see it is ready.
-    section = README.split("## Connect TaskWeave to ChatGPT", 1)[1].split("\n## ", 1)[0]
+    section = CHATGPT
     for needed in (
         "tunnel-client-v<version>-windows-amd64.zip",
         r"%APPDATA%\tunnel-client\<name>.yaml",
@@ -247,26 +252,26 @@ def test_readme_has_an_upgrading_section_covering_every_old_name():
 
 
 def test_readme_names_the_version_file_the_release_steps_depend_on():
-    assert "src/taskweave_mcp/__init__.py" in README
-    assert "src/claude_research_bridge/__init__.py" not in README
+    assert "src/taskweave_mcp/__init__.py" in MAINTAINERS
+    assert "src/claude_research_bridge/__init__.py" not in REFERENCE
 
 
 def test_every_file_path_the_readme_mentions_exists():
     # Paths in `code spans` and in (markdown link targets).
-    mentioned = set(re.findall(r"[`(]((?:src|tests|scripts|docs)/[\w./-]+\.(?:py|md|html))[`)]", README))
+    mentioned = set(re.findall(r"[`(]((?:src|tests|scripts|docs)/[\w./-]+\.(?:py|md|html))[`)]", REFERENCE))
     assert {"scripts/check_dist.py", "scripts/smoke_installed.py", "docs/permission-modes.md"} <= mentioned
     missing = sorted(p for p in mentioned if not (ROOT / p).exists())
     assert not missing, f"README mentions files that do not exist: {missing}"
 
 
 def test_readme_release_steps_use_private_github_releases_not_pypi():
-    section = README.split("## Releasing (maintainer)", 1)[1].split("\n## ", 1)[0]
+    section = MAINTAINERS.split("# Releasing (maintainer)", 1)[1].split("\n# ", 1)[0]
     assert "private GitHub Releases" in section and "not** published to PyPI" in section
     assert "gh release create vX.Y.Z" in section and "--verify-tag" in section
     assert "git push origin vX.Y.Z" in section  # push only the release tag, never --tags
     assert "If a release turns out to be bad" in section
     for publish_step in ("twine upload", "testpypi", "pypi.org"):
-        assert publish_step not in README.lower(), publish_step
+        assert publish_step not in REFERENCE.lower(), publish_step
 
 
 def test_viewer_page_uses_the_new_name():

@@ -114,12 +114,12 @@ claude-research-bridge/
 - **Do not call the real Claude CLI in the automated suite.** It needs authentication and spends tokens. Use `tests/fake_claude.py`, a stub that can be configured (via env/args) to: print and exit 0; sleep past the timeout; exit nonzero with stderr; produce large output; spawn a grandchild process (to test tree-kill).
 - Point `CLAUDE_BIN` at the stub in tests.
 - Required test coverage: start/check/get happy path; failure path (get result still works); timeout enforced by the watchdog without polling; process-tree termination; concurrency limit and queueing; persistence across a simulated restart; invalid/path-traversal job IDs rejected; HTTP auth required and enforced; config validation errors are clear.
-- **Where each system is tested** (README, "Releasing (maintainer)"):
+- **Where each system is tested** (`docs/maintainers/releasing.md`, "Releasing (maintainer)"):
   - **Linux, GitHub Actions, by hand.** `.github/workflows/ci.yml` is one Ubuntu job that runs only when started with *Run workflow*: the hygiene grep, the build with `twine check` and `scripts/check_dist.py`, `pytest` on Python 3.10 and 3.13, and the installed-wheel smoke test on both. It never runs on pull requests or pushes; it is started before releases and for changes Linux could treat differently from Windows. Do not add Windows or macOS runners, an OS matrix or automatic triggers; `tests/test_ci_workflow.py` guards this design.
   - **Windows, locally.** `pytest` on Python 3.12 on every pull request update, and on Python 3.10 and 3.13 before merge. Use one virtual environment per Python version holding an editable install of the checkout under test (check that `taskweave_mcp.__file__` points into that checkout); keep the extra environments outside the checkout, since only `.venv/` is ignored by git. Report the results on the pull request with the exact commit SHA tested, and say which versions ran and which are still pending.
   - **macOS, by hand before releases.** `.azure/pipeline.yml` (steps in `.azure/validate-steps.yml`): the build checks, `pytest` and the installed-wheel smoke test on Python 3.10 and 3.13, with `trigger: none` and `pr: none`, no Windows job and no paid parallel jobs. Its `includeLinux` parameter (off by default) runs the same steps on Ubuntu when GitHub Actions is unavailable. Do not copy the hygiene pattern into `.azure/` (the scan would find it there); the test suite runs the scan. `tests/test_azure_pipeline.py` guards this design.
   - Both clouds have small monthly free allowances: do not start extra cloud runs (*Run workflow*, re-runs, Azure) without the maintainer's go-ahead, and never claim a system was tested until its run actually passed.
-- Add one **manual** end-to-end checklist in the README (real CLI, tiny prompt: "Reply with exactly BRIDGE_JOB_OK. Do not use tools.") that the maintainer runs before each release.
+- Add one **manual** end-to-end checklist (real CLI, tiny prompt: "Reply with exactly BRIDGE_JOB_OK. Do not use tools.") that the maintainer runs before each release. It lives in `docs/maintainers/releasing.md`.
 
 ## Task order (do these in sequence; commit after each)
 
@@ -147,7 +147,7 @@ claude-research-bridge/
 - If the prototype and this document disagree, stop and ask rather than guess.
 - If a CLI flag or SDK API behaves differently than assumed here, verify against the installed version and note it in `docs/prototype-notes.md`.
 - Never print or paste secrets in output, logs, or commit messages.
-- When behaviour changes, update `README.md`, this file's "Current modules" list and the relevant `docs/` page in the same commit or pull request; do not leave the docs for later.
+- When behaviour changes, update `README.md`, this file's "Current modules" list and the relevant `docs/` page in the same commit or pull request; do not leave the docs for later. The README is the user and operator reference (it is also the wheel's long description). The full ChatGPT walkthrough is `docs/chatgpt-tunnel.md`; the development setup, the manual checklist and the release steps are `docs/maintainers/releasing.md`. `tests/test_docs_text.py` checks that links and anchors between these pages resolve.
 
 ## Definition of done
 

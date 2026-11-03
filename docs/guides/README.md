@@ -16,4 +16,4 @@ One short guide per task. Start with [Start here](00-start-here.md); it explains
 | [Update, move or remove](09-update-move-or-remove.md) | Upgrades, rollback, another computer and removal |
 | [When something is wrong](10-when-something-is-wrong.md) | Layer-by-layer checks and a support issue |
 
-The README remains the reference for the command line, the HTTP transport and the maintainer's release procedure.
+The README remains the reference for the command line and the HTTP transport. The full ChatGPT walkthrough is [docs/chatgpt-tunnel.md](../chatgpt-tunnel.md), and the maintainer's checklist and release procedure are in [docs/maintainers/releasing.md](../maintainers/releasing.md).

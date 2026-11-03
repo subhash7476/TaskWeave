@@ -46,3 +46,31 @@ def test_the_checker_finds_a_tab_from_an_escaped_path():
 def test_markdown_has_no_control_characters(path):
     problems = control_characters(path.read_text(encoding="utf-8"))
     assert not problems, f"{path.relative_to(ROOT).as_posix()}: control characters at (line, column): {problems}"
+
+
+# ------------------------------------------------------------------ links between the reference pages
+
+LINKED_PAGES = ["README.md", "CHANGELOG.md", "docs/chatgpt-tunnel.md", "docs/maintainers/releasing.md",
+                "docs/permission-modes.md", "docs/providers.md"]
+
+
+def _guide_checker():
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location("_guide_checker", ROOT / "tests" / "test_guides.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["_guide_checker"] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop("_guide_checker", None)
+    return module
+
+
+@pytest.mark.parametrize("name", LINKED_PAGES)
+def test_relative_links_and_anchors_resolve(name):
+    """The README was split (review item 2.2); every relative link and #anchor must still land."""
+    path = ROOT / name
+    errors = _guide_checker().check_links(path.read_text(encoding="utf-8"), path)
+    assert not errors, "\n".join(errors)
