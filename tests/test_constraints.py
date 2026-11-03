@@ -138,3 +138,52 @@ def test_find_constraints_prefers_the_wheel_folder_and_skips_links(tmp_path):
     except OSError:
         pytest.skip("symbolic links are not available here")
     assert ti.find_constraints(first, second) == second / "constraints.txt"
+
+
+def test_a_wheelhouse_installs_offline_first_and_skips_the_pip_upgrade(tmp_path, streamed):
+    calls, _ = streamed
+    house = tmp_path / "wheelhouse"
+    ti.install_wheel(Path("py"), tmp_path / "w.whl", (), tmp_path / "constraints.txt", house)
+    assert len(calls) == 1, "nothing else runs, not even the pip upgrade (it would need the network)"
+    assert "--no-index" in calls[0] and calls[0][calls[0].index("--find-links") + 1] == str(house)
+    assert "-c" in calls[0]
+
+
+def test_a_wheelhouse_that_does_not_fit_falls_back_to_pypi(tmp_path, streamed, capsys):
+    calls, results = streamed
+    results.extend([1, 0, 0])  # offline fails, pip upgrade ok, pinned install ok
+    ti.install_wheel(Path("py"), tmp_path / "w.whl", (), tmp_path / "constraints.txt", tmp_path / "wheelhouse")
+    assert "--no-index" in calls[0] and "--no-index" not in calls[2] and "-c" in calls[2]
+    assert "do not fit this Python" in capsys.readouterr().out
+
+
+def test_find_wheelhouse_needs_a_folder_of_wheels(tmp_path):
+    assert ti.find_wheelhouse(tmp_path) is None
+    (tmp_path / "wheelhouse").mkdir()
+    assert ti.find_wheelhouse(tmp_path) is None  # empty
+    (tmp_path / "wheelhouse" / "a-1-py3-none-any.whl").write_bytes(b"x")
+    assert ti.find_wheelhouse(tmp_path / "missing", tmp_path) == tmp_path / "wheelhouse"
+
+
+def test_make_wheelhouse_resolves_per_system_and_python_and_downloads_binaries_only():
+    make = load_script("make_wheelhouse")
+    assert set(make.SYSTEMS) == {"windows-x64", "windows-arm64", "macos-x64", "macos-arm64", "linux-x64",
+                                 "linux-arm64"}
+    assert make.PYTHONS == ("3.10", "3.11", "3.12", "3.13")
+    compile_cmd = make.compile_command("uv", "macos-x64", "3.10", Path("r.txt"))
+    assert compile_cmd[compile_cmd.index("--python-platform") + 1] == "x86_64-apple-darwin"
+    assert str(ROOT / "constraints.txt") in compile_cmd
+    download = make.download_command("windows-x64", "3.12", Path("r.txt"), Path("out"))
+    assert "--no-deps" in download and "--only-binary=:all:" in download
+    assert download[download.index("--platform") + 1] == "win_amd64"
+
+
+def test_intel_macs_get_a_cryptography_with_a_wheel():
+    """cryptography 49+ ships no Intel-Mac wheel; pip would try to build it from source there."""
+    reqs = [r for r in runtime_requirements() if canonicalize_name(r.name) == "cryptography"]
+    assert reqs and all(r.marker is not None and "x86_64" in str(r.marker) for r in reqs)
+    for pin in pins()["cryptography"]:
+        version = next(iter(pin.specifier)).version
+        intel = pin.marker is None or pin.marker.evaluate({"sys_platform": "darwin", "platform_machine": "x86_64"})
+        if intel:
+            assert int(version.split(".")[0]) < 49, version

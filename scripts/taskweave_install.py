@@ -81,6 +81,7 @@ CONTROL_PORT = 8765
 WHEEL_NAME = re.compile(r"^taskweave_mcp-[0-9][^/\\]*-py3-none-any\.whl$")
 SHIM_SUFFIXES = (".cmd", ".bat", ".ps1")
 CONSTRAINTS_NAME = "constraints.txt"  # the dependency versions the release was tested with
+WHEELHOUSE_NAME = "wheelhouse"  # the dependency wheels an install bundle carries (offline install)
 GNU_CHECKSUM = re.compile(r"^(?P<hex>[0-9a-fA-F]{64})[ \t]{1,2}\*?(?P<name>.+?)\s*$")
 BSD_CHECKSUM = re.compile(r"^SHA256\s*\((?P<name>.+)\)\s*=\s*(?P<hex>[0-9a-fA-F]{64})\s*$", re.IGNORECASE)
 SUMS_MISMATCH = (
@@ -453,14 +454,22 @@ def create_venv(venv: Path) -> Path:
 
 
 def install_wheel(python: Path, wheel: Path, extra_pip_args: Sequence[str] = (),
-                  constraints: Path | None = None) -> None:
+                  constraints: Path | None = None, wheelhouse: Path | None = None) -> None:
     """Install the wheel. The same version again changes nothing; a newer version upgrades.
 
-    With ``constraints`` (the release's constraints.txt), the dependencies are the versions the
-    release was tested with. If pip cannot install those (for example a Python newer than the pins
-    have wheels for), it tries once more without them and says so.
+    With ``wheelhouse`` (the dependency wheels of an install bundle), it first installs with no
+    network at all (``--no-index``). With ``constraints`` (the release's constraints.txt), the
+    dependencies are the versions the release was tested with. If pip cannot install those (for
+    example a Python newer than the pins have wheels for), it tries once more without them and says so.
     """
     say("Installing the TaskWeave wheel")
+    if wheelhouse is not None:
+        offline = [str(python), "-m", "pip", "install", "--no-index", "--find-links", str(wheelhouse),
+                   *extra_pip_args, *(["-c", str(constraints)] if constraints else []), str(wheel)]
+        note(f"Installing from the dependencies bundled in {wheelhouse.name} (no download).")
+        if _stream(offline) == 0:
+            return
+        note("The bundled dependencies do not fit this Python; downloading them from PyPI instead.")
     if _stream([str(python), "-m", "pip", "install", "--upgrade", "pip", *extra_pip_args]) != 0:
         note("Could not upgrade pip; continuing with the installed version.")
     if constraints is not None:
@@ -473,6 +482,15 @@ def install_wheel(python: Path, wheel: Path, extra_pip_args: Sequence[str] = (),
     code = _stream([str(python), "-m", "pip", "install", *extra_pip_args, str(wheel)])
     if code != 0:
         raise InstallError(f"pip install failed (exit code {code}).")
+
+
+def find_wheelhouse(*folders: Path) -> Path | None:
+    """A ``wheelhouse`` folder of .whl files next to the wheel or the installer (an install bundle)."""
+    for folder in folders:
+        candidate = folder / WHEELHOUSE_NAME
+        if candidate.is_dir() and not candidate.is_symlink() and any(candidate.glob("*.whl")):
+            return candidate
+    return None
 
 
 def find_constraints(*folders: Path) -> Path | None:
@@ -650,10 +668,11 @@ def run_install(args: argparse.Namespace) -> int:
     for line in claude_notes():
         note(f"Note: {line}")
 
-    constraints = find_constraints(wheel.parent, Path(__file__).resolve().parent)
+    constraints = find_constraints(wheel.parent, here)
+    wheelhouse = find_wheelhouse(wheel.parent, here)
     venv = root / "venv"
     python = create_venv(venv)
-    install_wheel(python, wheel, args.pip_arg, constraints)
+    install_wheel(python, wheel, args.pip_arg, constraints, wheelhouse)
     settings = settings_file(python)
     created = write_profile(settings, args.profile, root, workspace)
     if created:

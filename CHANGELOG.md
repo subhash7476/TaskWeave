@@ -1,11 +1,12 @@
 # Changelog
 
-All notable changes to TaskWeave. Releases are private GitHub Releases; TaskWeave is not published to PyPI.
+All notable changes to TaskWeave. Releases are published on the public TaskWeave releases page (https://github.com/subhash7476/taskweave-releases/releases); TaskWeave is not published to PyPI.
 
 ## Unreleased
 
 ### Added
 
+- **Offline install.** A `wheelhouse` folder of dependency wheels next to the installer (the install bundles carry one) is used first, with no network at all; PyPI is used only when those wheels do not fit the machine's Python.
 - **No Python needed.** When no Python 3.10 or newer is found, `install.cmd` / `install.ps1` and `install.sh` download Astral's uv (pinned by version and SHA-256, from PyPI) into the install folder, and uv installs a private Python 3.12 there for TaskWeave. PATH, the registry and any other Python are left alone; a download that does not match its pin stops the install.
 - **Public download.** Releases are published on the public [TaskWeave releases page](https://github.com/subhash7476/taskweave-releases/releases/latest); no GitHub account, invite or `gh` is needed. With no wheel next to it, the installer downloads the latest release over HTTPS (or `-Tag` / `--tag`) and checks every file against the SHA-256 GitHub reports. `-Gh` / `--gh` keeps the GitHub CLI download for a private repository.
 - **Licence agreement.** TaskWeave is free to use under its End User License Agreement (`EULA.md`). The installer shows where it is and asks once per version of the agreement; `-AcceptEula` / `--accept-eula` answers for unattended installs, and nothing is installed without a yes.
@@ -13,6 +14,7 @@ All notable changes to TaskWeave. Releases are private GitHub Releases; TaskWeav
 
 ### Fixed
 
+- **Intel Macs.** cryptography (needed by the MCP SDK) stopped publishing Intel-Mac wheels in 49.0, so pip would try to build it from source there and the install would fail. TaskWeave now requires `cryptography<49` on Intel Macs, and `constraints.txt` pins 48.0.1 everywhere.
 - The README's `gh` install command now downloads `SHA256SUMS.txt` too; before, that path installed the wheel without checking it. The README and guide 02 no longer tell you to add `--tag` to `gh release download`, which has no such flag: put the tag right after `download`.
 - The starter workspace's `README.txt` now says jobs are read-only by default, instead of saying the agent can edit files there.
 - **Add to Claude Desktop** changes only Claude Desktop's own config file in the places Claude Desktop keeps it. Before, the page would preview and write any file named `claude_desktop_config.json`.
