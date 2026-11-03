@@ -26,10 +26,18 @@ INSTALLER_FILES = (
 CONSTRAINTS = "constraints.txt"  # the tested dependency versions the installer passes to pip
 EULA = "EULA.md"  # the licence agreement the installer shows
 CHECKSUM_FILE = "SHA256SUMS.txt"
+# One zip per system holding everything an install needs, wheelhouse included (scripts/make_bundle.py).
+BUNDLE = "dist/TaskWeave-{version}-{system}.zip"
+BUNDLE_SYSTEMS = ("windows-x64", "windows-arm64", "macos-x64", "macos-arm64", "linux-x64", "linux-arm64")
+
+
+def bundles(version: str) -> list[str]:
+    return [BUNDLE.format(version=version, system=system) for system in BUNDLE_SYSTEMS]
 
 
 def checksum_inputs(version: str) -> list[str]:
-    return [WHEEL.format(version=version), SDIST.format(version=version), *INSTALLER_FILES, CONSTRAINTS, EULA]
+    return [WHEEL.format(version=version), SDIST.format(version=version), *INSTALLER_FILES, CONSTRAINTS, EULA,
+            *bundles(version)]
 
 
 def release_assets(version: str) -> list[str]:

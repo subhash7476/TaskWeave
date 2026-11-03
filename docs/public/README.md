@@ -8,8 +8,11 @@ TaskWeave runs long tasks in the background with the Claude Code you already hav
 
 You need Claude Code installed and signed in ([Before you install](docs/guides/01-before-you-install.md) lists the checks). The installer does the rest. It asks you to accept the [licence agreement](EULA.md) first.
 
-- **Windows:** download the files from the [latest release](https://github.com/subhash7476/taskweave-releases/releases/latest) into one folder and double-click `install.cmd`.
-- **macOS and Linux:** download the files into one folder, open Terminal there and run `sh install.sh`.
+1. From the [latest release](https://github.com/subhash7476/taskweave-releases/releases/latest), download the one zip for your computer: `windows-x64` (most Windows PCs), `windows-arm64`, `macos-arm64` (Apple silicon), `macos-x64` (Intel Macs), `linux-x64` or `linux-arm64`.
+2. Extract it (on Windows: right-click, **Extract All**).
+3. In the extracted folder, double-click `install.cmd` (Windows), or run `sh install.sh` in Terminal (macOS, Linux).
+
+No Python? The installer sets up a private one. The zip carries every dependency, so nothing else is downloaded when Python is already there.
 
 The installer checks every download against the checksums GitHub publishes, installs TaskWeave in its own folder, and opens the setup page in your browser. Step by step: [Install TaskWeave](docs/guides/02-install-taskweave.md).
 

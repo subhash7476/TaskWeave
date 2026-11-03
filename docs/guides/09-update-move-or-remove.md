@@ -15,9 +15,9 @@ Keep TaskWeave healthy when a new release arrives, move it to another computer, 
 
 ## Steps
 
-1. **Update on Windows.** Download the new wheel and the installer files from the new release into one folder, then double-click `install.cmd`. The installer keeps your settings file and jobs; a newer version upgrades the package in place.
+1. **Update on Windows.** Download the new release's zip for your computer, extract it, then double-click `install.cmd` in the extracted folder. The installer keeps your settings file and jobs; a newer version upgrades the package in place.
 
-2. **Update on macOS or Linux.** Download the new wheel and installer files into one folder, then run:
+2. **Update on macOS or Linux.** Download the new release's zip for your computer, extract it, open Terminal in the extracted folder, then run:
 
    ```bash
    sh install.sh
@@ -35,7 +35,7 @@ Keep TaskWeave healthy when a new release arrives, move it to another computer, 
    taskweave doctor --json
    ```
 
-5. **Roll back.** Download the previous release's wheel and installer files into a folder, then run the installer with that wheel. Your settings and jobs stay; the package goes back to the older version. Do not reuse a version number for a different file.
+5. **Roll back.** Download the previous release's zip, extract it, and run its installer. Your settings and jobs stay; the package goes back to the older version. Do not reuse a version number for a different file.
 
 6. **Move to another computer.** Install fresh on the new computer. Copy the settings file and the jobs folder only if you need the history. Do not copy the virtual environment: it contains paths and binaries for the old computer. Reconnect Claude Desktop with the button, or add the snippet again.
 
@@ -49,7 +49,7 @@ Keep TaskWeave healthy when a new release arrives, move it to another computer, 
 
 11. **Check nothing is left running.** Close the control center window and stop the tunnel client window. If a job was running, it is stopped when its server stops; a restart may mark it failed or re-attach it, depending on whether its process is still alive.
 
-12. **Keep the release files you trust.** If you may need to roll back later, keep the wheel and installer files for the version you trust, plus `SHA256SUMS.txt`. Do not keep a runtime key in that folder.
+12. **Keep the release files you trust.** If you may need to roll back later, keep the zip of the version you trust; it holds its own `SHA256SUMS.txt`. Do not keep a runtime key in that folder.
 
 ## You should see
 

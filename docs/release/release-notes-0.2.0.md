@@ -4,9 +4,9 @@ An easier install, a Claude Desktop button, and user guides that take a new pers
 
 TaskWeave is now a public download: the files are attached to this release on the public [TaskWeave releases page](https://github.com/subhash7476/taskweave-releases/releases), and no GitHub account or invite is needed. It is free to use under the [End User License Agreement](https://github.com/subhash7476/taskweave-releases/blob/v0.2.0/EULA.md), which the installer asks you to accept once. TaskWeave is not on PyPI.
 
-## Install in one double-click (Windows)
+## One download, one double-click
 
-Download the wheel, `install.ps1`, `taskweave_install.py`, `install.cmd`, `constraints.txt`, `EULA.md` and `SHA256SUMS.txt` into one folder, then double-click `install.cmd`. With only the three installer files, the installer downloads the rest itself over HTTPS and checks each file against GitHub's checksum. The installer finds the wheel itself and checks it against the checksum file. No command and no file name are typed. If Windows warns about the download, choose **More info**, then **Run anyway**.
+Download the one zip for your computer (`TaskWeave-0.2.0-windows-x64.zip`, `-windows-arm64`, `-macos-arm64`, `-macos-x64`, `-linux-x64` or `-linux-arm64`), extract it, and double-click `install.cmd` (Windows) or run `sh install.sh` (macOS, Linux). The zip carries every dependency, so the install downloads nothing when a Python 3.10+ is present, and without one the installer sets up a private Python. The same files are also attached one by one: download the wheel, `install.ps1`, `taskweave_install.py`, `install.cmd`, `constraints.txt`, `EULA.md` and `SHA256SUMS.txt` into one folder, then double-click `install.cmd`. With only the three installer files, the installer downloads the rest itself over HTTPS and checks each file against GitHub's checksum. The installer finds the wheel itself and checks it against the checksum file. No command and no file name are typed. If Windows warns about the download, choose **More info**, then **Run anyway**.
 
 `gh` remains the second path for people who already use it. macOS and Linux use one Terminal line with `sh install.sh`.
 
@@ -72,6 +72,6 @@ See [Compatibility changes from the pre-release behavior](https://github.com/sub
 
 ## Files
 
-`taskweave_mcp-0.2.0-py3-none-any.whl`, `install.ps1`, `install.sh`, `taskweave_install.py`, `install.cmd`, `constraints.txt`, `EULA.md` and `SHA256SUMS.txt`. The sdist is attached only to the release in the private source repository.
+The six install bundles `TaskWeave-0.2.0-<system>.zip`, and separately `taskweave_mcp-0.2.0-py3-none-any.whl`, `install.ps1`, `install.sh`, `taskweave_install.py`, `install.cmd`, `constraints.txt`, `EULA.md` and `SHA256SUMS.txt`. The sdist is attached only to the release in the private source repository.
 
 The checksum file protects against a wrong, partial or corrupted download. It does not protect against a malicious release: whoever can replace the wheel can replace the checksum file next to it.
