@@ -56,7 +56,7 @@ Eleven short guides, one per task, linked from the README's first screen:
 
 ## Upgrading from 0.1.0
 
-Re-run the installer with the new release's files. Your settings file and jobs are kept; a newer version upgrades the package in place. Run `taskweave doctor --json` and check `taskweave --version`. If you added the Claude Desktop entry by hand, you can keep it or use the new button, which keeps a backup. If you use ChatGPT, the Connect page can write the same launcher and start script as a fresh setup.
+Re-run the installer with the new release's files. Your settings file and jobs are kept; a newer version upgrades the package in place. Then check `taskweave --version` and run `taskweave doctor --profile taskweave --json`, typing the command's full path: the installer does not add it to `PATH` (see [Update, move or remove](https://github.com/subhash7476/TaskWeave/blob/v0.2.0/docs/guides/09-update-move-or-remove.md), steps 3 and 4). If you added the Claude Desktop entry by hand, you can keep it or use the new button, which keeps a backup. If you use ChatGPT, the Connect page can write the same launcher and start script as a fresh setup.
 
 ## Compatibility changes
 
@@ -68,7 +68,7 @@ See [Compatibility changes from the pre-release behavior](https://github.com/sub
 - Claude Desktop is not an official Linux application; Linux uses the snippet.
 - The release is private; there is no PyPI package or public download.
 - The installers are unsigned; Windows may show a download warning.
-- The real-credential runs are recorded in the [verification record](https://github.com/subhash7476/TaskWeave/blob/v0.2.0/docs/release/0.2.0-verification.md). Anything not listed there is not claimed.
+- The real-credential runs have not been recorded yet; nothing is claimed as verified with real credentials. <!-- Maintainer: when docs/release/0.2.0-verification.md exists (copied from verification-template.md and filled in), replace this line with a link to it at the tag and the limits it records. tests/test_guides.py fails on a link to a file that does not exist. -->
 
 ## Files
 

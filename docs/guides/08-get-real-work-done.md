@@ -36,21 +36,21 @@ Learn the habits that make a TaskWeave job useful: choosing a permission mode, w
 
 8. Watch cost, model and effort. The profile can limit models and effort, and the test task is capped. A job's metadata records the model and effort it used. Start with the default; change one thing at a time.
 
-9. Use the control center's Jobs view or the read-only viewer for a long job:
+9. Use the control center's Jobs view or the read-only viewer for a long job. The viewer needs its full path and a port of its own (the control center uses 8765):
 
    ```powershell
-   taskweave-viewer --jobs-dir <jobs folder>
+   & "$env:LOCALAPPDATA\TaskWeave\venv\Scripts\taskweave-viewer.exe" --jobs-dir "<jobs folder>" --port 8766
    ```
 
-   The viewer does not run jobs; it only reads the jobs folder.
+   The viewer does not run jobs; it only reads the jobs folder. On macOS and Linux the command is `~/taskweave/venv/bin/taskweave-viewer`.
 
-10. For an HTTP client other than Claude Desktop or ChatGPT, start TaskWeave over HTTP and put your own tunnel or reverse proxy in front of it:
+10. For an HTTP client other than Claude Desktop or ChatGPT, start TaskWeave over HTTP with your profile and put your own tunnel or reverse proxy in front of it:
 
     ```powershell
-    taskweave --transport http --port 8080
+    & "$env:LOCALAPPDATA\TaskWeave\venv\Scripts\taskweave.exe" --profile taskweave --transport http --port 8080
     ```
 
-    Keep it on loopback and read [Use remotely (HTTP behind a tunnel)](../../README.md#use-remotely-http-behind-a-tunnel) before exposing it.
+    It refuses to start without `TASKWEAVE_AUTH_TOKEN`. Keep it on loopback and read [Use remotely (HTTP behind a tunnel)](../../README.md#use-remotely-http-behind-a-tunnel) before exposing it.
 
 11. Practise the five examples below in a throwaway workspace. Start with the read-only ones; only use a write mode when you can delete the workspace afterwards.
 

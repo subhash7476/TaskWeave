@@ -29,13 +29,13 @@ Install TaskWeave into its own virtual environment and open the control center. 
 
 4. Read the installer output. It should say `Using the wheel found in this folder: ...`, then `SHA-256 verified`, then create the virtual environment, install the wheel, run `taskweave doctor`, and open the control center at `http://127.0.0.1:8765/#setup`.
 
-5. In a new PowerShell window, check the installed command:
+5. Check the installed command. The installer does not add TaskWeave to `PATH`, so a plain `taskweave` is not found; type its full path, which the installer printed at the end under `Start the MCP server (stdio):`. With the default folders, open a new PowerShell window and run:
 
    ```powershell
-   taskweave --version
+   & "$env:LOCALAPPDATA\TaskWeave\venv\Scripts\taskweave.exe" --version
    ```
 
-   You should see `taskweave 0.2.0rc1` (or the version you downloaded).
+   You should see `taskweave` and the version you downloaded, for example `taskweave 0.2.0rc3`. If you chose another folder with `-Root`, use the path the installer printed. On macOS and Linux the command is `~/taskweave/venv/bin/taskweave --version`.
 
 6. Run the installer once more with no arguments. It should reuse the virtual environment, keep your settings file, and report that the same version is already installed.
 
@@ -47,13 +47,20 @@ Install TaskWeave into its own virtual environment and open the control center. 
 
    A browser download loses the executable bit, which is why the line starts with `sh`. A double-click installer is Windows-only.
 
-8. If you have the GitHub CLI signed in and prefer it, download the files with `gh` and run `install.ps1` or `sh install.sh`. To install a candidate, add `--tag v0.2.0rc1` (or the tag the release page shows) to the download command.
+8. If you have the GitHub CLI signed in and prefer it, download the files with `gh` into an empty folder and run the installer there:
 
-9. If you downloaded only the wheel, you can install it yourself after creating a virtual environment:
+   ```powershell
+   gh release download --repo subhash7476/TaskWeave --pattern "install.ps1" --pattern "taskweave_install.py" --pattern "install.cmd" --pattern "*.whl" --pattern "SHA256SUMS.txt"
+   .\install.ps1
+   ```
+
+   Keep `SHA256SUMS.txt` in the command: without it the wheel is not checked. This downloads the latest full release. To install a candidate, put its tag right after `download`, for example `gh release download v0.2.0rc3 --repo subhash7476/TaskWeave` followed by the same `--pattern` options. On macOS and Linux, download `install.sh` instead of `install.ps1` and `install.cmd`, then run `sh install.sh`.
+
+9. If you downloaded only the wheel, you can install it yourself after creating a virtual environment. Replace `X.Y.Z` with the version in the wheel's file name:
 
    ```powershell
    py -3.12 -m venv C:\TaskWeave\venv
-   C:\TaskWeave\venv\Scripts\python.exe -m pip install C:\path\to\taskweave_mcp-0.2.0rc1-py3-none-any.whl
+   C:\TaskWeave\venv\Scripts\python.exe -m pip install C:\path\to\taskweave_mcp-X.Y.Z-py3-none-any.whl
    C:\TaskWeave\venv\Scripts\taskweave.exe --version
    ```
 
@@ -64,10 +71,10 @@ Install TaskWeave into its own virtual environment and open the control center. 
 - `Using the wheel found in this folder: taskweave_mcp-<version>-py3-none-any.whl`
 - `SHA-256 verified (...)` and `TaskWeave is installed.`
 - The control center opens on the Setup page.
-- `taskweave --version` prints the version.
+- The full-path `--version` check in step 5 prints the version.
 - A second run changes nothing and keeps the settings file.
 
-`SHA-256 verified` means the wheel matches the checksum file you downloaded next to it. It protects against a wrong, partial or corrupted download. It does not prove who published the release: whoever can replace the wheel can replace the checksum file next to it. The `gh` path checks the checksum GitHub reports instead.
+`SHA-256 verified` means the wheel matches the checksum file you downloaded next to it. It protects against a wrong, partial or corrupted download. It does not prove who published the release: whoever can replace the wheel can replace the checksum file next to it. Only when no wheel is in the folder and the installer downloads one itself with `gh` does it check the checksum GitHub reports instead.
 
 ## If it does not match
 
@@ -79,12 +86,14 @@ Install TaskWeave into its own virtual environment and open the control center. 
 | `Python 3.10 or newer was not found` | Install Python from python.org, tick **Add python.exe to PATH** on Windows, open a new window, and run the installer again. |
 | `No TaskWeave wheel was found, and the GitHub CLI (gh) was not found` | Use the browser path above: download the wheel and the installer files into one folder, then run `install.cmd`. |
 | `This file came from another computer` | For a file from this private repository, choose **More info**, then **Run anyway**. |
-| The installer opens a folder but not the control center | Run `taskweave-control --setup` from the virtual environment; the exact command is printed at the end of the installer output. |
+| `The term 'taskweave' is not recognized` (Windows) or `command not found` (macOS, Linux) | The installer does not add TaskWeave to `PATH`. Type the full path, as in step 5. |
+| `no SHA-256 was available for this file, so it was not verified` | `SHA256SUMS.txt` is not next to the wheel. Download it from the same release into the same folder and run the installer again. |
+| The installer opens a folder but not the control center | Start it by its full path: `& "$env:LOCALAPPDATA\TaskWeave\venv\Scripts\taskweave-control.exe" --setup` (macOS and Linux: `~/taskweave/venv/bin/taskweave-control --setup`). |
 | macOS says `Permission denied` | Run `sh install.sh` from the folder; do not double-click the file. |
 
 ## Done when
 
-`taskweave --version` prints the version you downloaded, and the control center's Setup page is open.
+The full-path `taskweave --version` check in step 5 prints the version you downloaded, and the control center's Setup page is open.
 
 ## Next
 

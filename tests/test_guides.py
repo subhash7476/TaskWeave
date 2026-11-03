@@ -7,8 +7,10 @@ rule has a deliberately broken fixture below, so the checker itself is tested fi
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import sys
+import unicodedata
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -22,6 +24,8 @@ from taskweave_mcp import verified_manifest
 ROOT = Path(__file__).resolve().parents[1]
 GUIDES = ROOT / "docs" / "guides"
 README = ROOT / "README.md"
+RELEASE_DOCS = ROOT / "docs" / "release"
+CHANGELOG = ROOT / "CHANGELOG.md"
 
 REQUIRED_SECTIONS = (
     "goal and time", "you need", "steps", "you should see", "if it does not match", "done when", "next",
@@ -39,6 +43,10 @@ VERIFIED = re.compile(
 )
 VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?$")
 NUMBERED = re.compile(r"^\s*\d+\.\s+")
+# A link to a file of this repository at some tag or branch, as the release notes write them.
+REPO_BLOB = re.compile(
+    r"^https://github\.com/subhash7476/TaskWeave/blob/[^/]+/(?P<path>[^#?]+)(?:#(?P<anchor>.*))?$", re.IGNORECASE,
+)
 
 # The drive-letter and key parts are assembled from pieces so this file never matches the
 # repository's own hygiene scan (tests/ is not excluded).
@@ -146,6 +154,13 @@ def command_name(token: str) -> str:
     return base[:-4] if base.endswith(".exe") else base
 
 
+def command_tokens(line: str) -> list[str]:
+    """The words of one command; PowerShell's call operator (`& "C:\\...\\taskweave.exe" ...`) is dropped,
+    so a command typed by its full path is checked like the bare command."""
+    tokens = split_command(line)
+    return tokens[1:] if tokens[:1] == ["&"] else tokens
+
+
 def command_lines(text: str):
     previous = None
     for lineno, line in fenced_lines(text):
@@ -153,7 +168,7 @@ def command_lines(text: str):
             if previous[1].rstrip().endswith("\\"):
                 previous = (previous[0], previous[1][:-1] + " " + line.strip())
                 continue
-            tokens = split_command(previous[1])
+            tokens = command_tokens(previous[1])
             if tokens:
                 yield previous[0], tokens
             previous = None
@@ -162,7 +177,7 @@ def command_lines(text: str):
             continue
         previous = (lineno, PROMPT.sub("", stripped))
     if previous is not None:
-        tokens = split_command(previous[1])
+        tokens = command_tokens(previous[1])
         if tokens:
             yield previous[0], tokens
 
@@ -210,7 +225,8 @@ def help_schema(module: str) -> dict:
     flags = {"-h", "--help"}
     boolean = {"-h", "--help"}
     for line in result.stdout.splitlines():
-        match = re.match(r"^\s+(?:-\w,\s+)?(--[A-Za-z0-9-]+)(?:\s+([A-Z][A-Z0-9_-]*))?\s{2,}", line)
+        # A flag without help text (`  --port PORT`) ends the line instead of being followed by its help.
+        match = re.match(r"^\s+(?:-\w,\s+)?(--[A-Za-z0-9-]+)(?:\s+([A-Z][A-Z0-9_-]*))?(?:\s{2,}|\s*$)", line)
         if not match:
             continue
         flag, metavar = match.groups()
@@ -470,6 +486,40 @@ def check_hygiene(text: str, name: str) -> list[str]:
     return errors
 
 
+def check_control_characters(text: str, name: str) -> list[str]:
+    """Any control character but a newline. The usual cause is a Windows path written into a Python or
+    JSON string, where a backslash sequence such as \\t became a real TAB (%APPDATA%<TAB>unnel-client)."""
+    errors = []
+    # split("\n"), not splitlines(): splitlines() would itself swallow \r, \v, \f and other separators.
+    for lineno, line in enumerate(text.split("\n"), 1):
+        for column, char in enumerate(line, 1):
+            if unicodedata.category(char) == "Cc":
+                errors.append(
+                    f"{name}:{lineno}: control characters: U+{ord(char):04X} at column {column}. Write the "
+                    "backslash and the letter (for example \\t) or a space instead."
+                )
+    return errors
+
+
+def check_repository_links(text: str, name: str) -> list[str]:
+    """Links to this repository's files at a tag (the release notes' form) must name a file and heading
+    that exist in this checkout; a tag that is not cut yet cannot be checked any other way."""
+    errors = []
+    for lineno, target in markdown_links(text):
+        match = REPO_BLOB.match(target)
+        if not match:
+            continue
+        relative = unquote(match.group("path"))
+        path = ROOT / relative
+        if not path.is_file():
+            errors.append(f"{name}:{lineno}: repository links: {relative!r} is not a file in this repository.")
+            continue
+        anchor = unquote(match.group("anchor") or "")
+        if anchor and path.suffix.lower() == ".md" and anchor not in anchors(path.read_text(encoding="utf-8")):
+            errors.append(f"{name}:{lineno}: repository links: no heading #{anchor} in {relative}.")
+    return errors
+
+
 def problems(text: str, path: Path) -> list[str]:
     name = path.name
     return (
@@ -482,6 +532,7 @@ def problems(text: str, path: Path) -> list[str]:
         + check_step_budget(text, name)
         + check_glossary(text, name)
         + check_hygiene(text, name)
+        + check_control_characters(text, name)
     )
 
 
@@ -521,7 +572,8 @@ Read the next guide.
 
 
 def with_steps(text: str, body: str) -> str:
-    return re.sub(r"## Steps\n.*?\n## You should see", "## Steps\n" + body + "\n## You should see", text,
+    # A function, not a replacement string: a Windows path's backslashes must not be read as escapes.
+    return re.sub(r"## Steps\n.*?\n## You should see", lambda _: "## Steps\n" + body + "\n## You should see", text,
                   flags=re.DOTALL)
 
 
@@ -680,6 +732,9 @@ def test_the_real_parsers_accept_the_commands_the_guides_will_use():
         "taskweave --transport stdio",
         "taskweave-control --setup",
         "taskweave-viewer --jobs-dir jobs --no-open",
+        # --port has no help text in either command's --help output.
+        "taskweave-viewer --jobs-dir jobs --port 8766",
+        "taskweave-control --port 8765 --setup",
         "tunnel-client init --profile-dir D",
         "tunnel-client profiles list --profile-dir D --json",
         "tunnel-client dev proxy --mcp-command X",
@@ -688,6 +743,74 @@ def test_the_real_parsers_accept_the_commands_the_guides_will_use():
     ))
     errors = problems(with_steps(good_guide(), block), Path("01-install.md"))
     assert not [error for error in errors if "commands:" in error or "tunnel-client:" in error], errors
+
+
+def test_a_command_typed_by_its_full_path_is_checked_like_the_bare_command():
+    exe = "$env:LOCALAPPDATA\\TaskWeave\\venv\\Scripts\\taskweave.exe"
+    good = f'```powershell\n& "{exe}" --version\n& "{exe}" doctor --profile taskweave --json\n```'
+    assert not [e for e in problems(with_steps(good_guide(), good), Path("01-install.md")) if "commands:" in e]
+    bad = f'```powershell\n& "{exe}" doctor --bogus\n```'
+    errors = problems(with_steps(good_guide(), bad), Path("01-install.md"))
+    assert_named(errors, "commands:")
+    assert any("--bogus" in error for error in errors)
+
+
+def test_a_control_character_is_named_with_its_line_and_column():
+    # "\t" here is a real TAB: the exact way README.md once lost the backslash of %APPDATA%\tunnel-client.
+    text = good_guide() + "\nProfiles were in `%APPDATA%\tunnel-client`.\n"
+    errors = problems(text, Path("01-install.md"))
+    assert_named(errors, "control characters:")
+    assert any("U+0009" in error and "column 28" in error for error in errors), errors
+    for char in ("\r", "\x0b", "\x0c", "\x1b", "\x7f", "\x85"):
+        assert check_control_characters(f"a{char}b\n", "x.md"), repr(char)
+    assert check_control_characters("plain text\nand a second line\n", "x.md") == []
+
+
+def test_a_broken_repository_link_is_named():
+    blob = "https://github.com/subhash7476/TaskWeave/blob/v9.9.9/"
+    good = f"[Install]({blob}README.md#install) [Guide]({blob}docs/guides/02-install-taskweave.md)\n"
+    assert check_repository_links(good, "notes.md") == []
+    for target in ("docs/release/does-not-exist.md", "README.md#no-such-heading"):
+        errors = check_repository_links(f"\n[Record]({blob}{target})\n", "notes.md")
+        assert_named(errors, "repository links:")
+        assert any(":2:" in error for error in errors), errors
+
+
+# ------------------------------------------------------------------ the whole repository
+
+
+def tracked_markdown() -> list[Path]:
+    """Every Markdown file git tracks or would add (an sdist has no .git: then the ones it ships)."""
+    git = shutil.which("git")
+    if (ROOT / ".git").exists() and git:
+        result = subprocess.run([git, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md"],
+                                cwd=ROOT, capture_output=True, timeout=60)
+        if result.returncode == 0:
+            names = {name for name in result.stdout.decode("utf-8").split("\0") if name}
+            return sorted(path for path in (ROOT / name for name in names) if path.is_file())
+    return sorted([README, *ROOT.glob("docs/**/*.md")])
+
+
+def test_markdown_files_have_no_control_characters():
+    files = tracked_markdown()
+    assert README in files
+    errors = []
+    for path in files:
+        # Bytes, not read_text(): text mode would turn a stray \r into a newline and hide it.
+        text = path.read_bytes().decode("utf-8")
+        errors += check_control_characters(text, path.relative_to(ROOT).as_posix())
+    assert not errors, "\n".join(errors)
+
+
+def test_release_notes_and_changelog_links_resolve():
+    files = sorted(RELEASE_DOCS.glob("*.md")) + ([CHANGELOG] if CHANGELOG.is_file() else [])
+    if not files:
+        pytest.skip("the release notes and changelog are not shipped in the sdist")
+    errors = []
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        errors += check_repository_links(text, path.name) + check_links(text, path)
+    assert not errors, "\n".join(errors)
 
 
 # ------------------------------------------------------------------ the real guides

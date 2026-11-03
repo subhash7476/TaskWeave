@@ -4,6 +4,20 @@ All notable changes to TaskWeave. Releases are private GitHub Releases; TaskWeav
 
 ## Unreleased
 
+### Fixed
+
+- The installer's starter `README.txt` in a new workspace said the coding agent could edit files there. Jobs are read-only by default; it now says that editing needs a write mode enabled in Settings. An existing `README.txt` is not rewritten.
+- `ruff check src tests scripts` is clean again (one line in the Health folder check was too long).
+
+### Docs
+
+- The installer does not add TaskWeave to `PATH`. The README and guides 2, 7, 8, 9 and 10 now type `taskweave`, `taskweave-viewer` and `taskweave-control` by their full path, and run `doctor` with `--profile taskweave` (without it, doctor checks only environment variables). The viewer commands use port 8766, because the control center the installer starts already uses 8765.
+- The `gh` install command now downloads `SHA256SUMS.txt`, so the installer checks the wheel instead of saying it was not verified. A candidate's tag goes right after `gh release download`; `gh` has no `--tag` option.
+- Guide 9 says how to stop the control center, which runs in the background with no window.
+- Guide 10 no longer mentions a redacted export that does not exist; redact `doctor --json` output and logs by hand.
+- `README.md` had a TAB in place of the backslash in `%APPDATA%\tunnel-client`. `tests/test_guides.py` now fails on control characters in Markdown files and on links in the release notes and changelog to files or headings that do not exist.
+- The changelog section dated 2026-11-03 for 0.2.0, which is not released yet, is now the `0.2.0rc1` section it described, and the release notes no longer link to a verification record that does not exist.
+
 ## 0.2.0rc3 (2026-11-03)
 
 Third release candidate for 0.2.0. It adds named working folders and the launcher fix below to `0.2.0rc2`; install it with `-Tag v0.2.0rc3`.
@@ -30,9 +44,9 @@ Second release candidate for 0.2.0. It adds the fixes below to `0.2.0rc1`; insta
 
 - Windows: the guides, the README and `taskweave doctor` now explain that an npm install of Claude Code gives a `claude.cmd` shim TaskWeave refuses, how to install the native `claude.exe` (`irm https://claude.ai/install.ps1 | iex`), how to check with `where.exe claude`, and how to remove the npm copy.
 
-## 0.2.0 (2026-11-03)
+## 0.2.0rc1 (2026-11-03)
 
-The first release with a browser installer, user guides and a Claude Desktop button. The release candidate for this version is `0.2.0rc1`; the final release carries the same files plus the version string and, at most, README and guide edits.
+First release candidate for 0.2.0, and the first release with a browser installer, user guides and a Claude Desktop button. 0.2.0 itself is not released yet; the final release will carry the last candidate's files plus the version string and, at most, README and guide edits. Do not use `0.2.0rc1` with Claude Code 2.1.317 or newer, whose output it cannot read (fixed in `0.2.0rc2`).
 
 ### Install
 
@@ -69,12 +83,12 @@ The first release with a browser installer, user guides and a Claude Desktop but
 - `tests/test_guides.py` keeps the guides true: links and anchors, required sections, real command flags, tunnel-client commands tied to the verified-versions manifest, step budgets, the plain-words rule and a hygiene message for the guide folder.
 - `scripts/compare_dists.py` makes the candidate-to-final carry-over mechanical: only the version string, `README.md` and `docs/guides/` may differ.
 - One release-asset list in `scripts/release_assets.py`, checked against the README's release and checksum commands.
-- The verification template and record live under `docs/release/`; they do not ship in the sdist.
+- The verification template lives under `docs/release/`, and the verification record is to be created from it there during the real-credential runs; neither ships in the sdist.
 
 ### Upgrading from 0.1.0
 
 1. Download the new release's wheel and installer files and run the installer again. Your settings file and jobs are kept; a newer version upgrades the package in place.
-2. Run `taskweave doctor --json` and compare the version with `taskweave --version`.
+2. Run `taskweave doctor --profile taskweave --json` and check `taskweave --version`, typing the command's full path (for example `& "$env:LOCALAPPDATA\TaskWeave\venv\Scripts\taskweave.exe" --version`): the installer does not add it to `PATH`.
 3. If you connected Claude Desktop by hand, either keep the existing entry or use the new **Add to Claude Desktop** button. The button writes the profile-based entry and keeps a backup.
 4. If you connected ChatGPT, the Connect page can write the same launcher and start script it writes for a new setup. The runtime key is still entered only in the start script's own prompt.
 
@@ -88,12 +102,12 @@ See the README's [Compatibility changes from the pre-release behavior](README.md
 - Claude Desktop is not an official Linux application; the guides use the snippet on Linux.
 - The release is private. There is no PyPI package and no public download.
 - The installers are unsigned. Windows may show a download warning; the guides explain the safe two clicks for a file from this private repository.
-- Real-credential runs A to I are recorded in the verification record for this release. Items not yet verified are listed there and in the README's checklist; the notes here do not claim more than that record.
+- This is a release candidate. The real-credential runs have not been recorded yet; nothing is claimed as verified with real credentials.
 
 ### Files in this release
 
-- `taskweave_mcp-0.2.0-py3-none-any.whl`
-- `taskweave_mcp-0.2.0.tar.gz`
+- `taskweave_mcp-0.2.0rc1-py3-none-any.whl`
+- `taskweave_mcp-0.2.0rc1.tar.gz`
 - `install.ps1`, `install.sh`, `taskweave_install.py`, `install.cmd`
 - `SHA256SUMS.txt`
 

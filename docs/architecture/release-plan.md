@@ -254,11 +254,13 @@ On the maintainer's machine **both** Windows folders existed, but only the `%APP
 
 1. a relative link between guides, or from a guide to a README heading anchor, does not resolve (anchors are computed with the same rules GitHub applies: lowercase, spaces to hyphens, punctuation dropped);
 2. a guide lacks any section of D12, in order, or the "Verified with TaskWeave X, tunnel-client Y, on <date>" line (a regular expression; a guide that does not involve the tunnel client may write "tunnel-client: not used");
-3. a fenced block that starts a `taskweave`, `taskweave-control` or `taskweave-viewer` command uses a subcommand or flag that the real parser does not list (derive the allowed set from `--help` output or the argument parsers, not a hand-kept list);
+3. a fenced block that starts a `taskweave`, `taskweave-control` or `taskweave-viewer` command uses a subcommand or flag that the real parser does not list (derive the allowed set from `--help` output or the argument parsers, not a hand-kept list); a command typed by its full path after PowerShell's call operator (`& "...\taskweave.exe" ...`, the form the guides use because the installer does not add TaskWeave to `PATH`) is checked the same way;
 4. a `tunnel-client` subcommand named in a guide does not appear in `verified_manifest.SURFACES` (match on the subcommand word, for example `init`, `doctor`, `dev proxy`, `profiles list`), turning the manifest into a drift check for guides 5 and 6;
 5. the TaskWeave version in a "Verified with" line is newer than the package's own version, or a tunnel-client version there is not listed as verified in the manifest;
 6. a plain-words rule of D13 is broken: the **instructional verb** `\bconfigure\b` (case-insensitive) appears outside a code block or a quoted error string, while "configuration", "config", Claude Desktop's own *Edit Config* label and any text inside backticks or quotation marks must pass (include fixtures for each so guide writers never fight the test); a guide exceeds its step budget (25 numbered steps; guide 6 may have up to 6 sub-steps of up to 12 each); guide 0 lacks the glossary heading;
-7. the hygiene scan finds a personal path, tunnel ID or key-shaped string (the existing scan already covers `docs/`; this test only adds a clear message for `docs/guides/`).
+7. the hygiene scan finds a personal path, tunnel ID or key-shaped string (the existing scan already covers `docs/`; this test only adds a clear message for `docs/guides/`);
+8. any Markdown file git tracks contains a control character other than a newline (read as bytes, so a stray carriage return is not hidden), the usual sign that a backslash sequence such as `\t` in a Windows path became a real TAB;
+9. a link in `docs/release/*.md` or `CHANGELOG.md` to a file of this repository (`https://github.com/.../blob/<tag>/<path>#<heading>`, or a relative link) names a file or heading that does not exist in the checkout.
 
 **Acceptance and tests.** The test has its own tests: a deliberately broken sample guide for each rule fails with a message that names the rule and the line; the real guides pass once written. Keep the messages in plain words (a future writer fixes them without reading the test).
 
@@ -431,7 +433,7 @@ WP8 (verification template) ─────────────────�
 | tunnel-client changes weekly (0.0.19 changed three things this project relies on) | Guides tell the reader to take the latest release and read the version note the page shows; the manifest and "Verified with" lines say what was tested; the guide test ties tunnel-client commands to the manifest |
 | Windows path and console traps (non-ASCII paths, Store Python, `.cmd` shims) | Guide 1 states them before install, in the order a reader meets them |
 | Guides too long or too technical | One-task rule, step budgets, glossary, plain-words test, run G with timing |
-| A reader pastes a secret into a support issue | Guide 10 lists what to remove; the control center's own exports are already redacted |
+| A reader pastes a secret into a support issue | Guide 10 lists what to remove and says to redact `taskweave doctor --json` output, log lines and anything else pasted by hand; TaskWeave has no export feature that redacts for the reader |
 | Real-credential runs are slow and cost money | Run F costs a few cents; no run uses a write mode outside a throwaway workspace |
 | README edits after the candidate change the wheel | D2 allows exactly README and `docs/guides/`; `compare_dists.py` checks it |
 

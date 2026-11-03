@@ -29,11 +29,13 @@ Send one read-only job from Claude Desktop, watch it finish, and find its report
 
 7. Open the folder and look at the files: `metadata.json`, `prompt.txt`, `stdout.txt`, `stderr.txt`, `report.txt` and `artifacts.json`. A read-only job can write its report and artifacts; it cannot change the workspace.
 
-8. Optional: open the read-only session viewer with the jobs folder:
+8. Optional: open the read-only session viewer with the jobs folder. Type its full path (the installer does not add TaskWeave to `PATH`), and give it port 8766, because the control center already uses 8765:
 
    ```powershell
-   taskweave-viewer --jobs-dir <jobs folder>
+   & "$env:LOCALAPPDATA\TaskWeave\venv\Scripts\taskweave-viewer.exe" --jobs-dir "<jobs folder>" --port 8766
    ```
+
+   On macOS and Linux the command is `~/taskweave/venv/bin/taskweave-viewer`.
 
 9. If you connected ChatGPT, repeat the same task there: ask ChatGPT to use `start_research_job` with the same prompt, then check the job and get the result. The job appears in the same Jobs view.
 
