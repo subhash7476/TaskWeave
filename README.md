@@ -176,6 +176,7 @@ Settings come from environment variables, or from a named profile in a settings 
 | `TASKWEAVE_PROVIDERS` | `claude` | Providers this server runs, comma-separated. Only `claude` exists in this release; see [docs/providers.md](docs/providers.md) for how further providers are configured. |
 | `TASKWEAVE_PROVIDER` | the first of `TASKWEAVE_PROVIDERS` | Provider for jobs whose client does not name one. Must be one of `TASKWEAVE_PROVIDERS`. |
 | `TASKWEAVE_DATA_DIRS` | none | Extra folders that `read_only` jobs may read, as absolute paths separated like `PATH` (`;` on Windows, `:` elsewhere). Never added to `read_write` or `full_repository` jobs. See [Read-only data folders](#read-only-data-folders). |
+| `TASKWEAVE_FOLDERS` | none | Named working folders a job can be run in, as `name\|mode\|path` entries separated like `PATH`. A job picks one by name; its mode is limited by the folder's mode and the permission cap. See [Working folders](#working-folders). |
 | `TASKWEAVE_JOBS_DIR` | per-user data dir (see "Where jobs are stored") | Where job folders (`prompt.txt`, `stdout.txt`, `report.txt`, `metadata.json`, artifacts, ...) are stored. It **must not** be inside the workspace; startup rejects that configuration. |
 | `TASKWEAVE_VIEWER_URL` | unset | Loopback address of the session viewer or control center, for example `http://127.0.0.1:8765`. When set, `start_research_job` adds a `watch_url` deep link to the returned turn. Only `http(s)` on `localhost`, `127.0.0.1` or `::1` is accepted, with no path, query, fragment or credentials. |
 | `TASKWEAVE_MAX_CONCURRENT` | `1` | Jobs running at once. Others wait as `queued`. |
@@ -310,6 +311,22 @@ TASKWEAVE_DATA_DIRS="/srv/market:/srv/filings"      # macOS and Linux: separated
 - **How it works.** Each folder is passed to Claude Code with `--add-dir`. `--restricted` still applies: files outside the workspace and the data folders are refused, and so is a junction or symlink in a data folder that points elsewhere. Only Claude Code supports data folders in this release; jobs on other providers get none.
 - **What clients see.** `start_research_job` returns the folder names under `data_folders` (not full paths), and the job's prompt lists the full paths so Claude can find them. Each job records the folders it got in `metadata.json`, and the Jobs view shows them.
 - **Rules.** Each folder must exist and be an absolute path (after a profile's root is applied). A data folder must not contain, or be inside, the jobs folder, since a job could otherwise read other jobs' prompts and reports. A folder inside the workspace is ignored with a warning, because jobs can already read it. At most 20 folders. Changes apply when the server next starts.
+
+## Working folders
+
+The workspace is the one folder Claude works in by default. To work in other folders, each with its own highest permission mode, list them as **named working folders**. A job chooses one **by name** (never by path), and Claude then runs with that folder as its working directory, so write access exists only there.
+
+```text
+TASKWEAVE_FOLDERS="nifty|read_only|G:\Nifty;site|read_write|G:\Site"     # Windows: entries separated by ";"
+TASKWEAVE_FOLDERS="nifty|read_only|/srv/nifty:site|read_write|/srv/site"  # macOS and Linux: separated by ":"
+```
+
+Each entry is `name|mode|path`. In a settings profile, use the *Working folders* rows in the control center (Settings): a name, the highest mode, and the path. A client passes `folder="nifty"` to `start_research_job`; with no folder, or `workspace`, the job runs in the workspace as before.
+
+- **Two limits apply.** A job's mode must not exceed the folder's mode **and** the server's permission cap (`TASKWEAVE_MAX_PERMISSION_MODE`). A `read_only` folder can never be written, whatever the client asks. A request above either limit is rejected before a job starts, and the mode is checked again when a queued job launches.
+- **One working folder per job.** Mixed access inside one job (write here, read-only there) is not offered: Claude Code 2.1.286 did not enforce deny rules for extra folders, so only the working folder can be writable. Read-only reference folders stay available through `TASKWEAVE_DATA_DIRS` to `read_only` jobs.
+- **What clients see.** `list_providers` lists each folder under `job_choices` > `folders` with its name and highest mode (no path), and `start_research_job` returns the `folder` used. Each job records the folder name in `metadata.json`.
+- **Rules.** Names use letters, digits, `-` and `_` (up to 40) and are unique; `workspace` is taken. Each path must exist and be absolute (after a profile's root is applied) and must not contain, or be inside, the jobs folder. At most 20 folders. The Health section lists them. Changes apply when the server next starts, and a launcher written by the Connect page carries them, so write it again after changing them.
 
 ## Permission modes
 

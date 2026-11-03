@@ -53,6 +53,7 @@ def _areas() -> dict[str, tuple[str, ...]]:
             areas[_cli_id(pid)] = (cfg.provider_setting(pid, "BIN"), f"{catalog.display_name(pid)} CLI")
     areas["workspace"] = (cfg.ENV_WORKSPACE, *cfg.legacy_names(cfg.ENV_WORKSPACE))
     areas["data_dirs"] = (cfg.ENV_DATA_DIRS,)
+    areas["folders"] = (cfg.ENV_FOLDERS,)
     areas["jobs_dir"] = (cfg.ENV_JOBS_DIR, *cfg.legacy_names(cfg.ENV_JOBS_DIR))
     return areas
 
@@ -233,6 +234,27 @@ def _data_dirs_check(env: Mapping[str, str], problems: list[str], config: cfg.Co
                   f"{n} folder{'s' if n != 1 else ''}, readable by read_only jobs only.", details)
 
 
+def _folders_check(problems: list[str], config: cfg.Config | None) -> dict[str, Any]:
+    title = "Working folders"
+    if problems:
+        return _check("folders", title, FAIL, problems[0], problems[1:],
+                      "Fix or remove the folder in the working folders setting.")
+    folders = config.folders if config is not None else ()
+    if not folders:
+        return _check("folders", title, OK, "None. Jobs run in the workspace.")
+    details = []
+    for folder in folders:
+        try:
+            count = sum(1 for _ in folder.path.iterdir())
+        except OSError as exc:
+            return _check("folders", title, FAIL,
+                          f"Cannot list the folder {folder.name!r} ({exc.strerror or type(exc).__name__}).",
+                          hint="Check that this user can read the folder.")
+        details.append(f"{folder.name}: {folder.path} (up to {folder.max_mode}, {count} item{'s' if count != 1 else ''})")
+    n = len(folders)
+    return _check("folders", title, OK, f"{n} folder{'s' if n != 1 else ''}, chosen by name per job.", details)
+
+
 def _jobs_dir_check(problems: list[str], jobs_dir: Path | None) -> dict[str, Any]:
     title = "Jobs folder"
     if problems:
@@ -357,6 +379,7 @@ def run_checks(env: Mapping[str, str], *, kind: str, jobs_dir: Path | None = Non
           for pid in _enabled_providers(env, config)),
         _workspace_check(env, by_area.get("workspace", []), config),
         _data_dirs_check(env, by_area.get("data_dirs", []), config),
+        _folders_check(by_area.get("folders", []), config),
         _jobs_dir_check(by_area.get("jobs_dir", []), folder),
     ]
     jobs, active = _jobs_check(folder)

@@ -4,6 +4,14 @@ All notable changes to TaskWeave. Releases are private GitHub Releases; TaskWeav
 
 ## Unreleased
 
+### Added
+
+- **Named working folders**, each with its own highest permission mode (`TASKWEAVE_FOLDERS`, or *Working folders* in a settings profile). `start_research_job` takes `folder="<name>"`; the job runs with that folder as its working directory, so write access exists only there. A job's mode must not exceed the folder's mode or the server's permission cap, and a path is never accepted. `list_providers` shows each folder's name and highest mode (no paths); Health lists the folders. One working folder per job: Claude Code 2.1.286 did not enforce deny rules for extra folders, so mixed access in one job is not offered.
+
+### Fixed
+
+- The Connect page's variables launcher now carries the profile's read-only data folders (`TASKWEAVE_DATA_DIRS`) and working folders. Before this it silently left them out, so a data folder saved in Settings never reached the job. Write the launcher again after changing folders.
+
 ## 0.2.0rc2 (2026-11-03)
 
 Second release candidate for 0.2.0. It adds the fixes below to `0.2.0rc1`; install it with `-Tag v0.2.0rc2`.

@@ -412,6 +412,7 @@ def create_control_app(
             text = tunnel_setup.launcher_text(
                 taskweave_exe=exe, workspace=env.get(ENV_WORKSPACE), jobs_dir=env.get(ENV_JOBS_DIR),
                 claude_bin=env.get(ENV_CLAUDE_BIN),
+                data_dirs=env.get("TASKWEAVE_DATA_DIRS"), folders=env.get("TASKWEAVE_FOLDERS"),
                 max_permission_mode=values.get("max_permission_mode") or "read_only",
                 max_concurrent=values.get("max_concurrent") or 1,
                 timeout_seconds=values.get("job_timeout_seconds") or 1800,

@@ -432,7 +432,7 @@ function renderThread() {
 /* ---- settings (control center only) ---- */
 let settingsData = null, editing = null, draft = {}, fieldErrors = {}, notice = null, newName = "";
 const GROUPS = [
-  ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "data_dirs", "jobs_dir", "claude_bin"]],
+  ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "folders", "data_dirs", "jobs_dir", "claude_bin"]],
   ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days"]],
   ["Providers", "Needs a restart of the tunnel client", ["providers", "provider"]],
   ["Claude Code: models and effort", "Applies to the next job, no restart", ["models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model"]],
@@ -491,6 +491,27 @@ function field(spec) {
     input = el("textarea", {rows: "3", placeholder: "One folder per line"});
     input.value = (value || []).join("\n");
     input.addEventListener("input", e => set(e.target.value.split("\n").map(s => s.trim()).filter(Boolean)));
+  } else if (spec.kind === "folders") {
+    // One row per folder: a name, a path and the highest mode it allows. Stored as "name|mode|path".
+    const rows = (value || []).map(s => { const [n, m, ...p] = s.split("|"); return {name: n || "", mode: m || "read_only", path: p.join("|")}; });
+    const modes = ["read_only", "read_write", "full_repository"];
+    const sync = () => set(rows.filter(r => r.name.trim() && r.path.trim()).map(r => [r.name.trim(), r.mode, r.path.trim()].join("|")));
+    const box = el("div", {class: "folders"});
+    const draw = () => {
+      box.replaceChildren(...rows.map((r, i) => {
+        const name = el("input", {type: "text", placeholder: "name (for example nifty)", "aria-label": "Folder name"});
+        name.value = r.name; name.addEventListener("input", e => { r.name = e.target.value; sync(); });
+        const path = el("input", {type: "text", placeholder: "C:\\path\\to\\folder", "aria-label": "Folder path"});
+        path.value = r.path; path.addEventListener("input", e => { r.path = e.target.value; sync(); });
+        const mode = el("select", {"aria-label": "Highest permission mode", onchange: e => { r.mode = e.target.value; sync(); }},
+          ...modes.map(o => el("option", {value: o, text: LABELS[o] || o})));
+        mode.value = r.mode;
+        const del = el("button", {type: "button", text: "Remove", onclick: () => { rows.splice(i, 1); sync(); draw(); }});
+        return el("div", {class: "checks", style: "gap:6px;margin-bottom:6px"}, name, mode, path, del);
+      }), el("button", {type: "button", text: "+ Add folder", onclick: () => { rows.push({name: "", mode: "read_only", path: ""}); draw(); }}));
+    };
+    draw();
+    input = box;
   } else if (spec.kind === "list") {
     const suggestions = spec.provider ? [] : settingsData.model_suggestions;  // the suggestions are Claude models
     const known = suggestions.map(m => m.id), chosen = new Set(value || []);

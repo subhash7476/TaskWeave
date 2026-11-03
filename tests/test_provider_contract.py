@@ -290,7 +290,8 @@ def test_list_providers_reports_each_providers_own_choices(make_config, managers
     assert listing["claude"]["job_choices"]["max_cost_usd"] == 3.0
     echo_choices = listing["echo"]["job_choices"]
     assert echo_choices == {"models": ["echo-1"], "default_model": None, "efforts": ["low", "high"],
-                            "default_effort": "high", "max_cost_usd": None}
+                            "default_effort": "high", "max_cost_usd": None,
+                            "folders": [{"name": "workspace", "max_permission_mode": "read_only"}]}
     assert listing["echo"]["capabilities"]["supported_permission_modes"] == ["read_only"]
 
 
@@ -322,7 +323,7 @@ def test_health_checks_every_enabled_providers_cli(env, echo):
     env.update(TASKWEAVE_PROVIDERS="claude,echo")
     report = health.run_checks(env, kind="environment")
     checks = {c["id"]: c for c in report["checks"]}
-    assert list(checks) == ["settings", "cli", "cli_echo", "workspace", "data_dirs", "jobs_dir", "jobs"]
+    assert list(checks) == ["settings", "cli", "cli_echo", "workspace", "data_dirs", "folders", "jobs_dir", "jobs"]
     assert checks["cli_echo"]["title"] == "Echo CLI CLI"
     assert checks["cli_echo"]["summary"] == "Echo CLI 1.2.3, signed in (api-key)."
     assert "Providers: Claude Code (default), Echo CLI." in checks["settings"]["details"]

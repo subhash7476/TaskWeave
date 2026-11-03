@@ -56,7 +56,7 @@ class SettingsError(Exception):
 class Field:
     key: str
     label: str
-    kind: str  # path | paths | text | int | number | bool | choice | list | choices
+    kind: str  # path | paths | folders | text | int | number | bool | choice | list | choices
     env: str | None
     restart: bool  # True: the server must be restarted for a change to apply
     help: str
@@ -83,6 +83,10 @@ FIELDS: tuple[Field, ...] = (
     Field("data_dirs", "Read-only data folders", "paths", cfg.ENV_DATA_DIRS, True,
           "Folders that read-only jobs may also read, one per line. Never added to read_write or "
           "full_repository jobs. Must not overlap the jobs folder."),
+    Field("folders", "Working folders", "folders", cfg.ENV_FOLDERS, True,
+          "Folders a job can be run in, chosen by name, each with the highest permission mode it allows. "
+          "The workspace above is always available as \"workspace\". A job's mode is also limited by "
+          "the permission cap. Must not overlap the jobs folder."),
     Field("claude_bin", "Claude CLI", "path", cfg.ENV_CLAUDE_BIN, True,
           "Path to the claude executable. Empty: found on PATH."),
     Field("max_permission_mode", "Permission cap", "choice", cfg.ENV_MAX_PERMISSION_MODE, True,
@@ -227,6 +231,19 @@ def _check_value(spec: Field, value: Any) -> tuple[Any, str | None]:
         if any(os.pathsep in v for v in items):
             return None, f"must not contain {os.pathsep!r} in a folder name"
         return (list(dict.fromkeys(items)) or None), None
+    if spec.kind == "folders":
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            return None, "must be a list of name|mode|path entries"
+        items = [v.strip() for v in value if v.strip()]
+        for item in items:
+            parts = [p.strip() for p in item.split("|")]
+            if len(parts) != 3 or not all(parts):
+                return None, "needs a name, a mode and a path for every folder"
+            if any(ord(ch) < 32 for ch in item) or os.pathsep in parts[2]:
+                return None, f"must not contain control characters or {os.pathsep!r} in a folder path"
+            if parts[1] not in MODES:
+                return None, f"mode must be one of {', '.join(MODES)}"
+        return (list(dict.fromkeys(items)) or None), None
     if spec.kind in ("list", "choices"):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             return None, "must be a list of text values"
@@ -296,6 +313,12 @@ def _resolve(value: str, root: str | None) -> str:
     return str(path)
 
 
+def _resolve_folder_entry(entry: str, root: str | None) -> str:
+    """A ``name|mode|path`` entry with its path resolved against the root, like other folders."""
+    name, mode, path = (p.strip() for p in entry.split("|"))
+    return f"{name}|{mode}|{_resolve(path, root)}"
+
+
 def profile_env(values: Mapping[str, Any]) -> dict[str, str]:
     """The TASKWEAVE_* settings a profile stands for."""
     env: dict[str, str] = {}
@@ -308,6 +331,8 @@ def profile_env(values: Mapping[str, Any]) -> dict[str, str]:
             env[spec.env] = _resolve(value, root)
         elif spec.kind == "paths":
             env[spec.env] = os.pathsep.join(_resolve(v, root) for v in value)
+        elif spec.kind == "folders":
+            env[spec.env] = os.pathsep.join(_resolve_folder_entry(v, root) for v in value)
         elif spec.kind == "bool":
             env[spec.env] = "true" if value else "false"
         elif spec.kind in ("list", "choices"):

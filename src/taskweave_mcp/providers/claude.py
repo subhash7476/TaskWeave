@@ -192,7 +192,7 @@ class ClaudeProvider:
             cmd += ["--fallback-model", request.fallback_model]
         from .catalog import child_env  # the catalog imports this module
 
-        return LaunchSpec(argv=cmd, cwd=config.workspace, env=child_env(self.id, config.pass_env))
+        return LaunchSpec(argv=cmd, cwd=request.workdir or config.workspace, env=child_env(self.id, config.pass_env))
 
     def parse_output(self, raw: str) -> ProviderOutput:
         if stream_output.is_stream(raw):

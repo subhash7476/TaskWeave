@@ -152,6 +152,9 @@ class JobRequest:
     data_dirs: tuple[Path, ...] = ()
     # No tools at all (read_only only). Set by the first-run test task, never by an MCP client.
     tool_free: bool = False
+    # The folder the job runs in. None: the configured workspace. Set from a named folder the
+    # operator listed (Config.folders); a prompt can never supply a path.
+    workdir: Path | None = None
 
 
 @dataclass(frozen=True)
