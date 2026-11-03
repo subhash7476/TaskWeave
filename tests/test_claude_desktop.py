@@ -77,6 +77,18 @@ def test_candidates_skips_a_link(tmp_path):
     assert found == []
 
 
+def test_candidates_one_none_and_a_folder_without_the_file(tmp_path):
+    roaming = tmp_path / "Roaming"
+    env = {"APPDATA": str(roaming)}
+    assert cd.candidates(platform="win32", environ=env, home=tmp_path) == []
+    folder = roaming / "Claude"
+    folder.mkdir(parents=True)
+    assert cd.candidates(platform="win32", environ=env, home=tmp_path) == []
+    config = config_at(folder, {"mcpServers": {}})
+    found = cd.candidates(platform="win32", environ=env, home=tmp_path)
+    assert len(found) == 1 and found[0]["path"] == str(config)
+
+
 def test_preview_new_unchanged_and_different_never_returns_file_values(tmp_path):
     path = config_at(tmp_path, {"mcpServers": {"other": {"env": {"SECRET": "do-not-leak"}}}})
     new = cd.preview(path, ENTRY)
@@ -97,21 +109,28 @@ def test_preview_new_unchanged_and_different_never_returns_file_values(tmp_path)
 
 def test_apply_preserves_other_keys_order_and_a_byte_exact_backup(tmp_path):
     path = config_at(tmp_path, None)
-    original = b'{\n  "zeta": 1,\n  "mcpServers": {"other": {"command": "x"}},\n  "alpha": 2\n}\n'
+    original = (
+        b'{\n  "zeta": 1,\n  "mcpServers": {"other": {"command": "x"}, "second": {"command": "y"}},\n'
+        b'  "alpha": 2\n}\n'
+    )
     path.write_bytes(original)
     preview = cd.preview(path, ENTRY)
     result = cd.apply(path, ENTRY, preview["config_hash"], confirm=True)
     assert result["status"] == "written" and result["backup"].startswith(path.name + cd.BACKUP_MARK)
     new = json.loads(path.read_text(encoding="utf-8"))
     assert list(new) == ["zeta", "mcpServers", "alpha"]
-    assert list(new["mcpServers"]) == ["other", "taskweave"]
-    assert new["zeta"] == 1 and new["alpha"] == 2 and new["mcpServers"]["other"] == {"command": "x"}
+    assert list(new["mcpServers"]) == ["other", "second", "taskweave"]
+    assert new["zeta"] == 1 and new["alpha"] == 2
+    assert new["mcpServers"]["other"] == {"command": "x"}
+    assert new["mcpServers"]["second"] == {"command": "y"}
     assert (tmp_path / result["backup"]).read_bytes() == original
 
     again = cd.preview(path, ENTRY)
     assert again["status"] == "unchanged"
+    before = path.stat().st_mtime_ns
     second = cd.apply(path, ENTRY, again["config_hash"], confirm=True)
     assert second["status"] == "unchanged" and second["backup"] is None
+    assert path.stat().st_mtime_ns == before, "an unchanged apply must not touch the file"
     assert len(list(tmp_path.glob(path.name + cd.BACKUP_MARK + "*"))) == 1
 
 
@@ -168,6 +187,19 @@ def test_preview_refuses_bad_json_a_top_level_array_a_bad_mcp_servers_and_garbag
     path.write_text("", encoding="utf-8")
     with pytest.raises(cd.ClaudeDesktopError, match="not valid JSON"):
         cd.preview(path, ENTRY)
+
+
+def test_an_unreadable_file_is_refused_without_writing(tmp_path, monkeypatch):
+    path = config_at(tmp_path, {"mcpServers": {}})
+    original = path.read_bytes()
+
+    def deny(self, *args, **kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "open", deny)
+    with pytest.raises(cd.ClaudeDesktopError, match="could not be read"):
+        cd.preview(path, ENTRY)
+    assert path.stat().st_size == len(original)
 
 
 def test_preview_refuses_a_file_over_one_megabyte(tmp_path):

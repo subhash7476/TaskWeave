@@ -894,7 +894,8 @@ function wizClaudePanel() {
   } else {
     const select = el("select");
     for (const candidate of list) {
-      const option = el("option", {value: candidate.path, text: candidate.path + (candidate.has_taskweave ? " (TaskWeave is already there)" : "")});
+      const when = candidate.modified ? " (modified " + candidate.modified + ")" : "";
+      const option = el("option", {value: candidate.path, text: candidate.path + when + (candidate.has_taskweave ? " (TaskWeave is already there)" : "")});
       if (candidate.path === wiz.claudePath) option.selected = true;
       select.append(option);
     }

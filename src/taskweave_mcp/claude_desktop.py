@@ -261,8 +261,10 @@ def _read(path: Path) -> tuple[dict, bytes | None, str | None]:
         raise ClaudeDesktopError("That file is not UTF-8 text. It was not touched.") from None
     try:
         data = json.loads(text)
-    except json.JSONDecodeError:
-        raise ClaudeDesktopError("That file is not valid JSON. It was not touched.") from None
+    except json.JSONDecodeError as exc:
+        raise ClaudeDesktopError(
+            f"That file is not valid JSON (line {exc.lineno}, column {exc.colno}). It was not touched."
+        ) from None
     if not isinstance(data, dict):
         raise ClaudeDesktopError("That file does not contain a JSON object. It was not touched.")
     if "mcpServers" in data and not isinstance(data["mcpServers"], dict):
