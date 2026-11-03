@@ -57,6 +57,13 @@ GH_NOT_SIGNED_IN = (
 )
 
 
+WORKSPACE_NOTE = (
+    "This folder is the TaskWeave workspace.\n"
+    "TaskWeave jobs can read the files here. By default they cannot change them: editing needs a\n"
+    "write mode that you allow in the control center's Settings (the permission cap).\n"
+)
+
+
 class InstallError(Exception):
     """A problem the user can act on; main() prints it without a traceback."""
 
@@ -411,7 +418,7 @@ def run_install(args: argparse.Namespace) -> int:
     starter = workspace / "README.txt"
     if not starter.exists():
         starter.write_bytes(
-            b"This folder is the TaskWeave workspace.\nThe coding agent can read and edit files here.\n"
+            WORKSPACE_NOTE.encode("utf-8")
         )
 
     for line in claude_notes():

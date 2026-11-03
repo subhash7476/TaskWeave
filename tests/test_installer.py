@@ -569,6 +569,8 @@ def test_install_creates_venv_runs_doctor_and_upgrades_without_touching_settings
     python = ti.venv_python(root / "venv")
     assert installed_version(python) == "1.0.0"
     assert (workspace / "README.txt").is_file() and (root / "jobs").is_dir()
+    note = (workspace / "README.txt").read_text(encoding="utf-8")
+    assert "cannot change them" in note and "edit files here" not in note  # read-only is the default
     assert "[profiles.taskweave]" in settings.read_text(encoding="utf-8")
     calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     assert calls == [["doctor", "--profile", "taskweave", "--config", str(settings)]]
