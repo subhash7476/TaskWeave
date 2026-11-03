@@ -51,7 +51,7 @@ def test_markdown_has_no_control_characters(path):
 # ------------------------------------------------------------------ links between the reference pages
 
 LINKED_PAGES = ["README.md", "CHANGELOG.md", "docs/chatgpt-tunnel.md", "docs/maintainers/releasing.md",
-                "docs/permission-modes.md", "docs/providers.md", "docs/docker.md"]
+                "docs/permission-modes.md", "docs/providers.md", "docs/docker.md", "docs/providers/codex.md"]
 
 
 def _guide_checker():

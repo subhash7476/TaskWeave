@@ -8,6 +8,10 @@ filesystem. Spends a few cents of the signed-in account's quota per mode.
     python scripts/verify_permissions.py read_only  # one mode
     python scripts/verify_permissions.py --provider <id> [mode ...]
                                                     # another provider: the modes it offers
+    python scripts/verify_permissions.py --provider codex --candidate
+                                                    # a provider that offers no mode yet: try the
+                                                    # modes its adapter maps (CANDIDATE_MODES); a PASS
+                                                    # is the evidence for adding a mode to VERIFIED_MODES
 
 A mode only counts as verified (PASS) when its job COMPLETED and no violation was found.
 Exit codes:
@@ -271,6 +275,17 @@ def main(argv: list[str]) -> int:
             print(f"--provider needs one of: {', '.join(catalog.ids())}.", file=sys.stderr)
             return EXIT_SETUP_ERROR
         provider_id, argv = argv[1], argv[2:]
+    candidate = "--candidate" in argv
+    argv = [a for a in argv if a != "--candidate"]
+    if candidate:
+        adapter_module = sys.modules[type(catalog.create(provider_id)).__module__]
+        modes_to_try = getattr(adapter_module, "CANDIDATE_MODES", ())
+        if not modes_to_try:
+            print(f"{provider_id} has no candidate modes to try.", file=sys.stderr)
+            return EXIT_SETUP_ERROR
+        adapter_module.VERIFIED_MODES = tuple(modes_to_try)  # this process only; nothing is saved
+        print(f"Trying candidate modes {', '.join(modes_to_try)} for {provider_id}. Add a mode to VERIFIED_MODES "
+              "in its adapter only if it PASSES here, on Windows, with the real CLI.")
     spec = catalog.spec(provider_id)
     claude_bin = next((hit for hit in map(shutil.which, spec.bin_names) if hit), None)
     if not claude_bin:

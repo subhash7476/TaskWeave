@@ -779,6 +779,12 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             f"got {provider!r}."
         )
     providers = tuple(p for p in providers if catalog.has(p))
+    for pid in providers:  # a provider that offers no mode could never run a job: say so at start-up
+        adapter = catalog.create(pid)
+        if not adapter.descriptor().capabilities.supported_permission_modes:
+            problems.append(getattr(adapter, "not_offered_reason", None) or (
+                f"{catalog.spec(pid).display_name} offers no permission mode in this release. "
+                f"Remove {pid} from {ENV_PROVIDERS}."))
     clis = {pid: _resolve_cli(env, catalog.spec(pid), problems, warnings) for pid in providers}
     claude_bin = clis.get("claude", "")
 

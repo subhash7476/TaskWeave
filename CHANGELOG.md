@@ -6,6 +6,7 @@ All notable changes to TaskWeave. Releases are published on the public TaskWeave
 
 ### Added
 
+- **Codex CLI provider (switched off).** An adapter for OpenAI's Codex CLI ships with this release. It offers no permission mode until `scripts/verify_permissions.py --provider codex --candidate` passes with the real CLI; until then start-up refuses `codex` in `TASKWEAVE_PROVIDERS` and says how to verify it. See `docs/providers/codex.md`.
 - **Docker image.** `packaging/docker/Dockerfile` runs TaskWeave's HTTP server with Claude Code inside a container as an unprivileged user, signed in with an API key; see `docs/docker.md`.
 - **Claude Desktop extension.** `TaskWeave-<version>.mcpb` installs TaskWeave into Claude Desktop with a double-click: no Python and no installer. Claude Desktop installs the tested dependency versions itself (MCPB `uv` type) and asks for the workspace folder, optionally the Claude Code program and jobs folder, and the spending limits.
 - **Spending limits.** New daily and monthly budgets for all jobs together (`TASKWEAVE_DAILY_BUDGET_USD`, `TASKWEAVE_MONTHLY_BUDGET_USD`, or **Settings**). Once a budget is used up, new jobs are refused with `budget_exceeded` until it resets; each job's cost is recorded in its metadata (`cost_usd`) and in `spend.jsonl`. The installer's starter profile now caps a job at $2 and all jobs at $10 a day, and Health shows what was spent.

@@ -6,7 +6,7 @@ TaskWeave runs long tasks in the background using the Claude Code you already ha
 
 **New here?** The [user guides](docs/guides/README.md) take you from no install to a real task. Start with [Start here](docs/guides/00-start-here.md); it explains the Claude Desktop and ChatGPT paths. The rest of this README is the reference. User-visible changes are in [CHANGELOG.md](CHANGELOG.md).
 
-**Works today:** Claude Code, with a choice of model and effort per job, follow-up turns grouped into threads, text files sent back as artifacts (CSV, Markdown, JSON, diagrams), read-only attachment input (text, Markdown, CSV, PDF and common images), and a local control center for jobs, settings and health checks. **Not available yet:** Codex, Gemini, attachments for jobs that can write, and binary files such as images back from Claude. They are planned and are not part of this release.
+**Works today:** Claude Code, with a choice of model and effort per job, follow-up turns grouped into threads, text files sent back as artifacts (CSV, Markdown, JSON, diagrams), read-only attachment input (text, Markdown, CSV, PDF and common images), and a local control center for jobs, settings and health checks. **Included but switched off:** OpenAI's Codex CLI ([docs/providers/codex.md](docs/providers/codex.md)): the adapter is complete, and it offers permission modes once the real-CLI permission check passes for them. **Not available yet:** Gemini, attachments for jobs that can write, and binary files such as images back from Claude.
 
 > **Renamed.** This project was previously called `claude-research-bridge`. The old command names, Python module and `CLAUDE_BRIDGE_*` settings still work for now but are deprecated. See [Upgrading](#upgrading-from-claude-research-bridge).
 
@@ -190,7 +190,7 @@ Settings come from environment variables, or from a named profile in a settings 
 |---|---|---|
 | `TASKWEAVE_WORKSPACE` | **required** | Directory Claude runs in. Must exist. |
 | `TASKWEAVE_CLAUDE_BIN` | `claude` from `PATH` | Path to the Claude CLI. |
-| `TASKWEAVE_PROVIDERS` | `claude` | Providers this server runs, comma-separated. Only `claude` exists in this release; see [docs/providers.md](docs/providers.md) for how further providers are configured. |
+| `TASKWEAVE_PROVIDERS` | `claude` | Providers this server runs, comma-separated: `claude`, and `codex` once verified ([docs/providers/codex.md](docs/providers/codex.md); until then start-up refuses it and says how to verify it). See [docs/providers.md](docs/providers.md) for how providers are configured. |
 | `TASKWEAVE_PROVIDER` | the first of `TASKWEAVE_PROVIDERS` | Provider for jobs whose client does not name one. Must be one of `TASKWEAVE_PROVIDERS`. |
 | `TASKWEAVE_DATA_DIRS` | none | Extra folders that `read_only` jobs may read, as absolute paths separated like `PATH` (`;` on Windows, `:` elsewhere). Never added to `read_write` or `full_repository` jobs. See [Read-only data folders](#read-only-data-folders). |
 | `TASKWEAVE_FOLDERS` | none | Named working folders a job can be run in, as `name\|mode\|path` entries separated like `PATH`. A job picks one by name; its mode is limited by the folder's mode and the permission cap. See [Working folders](#working-folders). |
