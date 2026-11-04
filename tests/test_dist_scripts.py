@@ -242,4 +242,4 @@ def test_smoke_script_fails_safely_without_its_inputs(tmp_path):
 def test_smoke_script_imports_cleanly_and_lists_the_documented_commands():
     smoke = load("smoke_installed")
     assert smoke.SCRIPTS == cd.EXPECTED_SCRIPTS
-    assert len(smoke.TOOLS) == 8
+    assert len(smoke.TOOLS) == 15  # the task names and the older research names (review item 5.2)

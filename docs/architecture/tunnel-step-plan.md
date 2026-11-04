@@ -1,5 +1,7 @@
 # Stage 3: connect to ChatGPT through the OpenAI tunnel client
 
+**Scope frozen (2026-11-03, review item 2.6).** PR A, B1 and B2 are merged and complete the machine side. No new features go into the Windows tunnel path; only fixes and updates for new tunnel-client versions (`verified_manifest.py`). ChatGPT on other systems, and other remote clients, are planned through OAuth on the HTTP transport instead ([`oauth-http-plan.md`](oauth-http-plan.md)).
+
 Status: PR A merged; PR B is planned in [`tunnel-pr-b-plan.md`](tunnel-pr-b-plan.md) (out for independent review); revised after review (section 10). Stage 3 of [`onboarding-plan.md`](onboarding-plan.md); Stages 1 (installer, PR 22) and 2 (setup wizard, PR 23) are merged.
 
 ## 1. Problem

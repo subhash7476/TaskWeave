@@ -300,3 +300,22 @@ def test_relative_and_wrongly_named_paths_are_refused(tmp_path):
         cd.preview(tmp_path / "other.json", ENTRY)
     with pytest.raises(cd.ClaudeDesktopError, match="folder does not exist"):
         cd.preview(tmp_path / "missing" / cd.CONFIG_NAME, ENTRY)
+
+
+def test_allowed_path_accepts_only_claude_desktops_own_locations(tmp_path):
+    appdata, local = tmp_path / "Roaming", tmp_path / "Local"
+    store = local / "Packages" / "Claude_pzs8sxrjxfjjc"
+    store.mkdir(parents=True)
+    env = {"APPDATA": str(appdata), "LOCALAPPDATA": str(local)}
+    win = {"platform": "win32", "environ": env, "home": tmp_path}
+    assert cd.allowed_path(appdata / "Claude" / cd.CONFIG_NAME, **win)
+    assert cd.allowed_path(store / "LocalCache" / "Roaming" / "Claude" / cd.CONFIG_NAME, **win)
+    assert not cd.allowed_path(tmp_path / "Claude" / cd.CONFIG_NAME, **win)  # right name, wrong place
+    assert not cd.allowed_path(appdata / "Other" / cd.CONFIG_NAME, **win)
+    mac = {"platform": "darwin", "environ": {}, "home": tmp_path}
+    assert cd.allowed_path(tmp_path / "Library" / "Application Support" / "Claude" / cd.CONFIG_NAME, **mac)
+    assert not cd.allowed_path(tmp_path / ".config" / "Claude" / cd.CONFIG_NAME, **mac)
+    linux = {"platform": "linux", "environ": {}, "home": tmp_path}
+    assert not cd.allowed_path(tmp_path / ".config" / "Claude" / cd.CONFIG_NAME, **linux)
+    assert "not supported" in cd.where_claude_keeps_it(**linux)
+    assert str(appdata / "Claude" / cd.CONFIG_NAME) in cd.where_claude_keeps_it(**win)

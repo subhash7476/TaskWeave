@@ -1,0 +1,4 @@
+# Only constraints.txt and the built wheel are copied into the image (packaging/docker/Dockerfile).
+*
+!constraints.txt
+!dist/taskweave_mcp-*-py3-none-any.whl

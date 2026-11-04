@@ -11,9 +11,9 @@ TaskWeave runs long tasks in the background through your own signed-in Claude Co
 ## You need
 
 - A Windows, macOS or Linux computer where you can install software.
-- Python 3.10 or newer.
+- Nothing else to install first besides Claude Code: if you have no Python 3.10 or newer, the installer sets up a private copy for TaskWeave.
 - Claude Code installed and signed in.
-- Access to the private TaskWeave repository, so you can open its Releases page.
+- A web browser to open the [TaskWeave releases page](https://github.com/subhash7476/taskweave-releases/releases/latest). It is public: no GitHub account or invite is needed.
 - About 30 minutes for the Claude Desktop path, or about an hour for the ChatGPT path if an administrator has to grant permissions.
 - A willingness to copy a command into a window and click through dialogs. This is not a guide for someone who has never opened a terminal and will not.
 
@@ -23,7 +23,7 @@ TaskWeave runs long tasks in the background through your own signed-in Claude Co
 
    | Path | Choose it when | What it needs | Time |
    |---|---|---|---|
-   | Claude Desktop | You want the shortest path and no typed commands after the prerequisites. | Python, Claude Code, Claude Desktop, repository access. | About 30 minutes. |
+   | Claude Desktop | You want the shortest path and no typed commands after the prerequisites. | Python, Claude Code, Claude Desktop. | About 30 minutes. |
    | ChatGPT | You specifically need ChatGPT, for example because it is the client your team uses. | Everything above, plus an OpenAI tunnel, a runtime key, workspace permissions and a plan that allows custom connectors. | About an hour, including a wait of up to 30 minutes for role changes. |
    | Another MCP client | You already use a client that can speak HTTP or stdio. | The same prerequisites, plus the client's own MCP setup. | Depends on the client. |
 
@@ -43,7 +43,7 @@ You know which path you are on, what it needs, and roughly how long it takes. Yo
 
 | What you see | What to do |
 |---|---|
-| You do not have repository access | Ask the person who invited you to the TaskWeave repository. The releases are private, so there is no public download. |
+| The releases page does not open | Check the internet connection, or a company proxy that blocks GitHub. The address is https://github.com/subhash7476/taskweave-releases/releases/latest. |
 | You do not have Python or Claude Code | Ask a technical friend once for help with the prerequisites. [Before you install](01-before-you-install.md) lists every check. |
 | You need ChatGPT but cannot add custom connectors | Ask your ChatGPT workspace administrator. The plan and the workspace decide this; TaskWeave cannot change it. |
 | You are not sure which client you have | If it is Claude Desktop, use the Claude Desktop path. If it is a browser chat other than ChatGPT, read its MCP documentation first. |
@@ -69,7 +69,8 @@ You have chosen a path and opened its first guide.
 - **Connector**: ChatGPT's name for an MCP server it can call.
 - **Tunnel**: a private path from OpenAI to a program on your computer, so no inbound port is opened.
 - **Runtime key**: the secret the tunnel client uses to authenticate. TaskWeave never stores it.
-- **Release**: a tagged set of files on the private repository's Releases page.
+- **Release**: a tagged set of files on the public TaskWeave releases page.
+- **EULA**: the End User License Agreement, the terms you accept once when the installer asks.
 - **Wheel**: the Python package file that contains TaskWeave, ending in `.whl`.
 - **Checksum**: a fingerprint of a file, used to notice a wrong or incomplete download. It does not prove who published the file.
 - **Virtual environment**: a private folder for one program's Python packages, so it does not mix with other programs.

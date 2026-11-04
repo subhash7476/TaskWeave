@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import fsutil
 from .pathing import is_link_like, is_safe_regular_file, resolves_within
 from .redaction import redact, secret_values
 
@@ -398,7 +399,7 @@ class ArtifactStore:
             raise ArtifactError("Artifact manifest path must be a safe job-local file.")
         try:
             tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-            os.replace(tmp, path)
+            fsutil.replace(tmp, path)
         except Exception:
             try:
                 tmp.unlink()

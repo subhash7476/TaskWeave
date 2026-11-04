@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from taskweave_mcp import control, tunnel_checks, tunnel_setup
+from taskweave_mcp.tool_names import TOOL_NAMES
 
 HERE = Path(__file__).parent
 TOKEN = "t" * 43
@@ -189,6 +190,16 @@ def test_the_expected_tools_come_from_the_registry_not_a_count():
     assert missing["ok"] is False and missing["tools_missing"] == [TOOL_NAMES[-1]]
 
 
+def test_a_launcher_offering_one_set_of_tool_names_passes():
+    from taskweave_mcp import tool_names
+
+    for choice in ("task", "research"):
+        result = tunnel_checks.prove_launcher(script(tools=tool_names.names_for(choice)))
+        assert result["ok"] is True and result["tools_missing"] == [] and result["tools_extra"] == [], choice
+    half = tunnel_checks.prove_launcher(script(tools=tool_names.TASK_NAMES[:-2]))
+    assert half["ok"] is False and half["tools_missing"] == sorted(tool_names.TASK_NAMES[-2:])
+
+
 def test_something_that_is_not_taskweave_fails():
     result = tunnel_checks.prove_launcher(script(name="Other"))
     assert result["ok"] is False and "not TaskWeave" in result["reason"]
@@ -237,7 +248,7 @@ def test_failure_text_is_redacted_scrubbed_and_capped(tmp_path):
 def test_the_launcher_proof_runs_the_real_server_end_to_end(stub_env):
     result = tunnel_checks.prove_launcher([sys.executable, "-m", "taskweave_mcp", "--transport", "stdio",
                                            "--setup-check"])
-    assert result["ok"] is True and result["tools"] == 8
+    assert result["ok"] is True and result["tools"] == len(TOOL_NAMES) == 15
 
 
 @windows_only
@@ -444,7 +455,7 @@ def test_connect_writes_need_a_json_body_and_are_windows_only(make_client, path)
 def test_connect_state(make_client, profile):
     data = make_client(profiles=profile).get("/api/connect", headers=headers()).json()
     assert data["windows"] is True and data["profiles"] == ["taskweave"]
-    assert data["launcher_name"] == "taskweave-stdio.cmd" and len(data["tools"]) == 8
+    assert data["launcher_name"] == "taskweave-stdio.cmd" and data["tools"] == list(TOOL_NAMES)
     assert data["manifest"]["floor"] == "0.0.17"
     assert make_client(windows=False).get("/api/connect", headers=headers()).json()["windows"] is False
 
@@ -474,7 +485,9 @@ def test_the_launcher_route_needs_a_saved_profile_and_a_full_folder(make_client,
     assert post(client, "/api/connect/launcher", {"profile": "taskweave", "folder": "relative"}).status_code == 400
 
 
-def test_the_launcher_route_refuses_a_value_a_launcher_cannot_hold(make_client, tmp_path, workspace, fake_bin):
+def test_the_launcher_route_refuses_a_value_a_launcher_cannot_hold(make_client, tmp_path, workspace, fake_bin,
+                                                                   monkeypatch):
+    monkeypatch.setattr(tunnel_setup, "_short_path", lambda path: None)  # a drive with short names turned off
     odd = tmp_path / "wé"
     odd.mkdir()
     saved = {"workspace": str(odd), "jobs_dir": str(tmp_path / "j"), "claude_bin": fake_bin}
@@ -482,6 +495,22 @@ def test_the_launcher_route_refuses_a_value_a_launcher_cannot_hold(make_client, 
     response = post(client, "/api/connect/launcher", {"profile": "p", "folder": str(tmp_path / "out")})
     assert response.status_code == 422 and "ASCII" in response.json()["error"]
     assert not (tmp_path / "out").exists()
+
+
+@windows_only
+def test_on_windows_a_non_ascii_folder_is_written_as_its_real_short_name(make_client, tmp_path, fake_bin):
+    odd = tmp_path / "wé"
+    odd.mkdir()
+    short = tunnel_setup._short_path(str(odd))
+    saved = {"workspace": str(odd), "jobs_dir": str(tmp_path / "j"), "claude_bin": fake_bin}
+    client = make_client(profiles={"p": saved})
+    response = post(client, "/api/connect/launcher", {"profile": "p", "folder": str(tmp_path / "out")})
+    if short is None or not short.isascii():  # this drive keeps no short names: the refusal is the right answer
+        assert response.status_code == 422 and "ASCII" in response.json()["error"]
+        return
+    assert response.status_code == 200 and response.json()["written"] is True, response.json()
+    text = (tmp_path / "out" / tunnel_setup.LAUNCHER_NAME).read_text(encoding="utf-8")
+    assert text.isascii() and short in text and "wé" not in text
 
 
 def test_the_profile_variant_refuses_a_settings_file_under_local_app_data(make_client, profile, tmp_path, monkeypatch):
@@ -591,7 +620,8 @@ def test_the_connect_page_is_in_the_control_center_only(make_client, tmp_path):
 
     from taskweave_mcp import viewer
 
-    page = make_client().get("/").text
+    client = make_client()
+    page = client.get("/").text + client.get("/page.js").text
     assert 'data-view="connect"' in page and "/api/connect/prove" in page
     plain = TestClient(viewer.create_viewer_app(tmp_path), base_url=ORIGIN)
     assert plain.get("/api/connect").status_code == 404

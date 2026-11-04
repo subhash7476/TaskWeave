@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 
 from platformdirs import user_data_dir
 
-from . import launchers
+from . import launchers, tool_names
 from .permissions import MODES, READ_ONLY, READ_WRITE
 from .providers import catalog
 from .providers.base import EFFORTS, ProviderSpec
@@ -69,6 +69,7 @@ ENV_ALLOW_WEB = "TASKWEAVE_ALLOW_WEB"
 ENV_DESKTOP_NOTIFY = "TASKWEAVE_DESKTOP_NOTIFY"
 # Claude jobs stream their events to stdout.txt so a running job can be followed. Off by default.
 ENV_STREAM_OUTPUT = "TASKWEAVE_STREAM_OUTPUT"
+ENV_TOOL_NAMES = "TASKWEAVE_TOOL_NAMES"  # both | task | research (tool_names.py)
 ENV_PASS_ENV = "TASKWEAVE_PASS_ENV"
 ENV_AUTH_TOKEN = "TASKWEAVE_AUTH_TOKEN"
 ENV_MAX_QUEUE = "TASKWEAVE_MAX_QUEUE"
@@ -94,6 +95,8 @@ ENV_DEFAULT_MODEL = "TASKWEAVE_DEFAULT_MODEL"
 ENV_EFFORTS = "TASKWEAVE_EFFORTS"
 ENV_DEFAULT_EFFORT = "TASKWEAVE_DEFAULT_EFFORT"
 ENV_MAX_COST_USD = "TASKWEAVE_MAX_COST_USD"
+ENV_DAILY_BUDGET_USD = "TASKWEAVE_DAILY_BUDGET_USD"
+ENV_MONTHLY_BUDGET_USD = "TASKWEAVE_MONTHLY_BUDGET_USD"
 ENV_FALLBACK_MODEL = "TASKWEAVE_FALLBACK_MODEL"
 # Settings file and profile (see settings.py).
 ENV_CONFIG = "TASKWEAVE_CONFIG"
@@ -116,6 +119,7 @@ _CLAUDE_SETTING_NAMES = {
 # Names introduced with multi-provider support have no CLAUDE_BRIDGE_ alias.
 _NO_LEGACY_NAMES = {
     ENV_PROVIDERS, ENV_DATA_DIRS, ENV_FOLDERS, ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY, ENV_STREAM_OUTPUT,
+    ENV_DAILY_BUDGET_USD, ENV_MONTHLY_BUDGET_USD, ENV_TOOL_NAMES,
     _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"],
 }
 
@@ -199,11 +203,14 @@ class Config:
     allow_web: bool = False
     desktop_notify: bool = False
     stream_output: bool = False
+    tool_names: str = tool_names.DEFAULT  # which MCP tool names to offer (tool_names.CHOICES)
     pass_env: tuple[str, ...] = ()
     auth_token: str | None = field(default=None, repr=False)
     max_queue: int = 20
     max_jobs: int = 200
     retention_days: int = 14
+    daily_budget_usd: float | None = None  # all jobs together, per local day (budget.py)
+    monthly_budget_usd: float | None = None
     viewer_url: str | None = None  # loopback viewer/control-center base URL, or None
     max_prompt_chars: int = 12000
     max_result_chars: int = 30000
@@ -399,6 +406,22 @@ def _setting(
             "them match (values are not shown)."
         )
     return found[0]
+
+
+def _dollars(env: Mapping[str, str], name: str, problems: list[str], warnings: list[str]) -> float | None:
+    """An optional amount of US dollars: more than 0 and less than a million, or unset."""
+    used, raw = _setting(env, name, problems, warnings)
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        problems.append(f"{used} must be a number of US dollars, got {raw!r}.")
+        return None
+    if not 0 < value < 1_000_000:
+        problems.append(f"{used} must be more than 0 and less than 1000000, got {raw}.")
+        return None
+    return value
 
 
 def _int(
@@ -688,23 +711,24 @@ def _resolve_cli(env: Mapping[str, str], spec: ProviderSpec, problems: list[str]
             problems.append(f"{name} not found on PATH. Install it and sign in, or set {setting}.")
         else:
             cli = found
-    if cli and os.name == "nt" and launchers.is_shim(cli):
-        if not spec.node_entry:
+    if cli and _is_windows() and launchers.is_shim(cli):
+        if launchers.resolve_npm_shim(cli, allow_node=spec.node_entry) is None:
+            reason = launchers.shim_problem(cli)
             problems.append(
-                f"{used} resolves to a .cmd/.bat shim ({cli}). Windows would pass prompts "
-                "through cmd.exe, which truncates multi-line prompts and allows command injection. "
-                + (f"Point {setting} at the native claude.exe instead. A .cmd here usually means "
-                   "Claude Code was installed with npm; the native installer provides claude.exe."
+                f"{used} resolves to a .cmd/.bat shim ({cli}) that TaskWeave cannot run without cmd.exe: "
+                f"{reason}. cmd.exe truncates multi-line prompts and allows command injection, so it is never used. "
+                + ("Reinstall Claude Code with npm (npm install -g @anthropic-ai/claude-code, without "
+                   "--ignore-scripts), or install the native claude.exe (irm https://claude.ai/install.ps1 | iex "
+                   f"in PowerShell) and point {setting} at it."
                    if spec.id == "claude"
                    else f"Point {setting} at the CLI's executable instead.")
             )
-        elif launchers.resolve_npm_shim(cli) is None:
-            problems.append(
-                f"{used} resolves to a .cmd/.bat shim ({cli}) whose Node entry point could not be "
-                "found. TaskWeave never runs CLIs through cmd.exe; point "
-                f"{setting} at the CLI's .js entry point instead."
-            )
     return cli
+
+
+def _is_windows() -> bool:
+    """Where .cmd shims exist (a function, so tests can check the Windows rules on any system)."""
+    return os.name == "nt"
 
 
 def load_config(env: Mapping[str, str] | None = None) -> Config:
@@ -757,6 +781,12 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             f"got {provider!r}."
         )
     providers = tuple(p for p in providers if catalog.has(p))
+    for pid in providers:  # a provider that offers no mode could never run a job: say so at start-up
+        adapter = catalog.create(pid)
+        if not adapter.descriptor().capabilities.supported_permission_modes:
+            problems.append(getattr(adapter, "not_offered_reason", None) or (
+                f"{catalog.spec(pid).display_name} offers no permission mode in this release. "
+                f"Remove {pid} from {ENV_PROVIDERS}."))
     clis = {pid: _resolve_cli(env, catalog.spec(pid), problems, warnings) for pid in providers}
     claude_bin = clis.get("claude", "")
 
@@ -847,11 +877,18 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     allow_web = _bool(env, ENV_ALLOW_WEB, False, problems, warnings, sensitive=True)
     desktop_notify = _bool(env, ENV_DESKTOP_NOTIFY, False, problems, warnings)
     stream_output = _bool(env, ENV_STREAM_OUTPUT, False, problems, warnings)
+    used_names, raw_names = _setting(env, ENV_TOOL_NAMES, problems, warnings)
+    names_choice = (raw_names or tool_names.DEFAULT).lower()
+    if names_choice not in tool_names.CHOICES:
+        problems.append(f"{used_names} must be one of {', '.join(tool_names.CHOICES)}, got {raw_names!r}.")
+        names_choice = tool_names.DEFAULT
     _, raw_pass = _setting(env, ENV_PASS_ENV, problems, warnings, kind="list", sensitive=True)
     pass_env = tuple(n.strip() for n in (raw_pass or "").split(",") if n.strip())
     max_queue = _int(env, ENV_MAX_QUEUE, 20, 0, problems, warnings)
     max_jobs = _int(env, ENV_MAX_JOBS, 200, 1, problems, warnings)
     retention_days = _int(env, ENV_RETENTION_DAYS, 14, 0, problems, warnings)
+    daily_budget = _dollars(env, ENV_DAILY_BUDGET_USD, problems, warnings)
+    monthly_budget = _dollars(env, ENV_MONTHLY_BUDGET_USD, problems, warnings)
     viewer_url = _viewer_url(env, problems, warnings)
     max_prompt = _int(env, ENV_MAX_PROMPT_CHARS, 12000, 1, problems, warnings)
     max_result = _int(env, ENV_MAX_RESULT_CHARS, 30000, 100, problems, warnings)
@@ -909,11 +946,14 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         allow_web=allow_web,
         desktop_notify=desktop_notify,
         stream_output=stream_output,
+        tool_names=names_choice,
         pass_env=pass_env,
         auth_token=auth_token,
         max_queue=max_queue,
         max_jobs=max_jobs,
         retention_days=retention_days,
+        daily_budget_usd=daily_budget,
+        monthly_budget_usd=monthly_budget,
         viewer_url=viewer_url,
         max_prompt_chars=max_prompt,
         max_result_chars=max_result,

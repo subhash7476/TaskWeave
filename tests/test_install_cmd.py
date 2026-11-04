@@ -67,7 +67,8 @@ def test_install_cmd_says_what_is_missing_without_a_traceback(tmp_path):
     assert result.returncode == 1
     combined = result.stdout + result.stderr
     assert "install.ps1 was not found" in combined
-    assert "Download install.ps1 and taskweave_install.py" in combined
+    assert "Extract All" in combined  # the likely cause: run from inside the zip (review item 3.4)
+    assert "download install.ps1 and taskweave_install.py" in combined
     assert "Traceback" not in combined
 
 

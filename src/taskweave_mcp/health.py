@@ -18,8 +18,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from . import budget, runner, settings
 from . import config as cfg
-from . import runner, settings
 from .providers import catalog
 from .providers.base import Provider
 from .viewer import _meta, job_dirs, summarize
@@ -32,10 +32,11 @@ RECENT = timedelta(hours=24)
 
 
 NATIVE_CLAUDE_HINT = (
-    "This is Claude Code installed with npm. Install the native Claude Code in PowerShell with "
-    "irm https://claude.ai/install.ps1 | iex (it puts claude.exe in %USERPROFILE%\\.local\\bin), "
-    "then set the Claude CLI path in Settings to that claude.exe. You can then remove the npm copy "
-    "with npm uninstall -g @anthropic-ai/claude-code."
+    "This is Claude Code installed with npm, and its claude.exe is missing. Reinstall it with "
+    "npm install -g @anthropic-ai/claude-code (without --ignore-scripts), or install the native Claude Code "
+    "in PowerShell with irm https://claude.ai/install.ps1 | iex (it puts claude.exe in "
+    "%USERPROFILE%\\.local\\bin) and set the Claude CLI path in Settings to that claude.exe; you can then "
+    "remove the npm copy with npm uninstall -g @anthropic-ai/claude-code."
 )
 
 
@@ -144,9 +145,28 @@ def _settings_check(kind: str, problems: list[str], warnings: list[str],
     if config is None:
         return _check("settings", title, FAIL, "The server would not start; see the failed checks below.")
     details = _policy_lines(config)
+    spending = _budget_lines(config)
+    if spending and spending[-1].startswith("Used up:"):
+        return _check("settings", title, WARN, "A budget is used up: new jobs are refused until it resets.",
+                      [*warnings, *details, *spending], "Wait for the reset, or raise the budget in Settings.")
     if warnings:
-        return _check("settings", title, WARN, "Usable, with warnings.", [*warnings, *details])
-    return _check("settings", title, OK, "The server would start with these settings.", details)
+        return _check("settings", title, WARN, "Usable, with warnings.", [*warnings, *details, *spending])
+    return _check("settings", title, OK, "The server would start with these settings.", [*details, *spending])
+
+
+def _budget_lines(config: cfg.Config) -> list[str]:
+    """Spending against the daily and monthly budgets (item 4.2), from the jobs folder's ledger."""
+    if config.daily_budget_usd is None and config.monthly_budget_usd is None:
+        return []
+    state = budget.status(config.daily_budget_usd, config.monthly_budget_usd, config.jobs_dir)
+    lines = []
+    if config.daily_budget_usd is not None:
+        lines.append(f"Spent today: ${state['spent_today_usd']:.2f} of ${config.daily_budget_usd:g}")
+    if config.monthly_budget_usd is not None:
+        lines.append(f"Spent this month: ${state['spent_this_month_usd']:.2f} of ${config.monthly_budget_usd:g}")
+    if state["exhausted"]:
+        lines.append("Used up: " + state["exhausted"])
+    return lines
 
 
 def _cli_check(env: Mapping[str, str], problems: list[str], provider: Provider | None = None) -> dict[str, Any]:

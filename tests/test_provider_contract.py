@@ -364,3 +364,58 @@ def test_settings_problem_names_the_providers_field(tmp_path, echo):
         "providers": ["claude", "echo"], "echo_bin": str(tmp_path / "missing-cli.py"),
     })
     assert "Echo CLI CLI does not point to an executable file" in errors["echo_bin"]
+
+
+# ------------------------------------------------------------------ an npm shim of a native program (item 3.11)
+
+# Byte for byte what npm 10 writes for `npm install -g @anthropic-ai/claude-code` (2.1.317) on Windows.
+CLAUDE_SHIM = (
+    "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n"
+    '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*\r\n'
+)
+PLACEHOLDER = b'echo "Error: claude native binary not installed." >&2\nexit 1\n'
+
+
+def npm_claude(folder: Path, program: bytes = b"MZ\x90\x00 a real Windows program") -> Path:
+    exe = folder / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_bytes(program)
+    shim = folder / "claude.cmd"
+    shim.write_text(CLAUDE_SHIM, encoding="utf-8")
+    return shim
+
+
+def test_an_npm_claude_shim_runs_its_native_program_directly(tmp_path):
+    shim = npm_claude(tmp_path)
+    exe = (tmp_path / "node_modules/@anthropic-ai/claude-code/bin/claude.exe").resolve()
+    assert launchers.resolve_npm_shim(shim, allow_node=False) == [str(exe)]
+    assert launchers.launcher(str(shim)) == [str(exe)], "no node, no cmd.exe, and no node_entry needed"
+
+
+def test_a_placeholder_left_by_a_skipped_install_script_is_refused_with_the_reason(tmp_path):
+    shim = npm_claude(tmp_path, PLACEHOLDER)
+    assert launchers.resolve_npm_shim(shim) is None
+    assert "npm's install script did not run" in launchers.shim_problem(shim)
+    with pytest.raises(launchers.LauncherError, match="install script did not run"):
+        launchers.launcher(str(shim))
+
+
+def test_a_native_program_outside_the_shims_folder_is_refused(tmp_path):
+    (tmp_path / "outside.exe").write_bytes(b"MZ")
+    sub = tmp_path / "npm"
+    sub.mkdir()
+    (sub / "claude.cmd").write_text('@ECHO off\r\n"%dp0%\\..\\outside.exe" %*\r\n', encoding="utf-8")
+    assert launchers.resolve_npm_shim(sub / "claude.cmd") is None
+
+
+def test_the_claude_setting_accepts_an_npm_shim_on_windows(env, tmp_path, monkeypatch):
+    shim = npm_claude(tmp_path)
+    monkeypatch.setattr("taskweave_mcp.config._is_windows", lambda: True)
+    env.update(TASKWEAVE_PROVIDERS="claude", TASKWEAVE_CLAUDE_BIN=str(shim))
+    assert load_config(env).settings_for("claude").bin == str(shim)
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    env["TASKWEAVE_CLAUDE_BIN"] = str(npm_claude(broken, PLACEHOLDER))
+    with pytest.raises(ConfigError, match="native claude.exe") as caught:
+        load_config(env)
+    assert ".cmd/.bat shim" in str(caught.value) and "--ignore-scripts" in str(caught.value)

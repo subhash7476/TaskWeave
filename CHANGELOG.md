@@ -1,22 +1,45 @@
 # Changelog
 
-All notable changes to TaskWeave. Releases are private GitHub Releases; TaskWeave is not published to PyPI.
+All notable changes to TaskWeave. Releases are published on the public TaskWeave releases page (https://github.com/subhash7476/taskweave-releases/releases); TaskWeave is not published to PyPI.
 
 ## Unreleased
 
+### Added
+
+- **Install report.** Every install writes `install-report.json` in the install folder (system, Python and TaskWeave versions, which steps worked, `doctor`'s check names and statuses; no paths, user names or file contents), and a failed install names it so it can be attached to a question. It is sent to the maintainer only with your yes, and the installer asks only when the release has a report address: this release has none, so nothing is sent. `--send-report` / `--no-send-report` (`-SendReport` / `-NoSendReport`) answer for unattended installs.
+- **Task names for the tools.** The tools now have names that fit any task: `start_task`, `check_task`, `get_task_result`, `cancel_task`, `list_tasks`, `list_task_artifacts` and `get_task_artifact` (`list_providers` is unchanged). The older `start_research_job` names stay next to them and run the same code, so existing setups and saved prompts keep working; a client now lists fifteen tools. `TASKWEAVE_TOOL_NAMES` (or **Settings** > Tool names) picks `both` (default), `task` or `research`. Replies point to the names the server offers.
+- **Codex CLI provider (switched off).** An adapter for OpenAI's Codex CLI ships with this release. It offers no permission mode until `scripts/verify_permissions.py --provider codex --candidate` passes with the real CLI; until then start-up refuses `codex` in `TASKWEAVE_PROVIDERS` and says how to verify it. See `docs/providers/codex.md`.
+- **Docker image.** `packaging/docker/Dockerfile` runs TaskWeave's HTTP server with Claude Code inside a container as an unprivileged user, signed in with an API key; see `docs/docker.md`.
+- **Claude Desktop extension.** `TaskWeave-<version>.mcpb` installs TaskWeave into Claude Desktop with a double-click: no Python and no installer. Claude Desktop installs the tested dependency versions itself (MCPB `uv` type) and asks for the workspace folder, optionally the Claude Code program and jobs folder, and the spending limits.
+- **Spending limits.** New daily and monthly budgets for all jobs together (`TASKWEAVE_DAILY_BUDGET_USD`, `TASKWEAVE_MONTHLY_BUDGET_USD`, or **Settings**). Once a budget is used up, new jobs are refused with `budget_exceeded` until it resets; each job's cost is recorded in its metadata (`cost_usd`) and in `spend.jsonl`. The installer's starter profile now caps a job at $2 and all jobs at $10 a day, and Health shows what was spent.
+- **Copy diagnostics.** Health in the control center has **Copy diagnostics**, and `taskweave doctor --support` prints the same support report: versions and every check, with secrets, home-folder paths, the user name, e-mail addresses and tunnel IDs removed, ready for an issue.
+- **Updates.** `taskweave update` installs the newest public release with its own installer (checked against GitHub's checksum); `--check` only reports, `--tag` picks a release. The control center shows a notice when a newer release exists, checking at most once a day; `TASKWEAVE_UPDATE_CHECK=false` turns that off.
+- **Uninstall.** `taskweave uninstall` removes what the installer added (the program, shortcuts, PATH entries, a private Python) and asks first; settings and jobs stay unless `--remove-data`, and the workspace is never removed. On Windows TaskWeave is also listed under **Settings, Apps** with an **Uninstall** button.
+- **Control center shortcuts.** `taskweave-control --background` opens the running control center, or starts one without a window first; `taskweave-control --stop` stops it. The installer adds **TaskWeave Control Center** and **Stop TaskWeave Control Center** shortcuts (Start menu, `~/Applications`, the Linux app menu), so the control center is one click away after a restart and no longer needs Task Manager to stop.
+- **Commands on PATH.** After an install, `taskweave`, `taskweave-control` and `taskweave-viewer` work in a new terminal: on Windows through `<install folder>\bin` on the user PATH, on macOS and Linux through `~/.local/bin`. `-NoPath` / `--no-path` skips it. This makes the `taskweave --version` steps in guides 02 and 09 work as written.
+- **One download.** Each release has one zip per system (`TaskWeave-<version>-<system>.zip`: Windows x64 and arm64, macOS Apple silicon and Intel, Linux x64 and arm64) holding the installer, the wheel, the pins, the EULA, checksums and every dependency. Extract it and double-click `install.cmd`, or run `sh install.sh`. `install.cmd` now says what to do when it is run from inside an unextracted zip.
+- **Offline install.** A `wheelhouse` folder of dependency wheels next to the installer (the install bundles carry one) is used first, with no network at all; PyPI is used only when those wheels do not fit the machine's Python.
+- **No Python needed.** When no Python 3.10 or newer is found, `install.cmd` / `install.ps1` and `install.sh` download Astral's uv (pinned by version and SHA-256, from PyPI) into the install folder, and uv installs a private Python 3.12 there for TaskWeave. PATH, the registry and any other Python are left alone; a download that does not match its pin stops the install.
+- **Public download.** Releases are published on the public [TaskWeave releases page](https://github.com/subhash7476/taskweave-releases/releases/latest); no GitHub account, invite or `gh` is needed. With no wheel next to it, the installer downloads the latest release over HTTPS (or `-Tag` / `--tag`) and checks every file against the SHA-256 GitHub reports. `-Gh` / `--gh` keeps the GitHub CLI download for a private repository.
+- **Licence agreement.** TaskWeave is free to use under its End User License Agreement (`EULA.md`). The installer shows where it is and asks once per version of the agreement; `-AcceptEula` / `--accept-eula` answers for unattended installs, and nothing is installed without a yes.
+- `constraints.txt`: the dependency versions a release was tested with. The installer passes it to pip, so a new install gets those versions instead of whatever PyPI has newest; if pip cannot install them, it tries once more without them and says so. It ships with every release and is checked against `SHA256SUMS.txt`.
+
 ### Fixed
 
-- The installer's starter `README.txt` in a new workspace said the coding agent could edit files there. Jobs are read-only by default; it now says that editing needs a write mode enabled in Settings. An existing `README.txt` is not rewritten.
-- `ruff check src tests scripts` is clean again (one line in the Health folder check was too long).
+- **Claude Code installed with npm on Windows.** `claude.cmd` was refused, which was the most common Windows setup failure. Since Claude Code 2.x, npm's `claude.cmd` only starts a native `claude.exe` inside npm's `node_modules`; TaskWeave now runs that program directly (never `cmd.exe`), and explains when npm skipped its install script and left a placeholder instead.
+- **Windows user names with accents or other alphabets.** The Connect page's launcher refused any path with a non-ASCII character, and the default install folder is under the user's profile, so a user named "José" could not use the ChatGPT path. It now writes Windows' plain short (8.3) name for such a folder, and only refuses when the drive has short names turned off, with the fix (`-Root C:\TaskWeave`) in the message.
+- **Intel Macs.** cryptography (needed by the MCP SDK) stopped publishing Intel-Mac wheels in 49.0, so pip would try to build it from source there and the install would fail. TaskWeave now requires `cryptography<49` on Intel Macs, and `constraints.txt` pins 48.0.1 everywhere.
+- The README's `gh` install command now downloads `SHA256SUMS.txt` too; before, that path installed the wheel without checking it. The README and guide 02 no longer tell you to add `--tag` to `gh release download`, which has no such flag: put the tag right after `download`.
+- The starter workspace's `README.txt` now says jobs are read-only by default, instead of saying the agent can edit files there.
+- **Add to Claude Desktop** changes only Claude Desktop's own config file in the places Claude Desktop keeps it. Before, the page would preview and write any file named `claude_desktop_config.json`.
+- Windows: a job's `metadata.json`, `report.txt`, manifests, cancel requests and the settings file are written even while another program (the viewer, the control center, a virus scanner) is reading the old file. Before, the write could fail with `PermissionError`, which is the likely cause of the occasional failure of the timeout test on Windows.
 
 ### Docs
 
-- The installer does not add TaskWeave to `PATH`. The README and guides 2, 7, 8, 9 and 10 now type `taskweave`, `taskweave-viewer` and `taskweave-control` by their full path, and run `doctor` with `--profile taskweave` (without it, doctor checks only environment variables). The viewer commands use port 8766, because the control center the installer starts already uses 8765.
-- The `gh` install command now downloads `SHA256SUMS.txt`, so the installer checks the wheel instead of saying it was not verified. A candidate's tag goes right after `gh release download`; `gh` has no `--tag` option.
-- Guide 9 says how to stop the control center, which runs in the background with no window.
-- Guide 10 no longer mentions a redacted export that does not exist; redact `doctor --json` output and logs by hand.
-- `README.md` had a TAB in place of the backslash in `%APPDATA%\tunnel-client`. `tests/test_guides.py` now fails on control characters in Markdown files and on links in the release notes and changelog to files or headings that do not exist.
-- The changelog section dated 2026-11-03 for 0.2.0, which is not released yet, is now the `0.2.0rc1` section it described, and the release notes no longer link to a verification record that does not exist.
+- **Task templates.** `docs/task-templates.md` has eleven ready-to-use prompts (a codebase tour, a bug review, a security pass, uncommitted changes, document summaries, a document comparison, a data question, a research memo, documentation, tests, release notes), each with the permission mode it needs and the files it returns. It is published with the guides and linked from guide 08 and the README.
+- **Landing page.** The public page now starts with what TaskWeave is for, a table of the ways in (the Claude Desktop extension, the full install, ChatGPT, Docker, other clients), the sign-ins it works with, spending limits and a short safety summary.
+- **Docker from the release files.** Releases now carry the `Dockerfile`, so the image can be built from the release page without the source code (`docs/docker.md`, "Build").
+- **Sign in with an API key, Bedrock or Vertex.** A README section lists the variables for each way Claude Code can sign in, which of them reach Claude Code by themselves and which need `TASKWEAVE_PASS_ENV`, where to set them for a terminal, Docker and Claude Desktop, which one Claude Code picks when several are present, and how to check it.
 
 ## 0.2.0rc3 (2026-11-03)
 
@@ -44,9 +67,9 @@ Second release candidate for 0.2.0. It adds the fixes below to `0.2.0rc1`; insta
 
 - Windows: the guides, the README and `taskweave doctor` now explain that an npm install of Claude Code gives a `claude.cmd` shim TaskWeave refuses, how to install the native `claude.exe` (`irm https://claude.ai/install.ps1 | iex`), how to check with `where.exe claude`, and how to remove the npm copy.
 
-## 0.2.0rc1 (2026-11-03)
+## 0.2.0 (not released yet)
 
-First release candidate for 0.2.0, and the first release with a browser installer, user guides and a Claude Desktop button. 0.2.0 itself is not released yet; the final release will carry the last candidate's files plus the version string and, at most, README and guide edits. Do not use `0.2.0rc1` with Claude Code 2.1.317 or newer, whose output it cannot read (fixed in `0.2.0rc2`).
+Planned notes for the final 0.2.0. It is not tagged or released; the date is added when it is. The first release with a browser installer, user guides and a Claude Desktop button. The final release carries the same files as its last candidate plus the version string and, at most, README and guide edits.
 
 ### Install
 
@@ -83,12 +106,12 @@ First release candidate for 0.2.0, and the first release with a browser installe
 - `tests/test_guides.py` keeps the guides true: links and anchors, required sections, real command flags, tunnel-client commands tied to the verified-versions manifest, step budgets, the plain-words rule and a hygiene message for the guide folder.
 - `scripts/compare_dists.py` makes the candidate-to-final carry-over mechanical: only the version string, `README.md` and `docs/guides/` may differ.
 - One release-asset list in `scripts/release_assets.py`, checked against the README's release and checksum commands.
-- The verification template lives under `docs/release/`, and the verification record is to be created from it there during the real-credential runs; neither ships in the sdist.
+- The verification template and record live under `docs/release/`; they do not ship in the sdist.
 
 ### Upgrading from 0.1.0
 
 1. Download the new release's wheel and installer files and run the installer again. Your settings file and jobs are kept; a newer version upgrades the package in place.
-2. Run `taskweave doctor --profile taskweave --json` and check `taskweave --version`, typing the command's full path (for example `& "$env:LOCALAPPDATA\TaskWeave\venv\Scripts\taskweave.exe" --version`): the installer does not add it to `PATH`.
+2. Run `taskweave doctor --json` and compare the version with `taskweave --version`.
 3. If you connected Claude Desktop by hand, either keep the existing entry or use the new **Add to Claude Desktop** button. The button writes the profile-based entry and keeps a backup.
 4. If you connected ChatGPT, the Connect page can write the same launcher and start script it writes for a new setup. The runtime key is still entered only in the start script's own prompt.
 
@@ -102,12 +125,12 @@ See the README's [Compatibility changes from the pre-release behavior](README.md
 - Claude Desktop is not an official Linux application; the guides use the snippet on Linux.
 - The release is private. There is no PyPI package and no public download.
 - The installers are unsigned. Windows may show a download warning; the guides explain the safe two clicks for a file from this private repository.
-- This is a release candidate. The real-credential runs have not been recorded yet; nothing is claimed as verified with real credentials.
+- Real-credential runs A to I are recorded in the verification record for this release. Items not yet verified are listed there and in the README's checklist; the notes here do not claim more than that record.
 
 ### Files in this release
 
-- `taskweave_mcp-0.2.0rc1-py3-none-any.whl`
-- `taskweave_mcp-0.2.0rc1.tar.gz`
+- `taskweave_mcp-0.2.0-py3-none-any.whl`
+- `taskweave_mcp-0.2.0.tar.gz`
 - `install.ps1`, `install.sh`, `taskweave_install.py`, `install.cmd`
 - `SHA256SUMS.txt`
 

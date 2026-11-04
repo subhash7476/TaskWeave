@@ -23,6 +23,9 @@ dependencies = [
     "starlette>=0.27,<2",
     "tomli>=2; python_version < '3.11'",
     "uvicorn>=0.31.1,<1",
+    # The MCP SDK needs cryptography (through PyJWT). From 49.0 it publishes no wheel for Intel Macs, so
+    # pip would try to build it from source there (needs Rust) and the install would fail.
+    "cryptography<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",
 ]
 
 [project.optional-dependencies]
@@ -51,9 +54,13 @@ claude-research-bridge-viewer = "taskweave_mcp._legacy:viewer_main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/taskweave_mcp", "src/claude_research_bridge"]
 
+[tool.hatch.build.targets.wheel.force-include]
+# The licence agreement ships inside the package too, next to the code it covers.
+"EULA.md" = "taskweave_mcp/EULA.md"
+
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/docs", "/scripts", "/README.md", "/LICENSE", "/pyproject.toml", "/.env.example"]
-exclude = ["/docs/prototype-notes.md", "/docs/architecture/**", "/docs/release/**"]
+include = ["/src", "/tests", "/docs", "/scripts", "/README.md", "/LICENSE", "/pyproject.toml", "/.env.example", "/constraints.txt", "/EULA.md"]
+exclude = ["/docs/prototype-notes.md", "/docs/architecture/**", "/docs/release/**", "/docs/review/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

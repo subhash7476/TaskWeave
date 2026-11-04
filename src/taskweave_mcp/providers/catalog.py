@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from .. import runner
 from .base import Provider, ProviderSpec
 from .claude import ClaudeProvider
+from .codex import CodexProvider
 
 _BUILTIN: dict[str, type] = {}
 
@@ -74,3 +75,4 @@ def child_env(provider_id: str, pass_env: tuple[str, ...] = (),
 
 
 register(ClaudeProvider)
+register(CodexProvider)  # offers no mode until verified (providers/codex.py, docs/providers/codex.md)

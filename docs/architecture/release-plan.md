@@ -81,7 +81,7 @@ The gate is therefore: **the final wheel and sdist, compared with the last candi
 
 **D8. An "Add to Claude Desktop" button replaces the hand-edited JSON.** Hand-editing `claude_desktop_config.json` is the classic beginner failure. It is built as a button on the Setup wizard's Connect step (not a separate script), with a preview, a backup, an explicit confirmation and an atomic write, and it never shows or logs the file's contents (the file can hold other tools' secrets). Details and guardrails are in WP3. The copy-the-snippet fallback stays. This is a real feature with its own pull request, not a polish item.
 
-**D9. Check-only prerequisite messages; no software installs.** The installer and `taskweave doctor` already diagnose a missing Python or Claude Code. WP1 improves the wording (what is missing, the official download page, the one command that proves it works). TaskWeave does not install other vendors' software (for example through `winget`): the package identifiers were not verified, it conflicts with the project rule that the product never downloads or runs third-party installers on its own, and an install that fails halfway is harder for a beginner than a clear instruction.
+**D9. Check-only prerequisite messages; no software installs.** *Changed 2026-11-03 (owner decision, review item 3.2): when no Python 3.10+ is found, the shims download Astral's uv, pinned by version and SHA-256, from PyPI into the install folder, and uv installs a private Python there. Claude Code and other vendors' programs are still never installed.* Original text: The installer and `taskweave doctor` already diagnose a missing Python or Claude Code. WP1 improves the wording (what is missing, the official download page, the one command that proves it works). TaskWeave does not install other vendors' software (for example through `winget`): the package identifiers were not verified, it conflicts with the project rule that the product never downloads or runs third-party installers on its own, and an install that fails halfway is harder for a beginner than a clear instruction.
 
 **D10. Deferred, with the reason and what would bring them back:**
 
@@ -90,7 +90,7 @@ The gate is therefore: **the final wheel and sdist, compared with the last candi
 | Prerequisite installer using `winget` or similar | Unverified package IDs; runs third-party installers; see D9 | Package IDs verified and the owner accepts the rule change |
 | Start-menu or desktop shortcut | Writes outside the install folder; needs uninstall coverage; small gain once the control center URL is in the guide | After 0.2.0 feedback |
 | macOS double-click installer (`.command`) | A browser download loses the executable bit, so it cannot be double-clicked; the guide uses Terminal on macOS and Linux | A signed package is on the table |
-| Public release, PyPI, signed installers, MSI, Homebrew | Out of contract (section 9) | An owner decision to change distribution |
+| Public release, PyPI, signed installers, MSI, Homebrew | Out of contract (section 9) | An owner decision to change distribution. **Decided 2026-11-03:** public download from a releases-only repository with an EULA, and a uv bootstrap instead of the Python prerequisite (D9 changed); PyPI stays out. See `docs/review/0.2.0-review-and-fixes.md`, items 3.1 to 3.4 and 3.9. |
 
 ### 2.3 Actions that stay with the owner
 
@@ -254,7 +254,7 @@ On the maintainer's machine **both** Windows folders existed, but only the `%APP
 
 1. a relative link between guides, or from a guide to a README heading anchor, does not resolve (anchors are computed with the same rules GitHub applies: lowercase, spaces to hyphens, punctuation dropped);
 2. a guide lacks any section of D12, in order, or the "Verified with TaskWeave X, tunnel-client Y, on <date>" line (a regular expression; a guide that does not involve the tunnel client may write "tunnel-client: not used");
-3. a fenced block that starts a `taskweave`, `taskweave-control` or `taskweave-viewer` command uses a subcommand or flag that the real parser does not list (derive the allowed set from `--help` output or the argument parsers, not a hand-kept list); a command typed by its full path after PowerShell's call operator (`& "...\taskweave.exe" ...`, the form the guides use because the installer does not add TaskWeave to `PATH`) is checked the same way;
+3. a fenced block that starts a `taskweave`, `taskweave-control` or `taskweave-viewer` command uses a subcommand or flag that the real parser does not list (derive the allowed set from `--help` output or the argument parsers, not a hand-kept list); a command typed by its full path after PowerShell's call operator (`& "...\taskweave.exe" ...`) is checked the same way;
 4. a `tunnel-client` subcommand named in a guide does not appear in `verified_manifest.SURFACES` (match on the subcommand word, for example `init`, `doctor`, `dev proxy`, `profiles list`), turning the manifest into a drift check for guides 5 and 6;
 5. the TaskWeave version in a "Verified with" line is newer than the package's own version, or a tunnel-client version there is not listed as verified in the manifest;
 6. a plain-words rule of D13 is broken: the **instructional verb** `\bconfigure\b` (case-insensitive) appears outside a code block or a quoted error string, while "configuration", "config", Claude Desktop's own *Edit Config* label and any text inside backticks or quotation marks must pass (include fixtures for each so guide writers never fight the test); a guide exceeds its step budget (25 numbered steps; guide 6 may have up to 6 sub-steps of up to 12 each); guide 0 lacks the glossary heading;
@@ -433,7 +433,7 @@ WP8 (verification template) ─────────────────�
 | tunnel-client changes weekly (0.0.19 changed three things this project relies on) | Guides tell the reader to take the latest release and read the version note the page shows; the manifest and "Verified with" lines say what was tested; the guide test ties tunnel-client commands to the manifest |
 | Windows path and console traps (non-ASCII paths, Store Python, `.cmd` shims) | Guide 1 states them before install, in the order a reader meets them |
 | Guides too long or too technical | One-task rule, step budgets, glossary, plain-words test, run G with timing |
-| A reader pastes a secret into a support issue | Guide 10 lists what to remove and says to redact `taskweave doctor --json` output, log lines and anything else pasted by hand; TaskWeave has no export feature that redacts for the reader |
+| A reader pastes a secret into a support issue | Guide 10 lists what to remove; the control center's own exports are already redacted |
 | Real-credential runs are slow and cost money | Run F costs a few cents; no run uses a write mode outside a throwaway workspace |
 | README edits after the candidate change the wheel | D2 allows exactly README and `docs/guides/`; `compare_dists.py` checks it |
 
