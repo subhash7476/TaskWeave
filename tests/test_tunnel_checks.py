@@ -485,7 +485,9 @@ def test_the_launcher_route_needs_a_saved_profile_and_a_full_folder(make_client,
     assert post(client, "/api/connect/launcher", {"profile": "taskweave", "folder": "relative"}).status_code == 400
 
 
-def test_the_launcher_route_refuses_a_value_a_launcher_cannot_hold(make_client, tmp_path, workspace, fake_bin):
+def test_the_launcher_route_refuses_a_value_a_launcher_cannot_hold(make_client, tmp_path, workspace, fake_bin,
+                                                                   monkeypatch):
+    monkeypatch.setattr(tunnel_setup, "_short_path", lambda path: None)  # a drive with short names turned off
     odd = tmp_path / "wé"
     odd.mkdir()
     saved = {"workspace": str(odd), "jobs_dir": str(tmp_path / "j"), "claude_bin": fake_bin}
@@ -493,6 +495,22 @@ def test_the_launcher_route_refuses_a_value_a_launcher_cannot_hold(make_client, 
     response = post(client, "/api/connect/launcher", {"profile": "p", "folder": str(tmp_path / "out")})
     assert response.status_code == 422 and "ASCII" in response.json()["error"]
     assert not (tmp_path / "out").exists()
+
+
+@windows_only
+def test_on_windows_a_non_ascii_folder_is_written_as_its_real_short_name(make_client, tmp_path, fake_bin):
+    odd = tmp_path / "wé"
+    odd.mkdir()
+    short = tunnel_setup._short_path(str(odd))
+    saved = {"workspace": str(odd), "jobs_dir": str(tmp_path / "j"), "claude_bin": fake_bin}
+    client = make_client(profiles={"p": saved})
+    response = post(client, "/api/connect/launcher", {"profile": "p", "folder": str(tmp_path / "out")})
+    if short is None or not short.isascii():  # this drive keeps no short names: the refusal is the right answer
+        assert response.status_code == 422 and "ASCII" in response.json()["error"]
+        return
+    assert response.status_code == 200 and response.json()["written"] is True, response.json()
+    text = (tmp_path / "out" / tunnel_setup.LAUNCHER_NAME).read_text(encoding="utf-8")
+    assert text.isascii() and short in text and "wé" not in text
 
 
 def test_the_profile_variant_refuses_a_settings_file_under_local_app_data(make_client, profile, tmp_path, monkeypatch):

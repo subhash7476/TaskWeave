@@ -11,6 +11,7 @@ import sys
 import time
 from pathlib import Path
 
+import psutil
 import pytest
 
 from taskweave_mcp import control, control_process
@@ -64,10 +65,13 @@ def test_a_real_control_center_records_itself_and_stops(paths):
     try:
         assert wait(lambda: control_process.answers(port)), "the control center never answered"
         record = control_process.read_state(config)
-        assert record["pid"] == proc.pid and record["port"] == port
-        assert control_process.is_control_center(proc.pid)
+        # On Windows a virtual environment's python.exe is a small launcher that starts the real interpreter
+        # as its child, so the control center records the child's pid; stopping the child ends the launcher.
+        launched = {proc.pid, *(child.pid for child in psutil.Process(proc.pid).children(recursive=True))}
+        assert record["pid"] in launched and record["port"] == port
+        assert control_process.is_control_center(record["pid"])
         stopped, message = control_process.stop(config)
-        assert stopped and f"pid {proc.pid}" in message
+        assert stopped and f"pid {record['pid']}" in message
         assert proc.wait(10) is not None
         assert not control_process.state_path(config).exists()
     finally:
@@ -119,7 +123,7 @@ def test_macos_gets_two_runnable_command_files(tmp_path):
                                                "Stop TaskWeave Control Center.command"]
     for path in written:
         assert os.access(path, os.X_OK) or os.name == "nt"
-    assert '--background --config "/s.toml"' in Path(written[0]).read_text(encoding="utf-8")
+    assert f'--background --config "{Path("/s.toml")}"' in Path(written[0]).read_text(encoding="utf-8")
 
 
 def test_windows_writes_start_menu_links_through_powershell(tmp_path):
