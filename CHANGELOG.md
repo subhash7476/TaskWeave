@@ -2,7 +2,9 @@
 
 All notable changes to TaskWeave. Releases are published on the public TaskWeave releases page (https://github.com/subhash7476/taskweave-releases/releases); TaskWeave is not published to PyPI.
 
-## Unreleased
+## 0.2.1 (2026-11-04)
+
+Fixes jobs from ChatGPT and Claude Desktop that ignored the working folder set in Settings (see the first entry below). Install it over 0.2.0 with `taskweave update`.
 
 ### Added
 
