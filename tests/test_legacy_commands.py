@@ -9,12 +9,9 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 import taskweave_mcp
-from taskweave_mcp import _legacy
+from taskweave_mcp import _legacy, tool_names
 
-TOOLS = {
-    "start_research_job", "check_research_job", "get_research_result", "cancel_research_job",
-    "list_research_jobs", "list_job_artifacts", "get_job_artifact", "list_providers",
-}
+TOOLS = set(tool_names.TOOL_NAMES)  # both names of each tool by default (review item 5.2)
 
 
 def clean_env(**extra):

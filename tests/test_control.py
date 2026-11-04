@@ -46,7 +46,7 @@ def test_page_carries_the_token_only_in_the_control_center(client, env):
     page = client.get("/").text
     assert '"mode": "control"' in page and TOKEN in page
     plain = TestClient(viewer.create_viewer_app(env[1]), base_url="http://127.0.0.1:8765").get("/").text
-    assert '"mode": "viewer"' in plain and "token" not in plain.split("window.TASKWEAVE", 1)[1][:80]
+    assert '"mode": "viewer"' in plain and "token" not in plain.split('id="taskweave-boot"', 1)[1][:80]
 
 
 def test_read_settings(client, env):
@@ -135,6 +135,14 @@ def test_plain_viewer_has_no_settings_api(env):
 def post_json(client, path, payload, **headers):
     base = {"X-TaskWeave-Token": TOKEN, "Content-Type": "application/json", "Origin": "http://127.0.0.1:8765"}
     return client.post(path, content=json.dumps(payload), headers={**base, **headers})
+
+
+@pytest.fixture(autouse=True)
+def claude_locations(env, monkeypatch):
+    """The route tests write under tmp_path, so make those files Claude Desktop's own locations."""
+    def known(**kwargs):
+        return sorted(env[0].parent.glob("*/claude_desktop_config.json"))
+    monkeypatch.setattr(control.claude_desktop, "candidate_paths", known)
 
 
 def claude_config(env, name="claude", data=None):
@@ -250,3 +258,16 @@ def test_claude_desktop_requests_need_a_profile_confirm_and_a_valid_hash(client,
     assert post_json(client, "/api/claude-desktop/apply", {
         "profile": "a", "path": str(config), "config_hash": None,
     }).status_code in (400, 409)
+
+
+def test_claude_desktop_routes_refuse_a_file_claude_desktop_never_reads(client, env, monkeypatch):
+    elsewhere = claude_config(env, data={"mcpServers": {}})
+    monkeypatch.setattr(control.claude_desktop, "candidate_paths", lambda **kwargs: [])  # not a known location
+    before = elsewhere.read_bytes()
+    preview = post_json(client, "/api/claude-desktop/preview", {"profile": "a", "path": str(elsewhere)})
+    assert preview.status_code == 409 and "not Claude Desktop's config file" in preview.json()["error"]
+    applied = post_json(client, "/api/claude-desktop/apply", {
+        "profile": "a", "path": str(elsewhere), "config_hash": None, "confirm": True})
+    assert applied.status_code == 409 and "not Claude Desktop's config file" in applied.json()["error"]
+    assert elsewhere.read_bytes() == before
+    assert list(elsewhere.parent.iterdir()) == [elsewhere]  # no backup, no temporary file

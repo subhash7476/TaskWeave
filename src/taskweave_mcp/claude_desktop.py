@@ -78,6 +78,28 @@ def candidate_paths(
     return list(dict.fromkeys(paths))
 
 
+def allowed_path(path: Path, **kwargs) -> bool:
+    """Whether ``path`` is one of the places Claude Desktop keeps its config (``candidate_paths``).
+
+    The page may preview or write only those files. A pasted path is accepted when it names one of
+    them, for example after *Edit Config* created a file that did not exist when the page listed the
+    candidates; any other file, even one called ``claude_desktop_config.json``, is refused, because
+    Claude Desktop would never read it and TaskWeave has no business writing it.
+    """
+    def norm(value: Path) -> str:
+        return os.path.normcase(os.path.abspath(str(value)))
+
+    return norm(Path(path)) in {norm(known) for known in candidate_paths(**kwargs)}
+
+
+def where_claude_keeps_it(**kwargs) -> str:
+    """The expected locations, for the refusal message."""
+    paths = candidate_paths(**kwargs)
+    if not paths:
+        return "Claude Desktop's config is not supported on this system; add the entry by hand."
+    return "Claude Desktop keeps it here: " + "; ".join(str(p) for p in paths) + "."
+
+
 def candidates(**kwargs) -> list[dict]:
     """The candidate files that exist, with metadata only (never file contents)."""
     found = []

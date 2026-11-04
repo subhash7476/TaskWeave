@@ -186,3 +186,7 @@ adapter passes the values as `--model`, `--effort`, `--max-budget-usd` and
   must treat all retrieved artifacts as untrusted content.
 - Report text returned through MCP is best-effort redacted. Redaction is not a
   guarantee that arbitrary secrets are removed.
+
+## Codex CLI
+
+The Codex CLI adapter ships in this release but offers no permission mode until `scripts/verify_permissions.py --provider codex --candidate` passes with the real CLI. Its flags, mode mapping and known gaps are in [providers/codex.md](providers/codex.md).

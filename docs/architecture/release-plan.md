@@ -81,7 +81,7 @@ The gate is therefore: **the final wheel and sdist, compared with the last candi
 
 **D8. An "Add to Claude Desktop" button replaces the hand-edited JSON.** Hand-editing `claude_desktop_config.json` is the classic beginner failure. It is built as a button on the Setup wizard's Connect step (not a separate script), with a preview, a backup, an explicit confirmation and an atomic write, and it never shows or logs the file's contents (the file can hold other tools' secrets). Details and guardrails are in WP3. The copy-the-snippet fallback stays. This is a real feature with its own pull request, not a polish item.
 
-**D9. Check-only prerequisite messages; no software installs.** The installer and `taskweave doctor` already diagnose a missing Python or Claude Code. WP1 improves the wording (what is missing, the official download page, the one command that proves it works). TaskWeave does not install other vendors' software (for example through `winget`): the package identifiers were not verified, it conflicts with the project rule that the product never downloads or runs third-party installers on its own, and an install that fails halfway is harder for a beginner than a clear instruction.
+**D9. Check-only prerequisite messages; no software installs.** *Changed 2026-11-03 (owner decision, review item 3.2): when no Python 3.10+ is found, the shims download Astral's uv, pinned by version and SHA-256, from PyPI into the install folder, and uv installs a private Python there. Claude Code and other vendors' programs are still never installed.* Original text: The installer and `taskweave doctor` already diagnose a missing Python or Claude Code. WP1 improves the wording (what is missing, the official download page, the one command that proves it works). TaskWeave does not install other vendors' software (for example through `winget`): the package identifiers were not verified, it conflicts with the project rule that the product never downloads or runs third-party installers on its own, and an install that fails halfway is harder for a beginner than a clear instruction.
 
 **D10. Deferred, with the reason and what would bring them back:**
 
@@ -90,7 +90,7 @@ The gate is therefore: **the final wheel and sdist, compared with the last candi
 | Prerequisite installer using `winget` or similar | Unverified package IDs; runs third-party installers; see D9 | Package IDs verified and the owner accepts the rule change |
 | Start-menu or desktop shortcut | Writes outside the install folder; needs uninstall coverage; small gain once the control center URL is in the guide | After 0.2.0 feedback |
 | macOS double-click installer (`.command`) | A browser download loses the executable bit, so it cannot be double-clicked; the guide uses Terminal on macOS and Linux | A signed package is on the table |
-| Public release, PyPI, signed installers, MSI, Homebrew | Out of contract (section 9) | An owner decision to change distribution |
+| Public release, PyPI, signed installers, MSI, Homebrew | Out of contract (section 9) | An owner decision to change distribution. **Decided 2026-11-03:** public download from a releases-only repository with an EULA, and a uv bootstrap instead of the Python prerequisite (D9 changed); PyPI stays out. See `docs/review/0.2.0-review-and-fixes.md`, items 3.1 to 3.4 and 3.9. |
 
 ### 2.3 Actions that stay with the owner
 

@@ -21,7 +21,7 @@ Connect ChatGPT to TaskWeave through the OpenAI tunnel client. About 30 minutes 
 1. Open the control center's **Connect** page.
 2. Choose the saved profile the launcher should use.
 3. Press **Write the launcher**. The page writes `taskweave-stdio.cmd` in a folder whose path you can see; a path with a space is fine.
-4. Press **Prove the launcher**. It must print two JSON replies and list all eight TaskWeave tools.
+4. Press **Prove the launcher**. It must print two JSON replies and list all the TaskWeave tools.
 5. If the proof fails, read the message before changing anything else; a launcher that prints extra text breaks the tunnel.
 
 ### Sub-step 2: Download and check the tunnel client
@@ -84,19 +84,19 @@ tunnel-client --version
 2. Under **Connection**, choose **Tunnel** and select your tunnel.
 3. TaskWeave over stdio does not use OAuth, so no MCP authentication is needed for it.
 4. Read the risk warning, confirm it, and create the connector.
-5. The connector should list the eight TaskWeave tools: `start_research_job`, `check_research_job`, `get_research_result`, `cancel_research_job`, `list_research_jobs`, `list_job_artifacts`, `get_job_artifact` and `list_providers`.
-6. Ask ChatGPT: "Use TaskWeave `start_research_job` to read README.txt in the workspace and summarize it in one sentence. Do not modify anything."
+5. The connector should list the TaskWeave tools: `start_task`, `check_task`, `get_task_result`, `cancel_task`, `list_tasks`, `list_task_artifacts`, `get_task_artifact` and `list_providers` (plus the older names such as `start_research_job`, which keep earlier setups working).
+6. Ask ChatGPT: "Use TaskWeave `start_task` to read README.txt in the workspace and summarize it in one sentence. Do not modify anything."
 7. Ask it to check the job until it is no longer queued or running. It should end `completed` with a short report.
 8. If the tools do not appear, refresh the connector or reconnect it so ChatGPT reloads the tool list.
 
 ## You should see
 
-- The launcher proof prints two JSON replies and all eight tools.
+- The launcher proof prints two JSON replies and all the tools.
 - `tunnel-client --version` prints a version line.
 - The profile lists a `127.0.0.1` health address.
 - `doctor` prints a successful result.
 - `/readyz` returns 200 with `ready`.
-- The connector lists the eight tools.
+- The connector lists the TaskWeave tools.
 - The first read-only job ends `completed` with a report.
 
 ## If it does not match
@@ -104,7 +104,7 @@ tunnel-client --version
 | What you see | What to do |
 |---|---|
 | The launcher proof fails | Run it again and read the message. Extra output on stdout is the usual cause; the launcher must print only the protocol. |
-| The tunnel client is newer than the checked versions | Continue; the page says which version was checked. If a command fails, use the manual steps in the README. |
+| The tunnel client is newer than the checked versions | Continue; the page says which version was checked. If a command fails, use the manual steps in [the ChatGPT walkthrough](../chatgpt-tunnel.md). |
 | No option to add a custom MCP server | Your plan or workspace does not allow it, or an administrator has not enabled it. See [Prepare ChatGPT on OpenAI](05-prepare-chatgpt-on-openai.md). |
 | Your tunnel is not in the list | The tunnel is associated with another workspace or organization, or the role has not taken effect. Wait up to 30 minutes, then check again. |
 | `Tunnels access required` | Ask for **Tunnels Read + Use**; confirm the Platform organization. |
@@ -114,7 +114,7 @@ tunnel-client --version
 
 ## Done when
 
-`/readyz` returns 200, ChatGPT lists the eight tools, and one read-only job finishes with a report.
+`/readyz` returns 200, ChatGPT lists the TaskWeave tools, and one read-only job finishes with a report.
 
 ## Next
 

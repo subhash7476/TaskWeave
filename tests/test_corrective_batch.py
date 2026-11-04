@@ -340,16 +340,16 @@ def test_report_write_failure_is_terminal_and_not_success(make_config, monkeypat
 def test_report_replace_failure_leaves_no_partial_report(make_config, monkeypatch):
     from pathlib import Path
 
-    from taskweave_mcp import jobs as jobs_module
+    from taskweave_mcp import fsutil
 
-    real_replace = jobs_module.os.replace
+    real_replace = fsutil.os.replace
 
     def flaky_replace(src, dst, *args, **kwargs):
         if Path(dst).name == "report.txt":
             raise OSError(13, "Permission denied")
         return real_replace(src, dst, *args, **kwargs)
 
-    monkeypatch.setattr(jobs_module.os, "replace", flaky_replace)
+    monkeypatch.setattr(fsutil.os, "replace", flaky_replace)  # report.txt goes through fsutil.replace
     m = JobManager(make_config(), poll_interval=0.05)
     try:
         job_id = m.submit("x")["job_id"]

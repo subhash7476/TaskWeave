@@ -6,7 +6,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-README = (ROOT / "README.md").read_text(encoding="utf-8")
+# The release steps moved from the README to docs/maintainers/releasing.md (review item 2.2).
+README = (ROOT / "docs" / "maintainers" / "releasing.md").read_text(encoding="utf-8")
 
 
 def load(name):
@@ -27,11 +28,30 @@ def line_starting(prefix: str) -> str:
     return next(line.strip() for line in README.splitlines() if line.strip().startswith(prefix))
 
 
+def release_commands() -> dict[str, list[str]]:
+    """repo -> the files of each `gh release create` line in the release steps."""
+    found = {}
+    for line in README.splitlines():
+        if line.strip().startswith("gh release create vX.Y.Z "):
+            tokens = shlex.split(line.strip())
+            found[tokens[tokens.index("--repo") + 1]] = tokens[tokens.index("vX.Y.Z") + 1:tokens.index("--repo")]
+    return found
+
+
 def test_the_readme_release_command_lists_every_asset_in_order():
-    tokens = shlex.split(line_starting("gh release create vX.Y.Z "))
-    start = tokens.index("vX.Y.Z") + 1
-    end = tokens.index("--repo")
-    assert tokens[start:end] == assets.release_assets("X.Y.Z")
+    assert release_commands()[assets.PRIVATE_REPO] == assets.release_assets("X.Y.Z")
+
+
+def test_the_public_release_lists_the_user_files_and_never_the_sdist():
+    public = release_commands()[assets.PUBLIC_REPO]
+    assert public == assets.public_assets("X.Y.Z")
+    assert not any(name.endswith(".tar.gz") for name in public)
+    assert {"EULA.md", "constraints.txt", "SHA256SUMS.txt"} <= {name.rsplit("/", 1)[-1] for name in public}
+
+
+def test_the_installer_downloads_from_the_public_repository_named_here():
+    installer = (ROOT / "scripts" / "taskweave_install.py").read_text(encoding="utf-8")
+    assert f'PUBLIC_REPO = "{assets.PUBLIC_REPO}"' in installer
 
 
 def test_the_readme_checksum_command_uses_the_same_inputs():

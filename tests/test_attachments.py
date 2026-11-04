@@ -285,7 +285,7 @@ def test_failed_staging_cleanup_never_unlinks_outside_job(make_config, tmp_path,
             raise OSError("simulated manifest replace failure")
         return real_replace(src, dst)
 
-    monkeypatch.setattr("taskweave_mcp.attachments.os.replace", flaky_replace)
+    monkeypatch.setattr("taskweave_mcp.fsutil.os.replace", flaky_replace)
     with pytest.raises(OSError, match="simulated"):
         store.stage(job, validated)
     assert outside.read_text(encoding="utf-8") == "precious"
@@ -306,7 +306,7 @@ def test_staging_filesystem_error_is_sanitized_at_mcp_boundary(make_config, tmp_
     def boom(*_args, **_kwargs):
         raise PermissionError(13, "Permission denied", secret_path)
 
-    monkeypatch.setattr("taskweave_mcp.attachments.os.replace", boom)
+    monkeypatch.setattr("taskweave_mcp.fsutil.os.replace", boom)
     payload = json.loads(_respond(lambda: store.stage(job, validated)))
     assert payload["error"] == "filesystem_error:PermissionError"
     assert secret_path not in json.dumps(payload)

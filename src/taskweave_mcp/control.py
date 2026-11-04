@@ -30,6 +30,7 @@ from starlette.routing import Route
 from . import (
     cancel_requests,
     claude_desktop,
+    control_process,
     health,
     onboarding,
     settings,
@@ -208,10 +209,19 @@ def create_control_app(
         if (bad := token_guard(request)) is not None:
             return bad
         name = request.query_params.get("profile")
+        support = request.query_params.get("support") == "1"  # Copy diagnostics (item 4.1)
+
+        def with_support(report: dict, target: str) -> dict:
+            if support:
+                from . import diagnostics
+
+                report["support_text"] = diagnostics.support_report(report, target=target)
+            return report
+
         if not name:
             report = await run_in_threadpool(
                 health.run_checks, os.environ, kind="environment", jobs_dir=default_jobs_dir)
-            return _json({"target": {"kind": "environment", "name": None}, **report})
+            return _json({"target": {"kind": "environment", "name": None}, **with_support(report, "environment")})
         profiles, error = profiles_or_error()
         if error:
             return _json({"error": error}, 409)
@@ -220,7 +230,7 @@ def create_control_app(
         report = await run_in_threadpool(
             health.run_checks, settings.profile_env(profiles[name]), kind="profile",
             jobs_dir=jobs_dir_for(request))
-        return _json({"target": {"kind": "profile", "name": name}, **report})
+        return _json({"target": {"kind": "profile", "name": name}, **with_support(report, f"profile {name}")})
 
     async def cancel_job(request: Request) -> Response:
         """Ask the running TaskWeave server to cancel a queued or running job (see cancel_requests)."""
@@ -676,7 +686,19 @@ def create_control_app(
         found = await run_in_threadpool(tunnel_checks.jobs_since, Path(watched), since)
         return _json({**found, "since": since.isoformat()})
 
+    # ---- update notice (item 3.8): at most one check a day, TASKWEAVE_UPDATE_CHECK=false turns it off ----
+
+    async def update_state(request: Request) -> Response:
+        if (bad := token_guard(request)) is not None:
+            return bad
+        from . import __version__, maintenance
+
+        result = await run_in_threadpool(maintenance.cached_check, settings_file.parent, __version__)
+        return _json(result)
+
     # ---- Claude Desktop config: preview, backup and atomic replace (no file contents ever leave) ----
+
+    NOT_CLAUDE_CONFIG = "That is not Claude Desktop's config file, so TaskWeave will not change it."
 
     def claude_entry(profile: str) -> dict:
         return claude_desktop.entry(
@@ -712,6 +734,8 @@ def create_control_app(
             return _json({"error": error}, 409)
         if profile not in profiles:
             return _json({"error": "Choose a saved profile first."}, 422)
+        if not claude_desktop.allowed_path(Path(raw_path).expanduser()):
+            return _json({"error": NOT_CLAUDE_CONFIG + " " + claude_desktop.where_claude_keeps_it()}, 409)
         try:
             result = await run_in_threadpool(
                 claude_desktop.preview, Path(raw_path).expanduser(), claude_entry(profile))
@@ -746,6 +770,8 @@ def create_control_app(
             return _json({"error": error}, 409)
         if profile not in profiles:
             return _json({"error": "Choose a saved profile first."}, 422)
+        if not claude_desktop.allowed_path(Path(raw_path).expanduser()):
+            return _json({"error": NOT_CLAUDE_CONFIG + " " + claude_desktop.where_claude_keeps_it()}, 409)
         try:
             result = await run_in_threadpool(
                 claude_desktop.apply, Path(raw_path).expanduser(), claude_entry(profile), config_hash,
@@ -762,6 +788,7 @@ def create_control_app(
         return _json(result)
 
     routes = [
+        Route("/api/update", update_state, methods=["GET"]),
         Route("/api/claude-desktop", claude_desktop_state, methods=["GET"]),
         Route("/api/claude-desktop/preview", claude_desktop_preview, methods=["POST"]),
         Route("/api/claude-desktop/apply", claude_desktop_apply, methods=["POST"]),
@@ -802,9 +829,30 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-open", action="store_true", help="do not open a browser window")
     p.add_argument("--setup", action="store_true", help="open the first-run setup page (used by the installer)")
+    run = p.add_mutually_exclusive_group()
+    run.add_argument("--background", action="store_true",
+                     help="open the running control center, or start one without a window first (shortcuts use this)")
+    run.add_argument("--stop", action="store_true", help="stop the control center running for this settings file")
     args = p.parse_args(argv)
 
     settings_file = settings.settings_path(override=args.config)
+    url = f"http://127.0.0.1:{args.port}/" + ("#setup" if args.setup else "")
+    if args.stop:
+        stopped, message = control_process.stop(settings_file)
+        print(message, file=sys.stderr)
+        return 0 if stopped else 1
+    if args.background:
+        if not control_process.answers(args.port):
+            forward = [a for a in (argv if argv is not None else sys.argv[1:]) if a not in ("--background",)]
+            if not control_process.start_background([*forward, "--no-open"], args.port):
+                print(f"The control center did not start on port {args.port}. Run taskweave-control in a terminal "
+                      "to see why.", file=sys.stderr)
+                return 1
+        if not args.no_open:
+            webbrowser.open(url)
+        print(f"The control center is at {url} (taskweave-control --stop stops it).", file=sys.stderr)
+        return 0
+
     try:
         jobs_dir = Path(args.jobs_dir).expanduser() if args.jobs_dir else jobs_dir_override()
         if jobs_dir is None:
@@ -814,14 +862,21 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         jobs_dir = None
-    url = f"http://127.0.0.1:{args.port}/" + ("#setup" if args.setup else "")
     print(f"Settings file: {settings_file}\nJobs folder: {jobs_dir or '(none)'}\nOpen {url}  (Ctrl+C to stop)",
           file=sys.stderr)
     if not args.no_open:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     import uvicorn
 
-    uvicorn.run(create_control_app(settings_file, jobs_dir), host="127.0.0.1", port=args.port, log_level="warning")
+    try:
+        control_process.write_state(settings_file, args.port)
+    except OSError:
+        pass  # --stop cannot find this one; Ctrl+C or closing the window still stops it
+    try:
+        uvicorn.run(create_control_app(settings_file, jobs_dir), host="127.0.0.1", port=args.port,
+                    log_level="warning")
+    finally:
+        control_process.clear_state(settings_file, pid=os.getpid())
     return 0
 
 

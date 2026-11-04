@@ -45,6 +45,9 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--config", default=argparse.SUPPRESS,
                         help="settings file to read profiles from")
     doctor.add_argument("--json", action="store_true", help="print the full report as JSON")
+    doctor.add_argument("--support", action="store_true",
+                        help="print a support report to paste into an issue (secrets, home-folder paths, user "
+                             "name, e-mails and tunnel IDs removed)")
     run_test = commands.add_parser(
         "run-test",
         help="run the first-run test task (read-only, no tools, a few cents) and print a JSON result",
@@ -56,6 +59,16 @@ def build_parser() -> argparse.ArgumentParser:
                           help="seconds before the test is stopped")
     run_test.add_argument("--max-cost", type=float, default=onboarding.DEFAULT_MAX_COST_USD,
                           help="spending cap in USD passed to the CLI")
+    uninstall = commands.add_parser(
+        "uninstall", help="remove TaskWeave (installed by the TaskWeave installer); settings and jobs stay",
+    )
+    uninstall.add_argument("--remove-data", action="store_true", help="also remove the settings file and jobs")
+    uninstall.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    update = commands.add_parser(
+        "update", help="install the newest public release with its own installer (settings and jobs stay)",
+    )
+    update.add_argument("--check", action="store_true", help="only say whether a newer release exists")
+    update.add_argument("--tag", help="install this release tag instead of the newest, for example v0.2.0rc4")
     return p
 
 
@@ -96,7 +109,11 @@ def run_doctor(args: argparse.Namespace) -> int:
         print(f"Could not check this setup: {type(exc).__name__}", file=sys.stderr)
         return 2
 
-    if getattr(args, "json", False):
+    if getattr(args, "support", False):
+        from . import diagnostics
+
+        print(diagnostics.support_report(report, target=f"profile {profile}" if profile else "environment"), end="")
+    elif getattr(args, "json", False):
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
         for check in report["checks"]:
@@ -134,6 +151,14 @@ def main(argv: list[str] | None = None) -> int:
         return run_doctor(args)
     if getattr(args, "command", None) == "run-test":
         return run_run_test(args)
+    if getattr(args, "command", None) == "uninstall":
+        from . import maintenance
+
+        return maintenance.run_uninstall(args.remove_data, args.yes)
+    if getattr(args, "command", None) == "update":
+        from . import maintenance
+
+        return maintenance.run_update(args.check, args.tag, __version__)
     if args.setup_check and args.transport != "stdio":
         print("--setup-check works with --transport stdio only.", file=sys.stderr)
         return 2

@@ -15,9 +15,15 @@ Keep TaskWeave healthy when a new release arrives, move it to another computer, 
 
 ## Steps
 
-1. **Update on Windows.** Download the new wheel and the installer files from the new release into one folder, then double-click `install.cmd`. The installer keeps your settings file and jobs; a newer version upgrades the package in place.
+1. **Update.** When the control center shows that a new version is available, run this in a terminal (on Windows it continues in a new window; type `yes` if the licence agreement changed):
 
-2. **Update on macOS or Linux.** Download the new wheel and installer files into one folder, then run:
+   ```text
+   taskweave update
+   ```
+
+   It downloads the new release's installer, checks it, and installs the new version over the old one. Your settings and jobs stay. `taskweave update --check` only says whether a newer release exists. **Or by hand on Windows:** download the new release's zip for your computer, extract it, then double-click `install.cmd` in the extracted folder. The installer keeps your settings file and jobs; a newer version upgrades the package in place.
+
+2. **Or by hand on macOS or Linux.** Download the new release's zip for your computer, extract it, open Terminal in the extracted folder, then run:
 
    ```bash
    sh install.sh
@@ -35,7 +41,7 @@ Keep TaskWeave healthy when a new release arrives, move it to another computer, 
    taskweave doctor --json
    ```
 
-5. **Roll back.** Download the previous release's wheel and installer files into a folder, then run the installer with that wheel. Your settings and jobs stay; the package goes back to the older version. Do not reuse a version number for a different file.
+5. **Roll back.** Download the previous release's zip, extract it, and run its installer. Your settings and jobs stay; the package goes back to the older version. Do not reuse a version number for a different file.
 
 6. **Move to another computer.** Install fresh on the new computer. Copy the settings file and the jobs folder only if you need the history. Do not copy the virtual environment: it contains paths and binaries for the old computer. Reconnect Claude Desktop with the button, or add the snippet again.
 
@@ -43,13 +49,19 @@ Keep TaskWeave healthy when a new release arrives, move it to another computer, 
 
 8. **Remove the tunnel profile (ChatGPT path).** In the control center's Connect page, remove the generated profile and start script, or delete the profile folder the page named. The runtime key is never stored there; if you saved it elsewhere, delete it too.
 
-9. **Remove the jobs and settings.** Stop the control center and any tunnel client first. Delete the jobs folder only if you no longer need the history. Delete the settings file only if you no longer need the profiles. The installer never deletes either for you.
+9. **Remove TaskWeave.** Close any tunnel client window first. On Windows, open **Settings, Apps, Installed apps**, find **TaskWeave** and choose **Uninstall**; or, on any system, run this in a terminal and type `yes` when it asks:
 
-10. **Remove the virtual environment.** Stop every TaskWeave process, then delete the virtual environment folder. On Windows the default is under `%LOCALAPPDATA%\TaskWeave`; on macOS and Linux it is `~/taskweave`. This removes the program, not your settings or jobs.
+   ```text
+   taskweave uninstall
+   ```
 
-11. **Check nothing is left running.** Close the control center window and stop the tunnel client window. If a job was running, it is stopped when its server stops; a restart may mark it failed or re-attach it, depending on whether its process is still alive.
+   It stops the control center, removes the shortcuts, the PATH entry, the program and a private Python if the installer set one up. Your settings file and jobs stay; add `--remove-data` to remove them too. Your workspace folder is never removed.
 
-12. **Keep the release files you trust.** If you may need to roll back later, keep the wheel and installer files for the version you trust, plus `SHA256SUMS.txt`. Do not keep a runtime key in that folder.
+10. **If the uninstaller is missing** (an install made by hand), stop every TaskWeave process, then delete the virtual environment folder. On Windows the default is under `%LOCALAPPDATA%\TaskWeave`; on macOS and Linux it is `~/taskweave`. This removes the program, not your settings or jobs.
+
+11. **Check nothing is left running.** Stop the control center with the **Stop TaskWeave Control Center** shortcut (Start menu on Windows, Applications on a Mac, the app menu on Linux) or `taskweave-control --stop`, and close the tunnel client window. If a job was running, it is stopped when its server stops; a restart may mark it failed or re-attach it, depending on whether its process is still alive.
+
+12. **Keep the release files you trust.** If you may need to roll back later, keep the zip of the version you trust; it holds its own `SHA256SUMS.txt`. Do not keep a runtime key in that folder.
 
 ## You should see
 

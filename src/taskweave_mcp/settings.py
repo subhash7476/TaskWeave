@@ -29,6 +29,7 @@ from typing import Any
 from platformdirs import user_config_dir
 
 from . import config as cfg
+from . import fsutil, tool_names
 from .permissions import MODES
 from .providers import catalog
 
@@ -98,12 +99,20 @@ FIELDS: tuple[Field, ...] = (
     Field("stream_output", "Follow running jobs", "bool", cfg.ENV_STREAM_OUTPUT, True,
           "Claude jobs write their events as they happen, so the control center can show a live tail. "
           "Larger output files; the report is unchanged. Off keeps one result document at the end."),
+    Field("tool_names", "Tool names", "choice", cfg.ENV_TOOL_NAMES, True,
+          "Which names the MCP tools have. Both (default): start_task, check_task and the rest, plus the "
+          "older start_research_job names so existing setups keep working. Task or Research: one set only. "
+          "Clients may need to reconnect to see a change.", tool_names.CHOICES),
     Field("max_concurrent", "Jobs at a time", "int", cfg.ENV_MAX_CONCURRENT, True,
           "How many jobs run at once; the rest wait in the queue."),
     Field("job_timeout_seconds", "Timeout (seconds)", "int", cfg.ENV_TIMEOUT, True,
           "A job still running after this long is stopped."),
     Field("retention_days", "Keep finished jobs (days)", "int", cfg.ENV_RETENTION_DAYS, True,
           "Finished job folders older than this are removed."),
+    Field("daily_budget_usd", "Daily budget, all jobs (USD)", "number", cfg.ENV_DAILY_BUDGET_USD, False,
+          "New jobs are refused once jobs finished today have cost this much. Empty: no daily budget."),
+    Field("monthly_budget_usd", "Monthly budget, all jobs (USD)", "number", cfg.ENV_MONTHLY_BUDGET_USD, False,
+          "New jobs are refused once jobs finished this month have cost this much. Empty: no monthly budget."),
     Field("models", "Allowed models", "list", cfg.ENV_MODELS, False,
           "Models a client may choose per job. Empty: any model."),
     Field("default_model", "Default model", "text", cfg.ENV_DEFAULT_MODEL, False,
@@ -439,4 +448,4 @@ def write_profiles(path: Path, profiles: Mapping[str, Mapping[str, Any]]) -> Non
     if path.exists():
         backup = path.with_name(path.name + ".bak")
         backup.write_bytes(path.read_bytes())
-    os.replace(tmp, path)
+    fsutil.replace(tmp, path)

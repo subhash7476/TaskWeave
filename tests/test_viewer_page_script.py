@@ -1,4 +1,4 @@
-"""The viewer/control page is one inline script; a syntax error in it blanks the whole page."""
+"""The viewer/control page script (viewer_page.js); a syntax error in it blanks the whole page."""
 
 import re
 import shutil
@@ -8,16 +8,25 @@ from pathlib import Path
 import pytest
 
 PAGE = Path(__file__).resolve().parent.parent / "src" / "taskweave_mcp" / "viewer_page.html"
+SCRIPT = PAGE.with_name("viewer_page.js")
 ESCAPE = re.compile(r"\\.")
 SINGLE_QUOTED_OR_COMMENT = re.compile(r"'[^']*'|/\*.*?\*/|//.*$")
 REGEX_LITERAL = re.compile(r"/[^/\s][^/]*/[gimsuy]*")
 
 
 def inline_script() -> str:
+    """The page script. It used to be inline in the HTML; review item 2.3 moved it to viewer_page.js."""
+    return SCRIPT.read_text(encoding="utf-8")
+
+
+def test_the_html_has_no_executable_inline_script():
+    """The CSP allows scripts from the server only (script-src 'self'), so an inline one would not run."""
     html = PAGE.read_text(encoding="utf-8")
-    match = re.search(r"<script>(.*?)</script>", html, re.S)
-    assert match, "the page has no inline script"
-    return match.group(1).replace("/*TASKWEAVE_BOOT*/", "")
+    tags = re.findall(r"<script\b([^>]*)>", html)
+    assert tags, "the page loads no script"
+    for attributes in tags:
+        assert 'type="application/json"' in attributes or 'src="/page.js"' in attributes, attributes
+    assert '<script type="application/json" id="taskweave-boot">TASKWEAVE_BOOT_JSON</script>' in html
 
 
 def test_the_page_script_has_no_double_quoted_string_left_open_at_the_end_of_a_line():
@@ -37,7 +46,7 @@ def test_the_page_script_parses_with_node(tmp_path):
     assert result.returncode == 0, result.stderr
 
 def test_the_connect_step_uses_the_server_supplied_claude_desktop_entry():
-    html = PAGE.read_text(encoding="utf-8")
+    html = SCRIPT.read_text(encoding="utf-8")
     assert "Add to Claude Desktop" in html
     assert "/api/claude-desktop/preview" in html and "/api/claude-desktop/apply" in html
     assert "wiz.claude.entry" in html

@@ -26,6 +26,7 @@ PIPELINE = (ROOT / ".azure" / "pipeline.yml").read_text(encoding="utf-8")
 STEPS_FILE = (ROOT / ".azure" / "validate-steps.yml").read_text(encoding="utf-8")
 CI_TESTS = (ROOT / "tests" / "test_ci_workflow.py").read_text(encoding="utf-8")
 README = (ROOT / "README.md").read_text(encoding="utf-8")
+MAINTAINERS = (ROOT / "docs" / "maintainers" / "releasing.md").read_text(encoding="utf-8")  # review item 2.2
 CLAUDE_MD = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
 PYPROJECT = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 PYTHONS = ["3.10", "3.13"]
@@ -240,7 +241,7 @@ def test_plain_file_hygiene():
 
 
 def test_docs_describe_how_to_set_it_up_and_run_it():
-    section = README.split("## Releasing (maintainer)", 1)[1]
+    section = MAINTAINERS.split("# Releasing (maintainer)", 1)[1]
     for phrase in ("`.azure/pipeline.yml`", "Existing Azure Pipelines YAML file", "*Save*",
                    "Also run the Linux checks", "paid parallel jobs", "600"):
         assert phrase in section, phrase

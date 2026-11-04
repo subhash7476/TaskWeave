@@ -9,7 +9,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from . import __version__
+from . import __version__, tool_names
 from .jobs import JobError, JobManager
 
 log = logging.getLogger("taskweave_mcp.server")
@@ -42,14 +42,85 @@ def _respond(fn: Callable[[], Any]) -> str:
         })
 
 
+START_DESCRIPTION = """Start a long-running task in the background.
+
+Returns a job_id immediately (it never waits for the provider). Then poll
+{check}(job_id) and fetch the report with {get}(job_id).
+
+Every job belongs to a thread, which groups the turns of one conversation for
+review. Omit thread_id to start a new thread; to add a follow-up turn, pass the
+thread_id returned by an earlier job in the same conversation. A thread is for
+grouping only: each job starts a fresh provider session that does not remember
+earlier turns, so include any context the follow-up needs in the prompt. Set
+carry_context=true (off by default) to prepend a capped, redacted and clearly
+fenced tail of the previous completed turn's report from the same thread; a
+missing, running or failed previous turn is rejected with error_code
+carry_context_unavailable instead of silently sending no context. If this job's
+permission_mode is broader than the one that produced the report, the response
+adds carry_context_warning.
+
+To get files back (CSV, Markdown, JSON, HTML, SVG, Mermaid or DOT diagrams), ask for
+them in the prompt. Claude returns each one as a separate artifact, listed in the
+result's "artifacts"; fetch the content with {get_artifact}(job_id, artifact_id).
+
+permission_mode is fixed for the job and enforced by the server, not by the prompt:
+"read_only" (default): read, list and search files only. Read-only jobs can also
+read the operator's data folders, if any; the response's "data_folders" names them.
+"read_write": also create and edit files. No shell, no delete/rename/move.
+"full_repository": also run approved test/build/git commands and delete/rename/move
+tracked files with git. The server operator sets the highest mode it will accept;
+a request above it is rejected before any job starts.
+
+folder names the working folder the job runs in. Omit it (or pass "workspace") for
+the server's workspace. list_providers shows each available folder under
+"job_choices" > "folders", with the highest permission_mode that folder allows;
+a mode above it is rejected before any job starts. You choose a folder by name; a
+path is never accepted. The response's "folder" says where the job runs.
+
+provider defaults to the configured provider (Claude in this release).
+model (for example "claude-sonnet-5-5" or "claude-opus-5-5") and effort ("low",
+"medium", "high", "xhigh" or "max") are optional; the server operator decides which
+values are allowed and the defaults, and list_providers shows them under
+"job_choices". A value outside them is rejected before a job is created.
+provider_options are provider-specific. Attachments (text, Markdown, CSV, PDF,
+PNG, JPEG, WebP or GIF) are delivered only to read_only jobs: the staged files
+are added as a read-only folder and named in the prompt, and the job has no tools
+that can write. A read_write or full_repository request with attachments is
+rejected before a job is created.
+"""
+DESCRIPTIONS = {
+    "start_task": START_DESCRIPTION,
+    "check_task": "Report the status of a job: queued, running, completed, failed, timed_out or cancelled.",
+    "get_task_result": "Return the report, stderr, return code and metadata of a job. Works after failure or timeout.",
+    "cancel_task": "Cancel a queued or running job. A running job's whole process tree is terminated.",
+    "list_tasks": "List known jobs (newest first) with their status, thread and timestamps.\n\n"
+                  "Pass thread_id to list only the turns of one thread.",
+    "list_task_artifacts": "List metadata for a job's report and generated artifacts. No file content is returned.",
+    "get_task_artifact": "Return a small text or base64 artifact within the configured inline limit.\n\n"
+                         "Larger artifacts return metadata and too_large=true instead of a binary blob.\n"
+                         'encoding is "auto", "text", or "base64".',
+    "list_providers": "Discover configured providers, their capabilities, and the models and effort levels a job "
+                      "may choose.",
+}
+OLDER_NAME_DESCRIPTION = (
+    "Older name of {new}, kept so existing setups keep working. Same arguments and same result; "
+    "prefer {new}."
+)
+
+
 def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
+    """The MCP server. Which tool names it offers follows TASKWEAVE_TOOL_NAMES (tool_names.py)."""
     mcp = FastMCP("TaskWeave", **fastmcp_kwargs)
     # FastMCP 1.x has no version argument; without this, initialize reports the MCP SDK's
     # own version (e.g. 1.30.0) as serverInfo.version, which looks like TaskWeave's.
     mcp._mcp_server.version = __version__
+    choice = getattr(manager.config, "tool_names", tool_names.DEFAULT)
 
-    @mcp.tool()
-    def start_research_job(
+    def name(task_name: str) -> str:
+        """The name replies and descriptions point to for this server's tool-name choice."""
+        return tool_names.preferred(task_name, choice)
+
+    def start_task(
         prompt: str,
         permission_mode: str = "read_only",
         provider: str | None = None,
@@ -61,53 +132,6 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         carry_context: bool = False,
         folder: str | None = None,
     ) -> str:
-        """Start a long-running research job in the background.
-
-        Returns a job_id immediately (it never waits for the provider). Then poll
-        check_research_job(job_id) and fetch the report with get_research_result(job_id).
-
-        Every job belongs to a thread, which groups the turns of one conversation for
-        review. Omit thread_id to start a new thread; to add a follow-up turn, pass the
-        thread_id returned by an earlier job in the same conversation. A thread is for
-        grouping only: each job starts a fresh provider session that does not remember
-        earlier turns, so include any context the follow-up needs in the prompt. Set
-        carry_context=true (off by default) to prepend a capped, redacted and clearly
-        fenced tail of the previous completed turn's report from the same thread; a
-        missing, running or failed previous turn is rejected with error_code
-        carry_context_unavailable instead of silently sending no context. If this job's
-        permission_mode is broader than the one that produced the report, the response
-        adds carry_context_warning.
-
-        To get files back (CSV, Markdown, JSON, HTML, SVG, Mermaid or DOT diagrams), ask for
-        them in the prompt. Claude returns each one as a separate artifact, listed in the
-        result's "artifacts"; fetch the content with get_job_artifact(job_id, artifact_id).
-
-        permission_mode is fixed for the job and enforced by the server, not by the prompt:
-        "read_only" (default): read, list and search files only. Read-only jobs can also
-        read the operator's data folders, if any; the response's "data_folders" names them.
-        "read_write": also create and edit files. No shell, no delete/rename/move.
-        "full_repository": also run approved test/build/git commands and delete/rename/move
-        tracked files with git. The server operator sets the highest mode it will accept;
-        a request above it is rejected before any job starts.
-
-        folder names the working folder the job runs in. Omit it (or pass "workspace") for
-        the server's workspace. list_providers shows each available folder under
-        "job_choices" > "folders", with the highest permission_mode that folder allows;
-        a mode above it is rejected before any job starts. You choose a folder by name; a
-        path is never accepted. The response's "folder" says where the job runs.
-
-        provider defaults to the configured provider (Claude in this release).
-        model (for example "claude-sonnet-5-5" or "claude-opus-5-5") and effort ("low",
-        "medium", "high", "xhigh" or "max") are optional; the server operator decides which
-        values are allowed and the defaults, and list_providers shows them under
-        "job_choices". A value outside them is rejected before a job is created.
-        provider_options are provider-specific. Attachments (text, Markdown, CSV, PDF,
-        PNG, JPEG, WebP or GIF) are delivered only to read_only jobs: the staged files
-        are added as a read-only folder and named in the prompt, and the job has no tools
-        that can write. A read_write or full_repository request with attachments is
-        rejected before a job is created.
-        """
-
         def run() -> dict[str, Any]:
             job = manager.submit(
                 prompt, permission_mode,
@@ -117,7 +141,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                 folder=folder,
             )
             job["next"] = (
-                "Poll check_research_job(job_id), then call get_research_result(job_id). "
+                f"Poll {name('check_task')}(job_id), then call {name('get_task_result')}(job_id). "
                 "Pass this thread_id with follow-up jobs in the same conversation."
             )
             watch_url = _watch_url(manager.config.viewer_url, job["job_id"])
@@ -128,57 +152,51 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
 
         return _respond(run)
 
-    @mcp.tool()
-    def check_research_job(job_id: str) -> str:
-        """Report the status of a job: queued, running, completed, failed, timed_out or cancelled."""
+    def check_task(job_id: str) -> str:
         return _respond(lambda: manager.get_status(job_id))
 
-    @mcp.tool()
-    def get_research_result(job_id: str) -> str:
-        """Return the report, stderr, return code and metadata of a job. Works after failure or timeout."""
-
+    def get_task_result(job_id: str) -> str:
         def run() -> dict[str, Any]:
             result = manager.get_result(job_id)
             files = [a for a in result.get("artifacts") or [] if a.get("kind") != "report"]
             if files:
                 result["next"] = (
                     f"{len(files)} file(s) were returned as artifacts. Fetch each with "
-                    "get_job_artifact(job_id, artifact_id)."
+                    f"{name('get_task_artifact')}(job_id, artifact_id)."
                 )
             return result
 
         return _respond(run)
 
-    @mcp.tool()
-    def cancel_research_job(job_id: str) -> str:
-        """Cancel a queued or running job. A running job's whole process tree is terminated."""
+    def cancel_task(job_id: str) -> str:
         return _respond(lambda: manager.cancel(job_id))
 
-    @mcp.tool()
-    def list_research_jobs(thread_id: str | None = None) -> str:
-        """List known jobs (newest first) with their status, thread and timestamps.
-
-        Pass thread_id to list only the turns of one thread.
-        """
+    def list_tasks(thread_id: str | None = None) -> str:
         return _respond(lambda: {"jobs": manager.list_jobs(thread_id)})
 
-    @mcp.tool()
-    def list_job_artifacts(job_id: str) -> str:
-        """List metadata for a job's report and generated artifacts. No file content is returned."""
+    def list_task_artifacts(job_id: str) -> str:
         return _respond(lambda: manager.list_artifacts(job_id))
 
-    @mcp.tool()
-    def get_job_artifact(job_id: str, artifact_id: str, encoding: str = "auto") -> str:
-        """Return a small text or base64 artifact within the configured inline limit.
-
-        Larger artifacts return metadata and too_large=true instead of a binary blob.
-        encoding is "auto", "text", or "base64".
-        """
+    def get_task_artifact(job_id: str, artifact_id: str, encoding: str = "auto") -> str:
         return _respond(lambda: manager.get_artifact(job_id, artifact_id, encoding=encoding))
 
-    @mcp.tool()
     def list_providers() -> str:
-        """Discover configured providers, their capabilities, and the models and effort levels a job may choose."""
         return _respond(lambda: {"providers": manager.list_providers()})
 
+    tools = {
+        "start_task": start_task, "check_task": check_task, "get_task_result": get_task_result,
+        "cancel_task": cancel_task, "list_tasks": list_tasks, "list_task_artifacts": list_task_artifacts,
+        "get_task_artifact": get_task_artifact, "list_providers": list_providers,
+    }
+    task_name_of = {older: task for task, older in tool_names.OLDER_NAME.items()}
+    refs = {"check": name("check_task"), "get": name("get_task_result"),
+            "get_artifact": name("get_task_artifact")}
+    for registered in tool_names.names_for(choice):
+        task_name = task_name_of.get(registered, registered)
+        if registered == name(task_name):
+            description = DESCRIPTIONS[task_name].format(**refs) if task_name == "start_task" \
+                else DESCRIPTIONS[task_name]
+        else:  # the older name next to the task name ("both")
+            description = OLDER_NAME_DESCRIPTION.format(new=task_name)
+        mcp.add_tool(tools[task_name], name=registered, description=description)
     return mcp

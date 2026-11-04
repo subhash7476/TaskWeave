@@ -124,6 +124,7 @@ def test_scripts_installed_before_the_rename_still_find_their_entry_point(old):
 
 def test_viewer_page_ships_inside_the_real_package():
     assert (Path(taskweave_mcp.__file__).parent / "viewer_page.html").is_file()
+    assert (Path(taskweave_mcp.__file__).parent / "viewer_page.js").is_file()
     from taskweave_mcp import viewer
 
     assert viewer.PAGE.is_file()

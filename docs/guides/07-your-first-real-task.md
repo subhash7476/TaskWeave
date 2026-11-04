@@ -19,7 +19,7 @@ Send one read-only job from Claude Desktop, watch it finish, and find its report
 
 2. In Claude Desktop, start a new chat and ask, in plain words: "Use TaskWeave to read README.txt in the workspace and summarize it in one sentence. Do not modify anything."
 
-3. Claude Desktop should call `start_research_job` and return a job ID within a few seconds. The job runs in the background; the chat does not need to stay open.
+3. Claude Desktop should call `start_task` and return a job ID within a few seconds. The job runs in the background; the chat does not need to stay open.
 
 4. Ask Claude Desktop to check the job until it is no longer queued or running. The status should become `completed`.
 
@@ -35,7 +35,7 @@ Send one read-only job from Claude Desktop, watch it finish, and find its report
    taskweave-viewer --jobs-dir <jobs folder>
    ```
 
-9. If you connected ChatGPT, repeat the same task there: ask ChatGPT to use `start_research_job` with the same prompt, then check the job and get the result. The job appears in the same Jobs view.
+9. If you connected ChatGPT, repeat the same task there: ask ChatGPT to use `start_task` with the same prompt, then check the job and get the result. The job appears in the same Jobs view.
 
 ## You should see
 
@@ -44,13 +44,13 @@ Send one read-only job from Claude Desktop, watch it finish, and find its report
 - A short report that mentions the file you asked about.
 - The job in the Jobs view, with the prompt and report.
 - A job folder on disk with the files listed above.
-- In ChatGPT, the same eight tools and the same result shape.
+- In ChatGPT, the same tools and the same result shape.
 
 ## If it does not match
 
 | What you see | What to do |
 |---|---|
-| No job ID | Claude Desktop may not have the TaskWeave tools. Restart Claude Desktop completely and check the eight tools again. |
+| No job ID | Claude Desktop may not have the TaskWeave tools. Restart Claude Desktop completely and check the tools again. |
 | The job stays `queued` | Another job may be running, or the server is not running. Check the control center's Health page. |
 | The job fails with a sign-in message | Run `claude` once, finish the sign-in, and start a new job. |
 | The job fails with a permission message | The requested mode is above the operator's ceiling. A new job in `read_only` is the safe choice. |

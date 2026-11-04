@@ -3,7 +3,7 @@
 import pytest
 from conftest import FAKE, wait_for
 
-from taskweave_mcp import jobs, notify
+from taskweave_mcp import notify
 from taskweave_mcp.config import load_config
 from taskweave_mcp.jobs import JobManager
 from taskweave_mcp.settings import fields
@@ -89,7 +89,7 @@ def test_a_notification_failure_never_raises(monkeypatch):
 
 def test_job_finish_uses_the_configured_setting(make_config, managers, monkeypatch):
     calls = []
-    monkeypatch.setattr(jobs.notify, "completed",
+    monkeypatch.setattr(notify, "completed",
                         lambda job_id, status, **kwargs: calls.append((job_id, status, kwargs)))
     m = managers(make_config(desktop_notify=True))
     job_id = m.submit("x")["job_id"]
@@ -101,7 +101,7 @@ def test_notification_errors_do_not_change_the_job(make_config, managers, monkey
     def broken(*_args, **_kwargs):
         raise RuntimeError("simulated notifier bug")
 
-    monkeypatch.setattr(jobs.notify, "completed", broken)
+    monkeypatch.setattr(notify, "completed", broken)
     m = managers(make_config(desktop_notify=True))
     job_id = m.submit("x")["job_id"]
     assert wait_for(lambda: m.get_status(job_id)["status"] == "completed", 20)

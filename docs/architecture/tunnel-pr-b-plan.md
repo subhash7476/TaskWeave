@@ -1,5 +1,7 @@
 # Stage 3, PR B: tunnel profile, start script, readiness, first-job watcher
 
+**Scope frozen (2026-11-03, review item 2.6).** PR A, B1 and B2 are merged and complete the machine side. No new features go into the Windows tunnel path; only fixes and updates for new tunnel-client versions (`verified_manifest.py`). ChatGPT on other systems, and other remote clients, are planned through OAuth on the HTTP transport instead ([`oauth-http-plan.md`](oauth-http-plan.md)).
+
 Status: reviewed and approved with the changes listed in section 10; fact-finding run done (section 3.1); no code written. Parent plan: [`tunnel-step-plan.md`](tunnel-step-plan.md) (sections 3, 4.1 to 4.5, 6). PR A (PR 24, merged as 899b119) delivered the launcher, `--setup-check`, launcher proof, tunnel-client discovery and the offline `dev proxy` check.
 
 This document narrows the parent plan's PR B scope into something reviewable, says what is **not known** and how each unknown gets resolved before code depends on it, and lists the questions the reviewer is asked to answer.

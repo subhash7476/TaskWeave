@@ -35,7 +35,7 @@ class ClaudeProvider:
         id="claude",
         display_name="Claude Code",
         bin_names=("claude",),
-        node_entry=False,  # the native claude.exe exists; a .cmd shim is refused
+        node_entry=False,  # never node <script>; an npm claude.cmd runs the claude.exe it points to (launchers)
         env_keep_prefixes=("ANTHROPIC_", "CLAUDE_CODE_"),
         effort_levels=EFFORTS,
         enforces_cost_cap=True,  # --max-budget-usd
@@ -220,6 +220,7 @@ class ClaudeProvider:
         is_error = bool(payload.get("is_error"))
         if is_error and not report.strip():
             report = _error_without_text(payload.get("subtype"))
+        cost = payload.get("total_cost_usd")
         return ProviderOutput(
             report=report,
             models_used=models,
@@ -228,6 +229,8 @@ class ClaudeProvider:
             error_code="claude_reported_error" if is_error else None,
             error_message=report if is_error else None,
             raw_metadata=payload,
+            cost_usd=float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0
+            else None,
         )
 
 

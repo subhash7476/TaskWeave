@@ -10,7 +10,7 @@ Find the failing layer and collect the right evidence for a GitHub issue. About 
 
 - The guide step that failed.
 - The control center open, or `taskweave-control` ready.
-- Permission to open an issue in the private TaskWeave repository.
+- A GitHub account, to open an issue on the [TaskWeave releases repository](https://github.com/subhash7476/taskweave-releases/issues).
 - A way to remove secrets and personal paths from what you paste.
 
 ## Steps
@@ -23,7 +23,7 @@ Find the failing layer and collect the right evidence for a GitHub issue. About 
    claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."
    ```
 
-   It must print `BRIDGE_JOB_OK`. If it asks you to sign in, run `claude` once and finish the sign-in; if it fails with a shim message, install the native Claude Code.
+   It must print `BRIDGE_JOB_OK`. If it asks you to sign in, run `claude` once and finish the sign-in; if it says Claude Code's `claude.exe` is missing behind `claude.cmd`, reinstall Claude Code (guide 01).
 
 3. **Server layer.** Check the installed command and the settings:
 
@@ -40,17 +40,17 @@ Find the failing layer and collect the right evidence for a GitHub issue. About 
 
 6. **Job lifecycle layer.** Open the job in the control center and read `metadata.json`, `stderr.txt` and the report. A timed-out or cancelled job may have partial output by design.
 
-7. **Collect the evidence.** Run:
+7. **Collect the evidence.** In the control center, open **Health** and press **Copy diagnostics**; or run:
 
    ```powershell
-   taskweave doctor --json
+   taskweave doctor --support
    ```
 
-   Also collect the last part of `taskweave-stderr.log`, the guide step that failed, and the job ID if there is one. Do not collect the whole jobs folder unless asked.
+   Both make a support report: the versions, every check and its hint, with secrets, key-shaped text, paths in your home folder, your user name, e-mail addresses and tunnel IDs removed. Also collect the last part of `taskweave-stderr.log`, the guide step that failed, and the job ID if there is one. Do not collect the whole jobs folder unless asked.
 
-8. **Remove secrets before you post.** Remove runtime keys, tokens, tunnel IDs, personal paths, email addresses and any file contents you do not want public. Replace them with `<redacted>`. The control center's exports are already redacted, but check anything you copied by hand.
+8. **Remove secrets before you post.** Remove runtime keys, tokens, tunnel IDs, personal paths, email addresses and any file contents you do not want public. Replace them with `<redacted>`. The support report from **Copy diagnostics** or `taskweave doctor --support` has those removed already, but read it before you post, and check anything you copied by hand.
 
-9. **Open a GitHub issue in the private repository.** Say which guide and step failed, what you expected, what you saw, the four versions (TaskWeave, tunnel client, Claude Code, operating system), and the evidence with secrets removed. Do not attach a runtime key or a config file that contains other servers' values.
+9. **Open a GitHub issue** at <https://github.com/subhash7476/taskweave-releases/issues>. Say which guide and step failed, what you expected, what you saw, the four versions (TaskWeave, tunnel client, Claude Code, operating system), and the evidence with secrets removed. Do not attach a runtime key or a config file that contains other servers' values.
 
 10. If the problem is a bad release, do not edit the published files. Report it, and use the previous release until a new one is published.
 
@@ -71,7 +71,7 @@ Find the failing layer and collect the right evidence for a GitHub issue. About 
 | `/readyz` is not 200 | The tunnel client or TaskWeave is not running, or the key is wrong. Start the script and read `taskweave-stderr.log`. |
 | The tunnel is in the wrong workspace | Associate it with the ChatGPT workspace in the Platform tunnel settings; roles can take up to 30 minutes. |
 | A job failed with `server_restarted` | The server stopped while the job ran. Start a new job; return the same thread ID if you want it grouped. |
-| You cannot open an issue | Ask the repository owner for access; the repository is private. |
+| You cannot open an issue | Sign in to GitHub (a free account is enough). Issues are open to everyone on the public releases repository, so remove secrets first. |
 
 ## Done when
 

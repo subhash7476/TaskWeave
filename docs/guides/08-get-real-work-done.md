@@ -111,4 +111,4 @@ You can choose a mode deliberately, write a prompt with a clear result, follow a
 
 ## Next
 
-[Update, move or remove](09-update-move-or-remove.md), or [When something is wrong](10-when-something-is-wrong.md).
+Eleven ready-to-use prompts to start from: [Task templates](../task-templates.md). Then [Update, move or remove](09-update-move-or-remove.md), or [When something is wrong](10-when-something-is-wrong.md).

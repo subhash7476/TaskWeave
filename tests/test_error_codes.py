@@ -53,10 +53,12 @@ def test_os_error_gets_filesystem_code_without_disclosing_paths():
 
 def test_every_job_error_raise_site_sets_a_code():
     """A new raise site cannot silently fall back to invalid_request."""
-    source = Path(jobs.__file__).read_text(encoding="utf-8")
-    tree = ast.parse(source)
+    # jobs.py and the job_*.py parts it was split into (review item 2.4).
+    files = [Path(jobs.__file__), *sorted(Path(jobs.__file__).parent.glob("job_*.py"))]
+    assert len(files) >= 5, files
+    nodes = [node for f in files for node in ast.walk(ast.parse(f.read_text(encoding="utf-8")))]
     missing = []
-    for node in ast.walk(tree):
+    for node in nodes:
         if not isinstance(node, ast.Raise) or not isinstance(node.exc, ast.Call):
             continue
         func = node.exc.func
