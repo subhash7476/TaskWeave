@@ -43,7 +43,8 @@ def names(zip_path: Path) -> dict[str, zipfile.ZipInfo]:
 
 
 def test_every_system_has_a_bundle_a_wheelhouse_and_a_uv_pin():
-    assert tuple(ra.BUNDLE_SYSTEMS) == mb.SYSTEMS
+    # windows-arm64 can be built by the scripts but is not released in 0.2.0 (no ARM64 wheels for two pins).
+    assert set(ra.BUNDLE_SYSTEMS) == set(mb.SYSTEMS) - {"windows-arm64"}
     assert set(mb.SYSTEMS) == set(mw.SYSTEMS) == set(ti.UV_WHEELS)
 
 
