@@ -2,7 +2,9 @@
 
 All notable changes to TaskWeave. Releases are published on the public TaskWeave releases page (https://github.com/subhash7476/taskweave-releases/releases); TaskWeave is not published to PyPI.
 
-## Unreleased
+## 0.2.0 (2026-11-04)
+
+The first final release of 0.2.0. It adds everything below to `0.2.0rc3`, which came out of a full review of the release candidates; the install, update and uninstall flow changed the most, so test a new install before relying on it.
 
 ### Added
 
@@ -67,9 +69,9 @@ Second release candidate for 0.2.0. It adds the fixes below to `0.2.0rc1`; insta
 
 - Windows: the guides, the README and `taskweave doctor` now explain that an npm install of Claude Code gives a `claude.cmd` shim TaskWeave refuses, how to install the native `claude.exe` (`irm https://claude.ai/install.ps1 | iex`), how to check with `where.exe claude`, and how to remove the npm copy.
 
-## 0.2.0 (not released yet)
+## 0.2.0rc1 (2026-11-03)
 
-Planned notes for the final 0.2.0. It is not tagged or released; the date is added when it is. The first release with a browser installer, user guides and a Claude Desktop button. The final release carries the same files as its last candidate plus the version string and, at most, README and guide edits.
+First release candidate for 0.2.0, and the first release with a browser installer, user guides and a Claude Desktop button. Do not use `0.2.0rc1` with Claude Code 2.1.317 or newer, whose output it cannot read (fixed in `0.2.0rc2`).
 
 ### Install
 
