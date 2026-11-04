@@ -237,3 +237,110 @@ def test_health_lists_the_folders(env, dirs):
     report = health.run_checks(env, kind="environment")
     check = next(c for c in report["checks"] if c["id"] == "folders")
     assert check["status"] == "ok" and "nifty" in check["details"][0] and "read_only" in check["details"][0]
+
+
+# ---------------------------------------------------------------- defaults (a client that sends only a prompt)
+
+def default_env(env, dirs, **extra):
+    env[cfg.ENV_FOLDERS] = entries(("nifty", "full_repository", dirs["nifty"]), ("site", "read_only", dirs["site"]))
+    env[cfg.ENV_MAX_PERMISSION_MODE] = "full_repository"
+    env.update(extra)
+    return env
+
+
+def test_the_defaults_are_read_only_in_the_workspace(env):
+    config = load_config(env)
+    assert (config.default_permission_mode, config.default_folder) == ("read_only", "workspace")
+
+
+def test_a_default_folder_and_mode_are_loaded(env, dirs):
+    config = load_config(default_env(env, dirs, TASKWEAVE_DEFAULT_FOLDER="nifty",
+                                     TASKWEAVE_DEFAULT_PERMISSION_MODE="full_repository"))
+    assert (config.default_permission_mode, config.default_folder) == ("full_repository", "nifty")
+
+
+@pytest.mark.parametrize("extra, expected", [
+    ({"TASKWEAVE_DEFAULT_FOLDER": "nope"}, "must name a working folder you listed"),
+    ({"TASKWEAVE_DEFAULT_PERMISSION_MODE": "admin"}, "must be one of"),
+    ({"TASKWEAVE_MAX_PERMISSION_MODE": "read_write", "TASKWEAVE_DEFAULT_PERMISSION_MODE": "full_repository"},
+     "above the permission cap"),
+    ({"TASKWEAVE_DEFAULT_FOLDER": "site", "TASKWEAVE_DEFAULT_PERMISSION_MODE": "read_write"},
+     "allows at most read_only"),
+])
+def test_a_default_that_could_never_run_is_refused_at_start(env, dirs, extra, expected):
+    assert any(expected in p for p in problems(default_env(env, dirs, **extra)))
+
+
+def test_a_client_that_sends_only_a_prompt_gets_the_default_folder_and_mode(make_config, dirs, managers):
+    config = make_config(
+        folders=(NamedFolder("nifty", dirs["nifty"].resolve(), "full_repository"),),
+        max_permission_mode="full_repository", default_folder="nifty", default_permission_mode="full_repository")
+    started, result = run_job(managers(config), mode=None)
+    assert started["folder"] == "nifty" and started["permission_mode"] == "full_repository"
+    assert result["status"] == "completed"
+
+
+def test_what_the_client_asks_for_beats_the_default(make_config, dirs, managers):
+    config = make_config(
+        folders=(NamedFolder("nifty", dirs["nifty"].resolve(), "full_repository"),),
+        max_permission_mode="full_repository", default_folder="nifty", default_permission_mode="full_repository")
+    started, _ = run_job(managers(config), mode="read_only", folder="workspace")
+    assert started["folder"] == "workspace" and started["permission_mode"] == "read_only"
+
+
+def test_the_launcher_carries_the_defaults(tmp_path):
+    text = tunnel_setup.launcher_text(
+        taskweave_exe="C:/tw/taskweave.exe", workspace="C:/w", jobs_dir="C:/j",
+        folders="nifty|full_repository|F:/Nifty", max_permission_mode="full_repository",
+        default_permission_mode="full_repository", default_folder="nifty")
+    assert 'set "TASKWEAVE_DEFAULT_PERMISSION_MODE=full_repository"' in text
+    assert 'set "TASKWEAVE_DEFAULT_FOLDER=nifty"' in text
+    plain = tunnel_setup.launcher_text(taskweave_exe="C:/tw/taskweave.exe", workspace="C:/w", jobs_dir="C:/j")
+    assert "TASKWEAVE_DEFAULT_" not in plain
+    with pytest.raises(tunnel_setup.LauncherError):
+        tunnel_setup.launcher_text(taskweave_exe="C:/tw/taskweave.exe", workspace="C:/w", jobs_dir="C:/j",
+                                   default_folder="bad name")
+
+
+def test_the_settings_page_offers_both_defaults_and_validates_them(env, dirs):
+    keys = {f.key for f in settings.fields()}
+    assert {"default_permission_mode", "default_folder"} <= keys
+    values = {"workspace": env["TASKWEAVE_WORKSPACE"], "jobs_dir": env["TASKWEAVE_JOBS_DIR"],
+              "claude_bin": env["TASKWEAVE_CLAUDE_BIN"], "default_folder": "nope"}
+    assert "default_folder" in settings.validate_profile(values)
+
+
+# ---------------------------------------------------------------- a launcher that no longer matches the saved settings
+
+SAVED = {"TASKWEAVE_WORKSPACE": "C:/w", "TASKWEAVE_FOLDERS": "nifty|full_repository|F:/Nifty",
+         "TASKWEAVE_DATA_DIRS": "F:/Logs", "TASKWEAVE_MAX_PERMISSION_MODE": "full_repository",
+         "TASKWEAVE_DEFAULT_FOLDER": "nifty", "TASKWEAVE_DEFAULT_PERMISSION_MODE": "full_repository"}
+
+
+def written(**kw):
+    args = dict(taskweave_exe="C:/tw/taskweave.exe", workspace="C:/w", jobs_dir="C:/j",
+                folders=SAVED["TASKWEAVE_FOLDERS"],
+                data_dirs=SAVED["TASKWEAVE_DATA_DIRS"], max_permission_mode="full_repository",
+                default_folder="nifty", default_permission_mode="full_repository")
+    return tunnel_setup.launcher_text(**{**args, **kw})
+
+
+def test_a_launcher_written_from_the_saved_settings_has_no_drift():
+    assert tunnel_setup.launcher_drift(written(), SAVED) == []
+
+
+def test_a_launcher_from_before_the_folder_was_added_is_reported():
+    old = written(folders=None, max_permission_mode="read_only", default_folder=None, default_permission_mode=None)
+    drift = tunnel_setup.launcher_drift(old, SAVED)
+    assert any("working folders" in d for d in drift) and any("permission cap" in d for d in drift)
+    assert any("default working folder" in d for d in drift)
+
+
+def test_slashes_and_case_do_not_count_as_drift():
+    assert tunnel_setup.launcher_drift(written(folders=r"nifty|full_repository|f:\Nifty"), SAVED) == []
+
+
+def test_the_profile_launcher_never_drifts():
+    text = tunnel_setup.launcher_text(taskweave_exe="C:/tw/taskweave.exe", profile="p", config_path="C:/c/s.toml",
+                                      variant="profile")
+    assert tunnel_setup.launcher_drift(text, SAVED) == []

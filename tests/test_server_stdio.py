@@ -156,7 +156,9 @@ async def test_permission_mode_over_mcp(tmp_path, workspace, fake_bin):
         async with ClientSession(read, write) as session:
             await session.initialize()
             schema = next(t for t in (await session.list_tools()).tools if t.name == "start_research_job").inputSchema
-            assert schema["properties"]["permission_mode"]["default"] == "read_only"
+            # No schema default: a client fills defaults from the schema, which would stop the operator's
+            # default mode from applying. The server uses TASKWEAVE_DEFAULT_PERMISSION_MODE (read_only unless set).
+            assert schema["properties"]["permission_mode"].get("default") is None
             assert schema["required"] == ["prompt"]  # existing callers that send only a prompt keep working
 
             default = await call(session, "start_research_job", prompt="a")

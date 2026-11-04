@@ -424,6 +424,8 @@ def create_control_app(
                 claude_bin=env.get(ENV_CLAUDE_BIN),
                 data_dirs=env.get("TASKWEAVE_DATA_DIRS"), folders=env.get("TASKWEAVE_FOLDERS"),
                 max_permission_mode=values.get("max_permission_mode") or "read_only",
+                default_permission_mode=env.get("TASKWEAVE_DEFAULT_PERMISSION_MODE"),
+                default_folder=env.get("TASKWEAVE_DEFAULT_FOLDER"),
                 max_concurrent=values.get("max_concurrent") or 1,
                 timeout_seconds=values.get("job_timeout_seconds") or 1800,
                 profile=name, config_path=str(settings_file),
@@ -668,6 +670,18 @@ def create_control_app(
                 used = tunnel_setup.launcher_jobs_dir(launcher.read_bytes()[:MAX_BODY_BYTES].decode("ascii", "replace"))
             except OSError:
                 used = None
+        drift = []
+        if launcher is not None and launcher.is_file() and not is_link_like(launcher):
+            try:
+                drift = tunnel_setup.launcher_drift(
+                    launcher.read_bytes()[:MAX_BODY_BYTES].decode("ascii", "replace"), env)
+            except OSError:
+                drift = []
+        if drift:
+            return _json({"error": "The launcher was written from older settings than the saved profile, so the "
+                                   "server ChatGPT reaches is not using what Settings shows: "
+                                   + "; ".join(drift) + ". Write the launcher again from this profile (step 2), "
+                                   "then restart the tunnel.", "drift": drift}, 409)
         if used and saved and not tunnel_setup.same_folder(used, saved):
             return _json({"error": "The launcher uses a different jobs folder than the saved profile, so a job "
                                    "from ChatGPT would not appear here. Write the launcher again from this "

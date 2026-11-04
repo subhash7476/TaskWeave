@@ -60,6 +60,10 @@ FOLDER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 ENV_MAX_CONCURRENT = "TASKWEAVE_MAX_CONCURRENT"
 ENV_TIMEOUT = "TASKWEAVE_JOB_TIMEOUT_SECONDS"
 ENV_MAX_PERMISSION_MODE = "TASKWEAVE_MAX_PERMISSION_MODE"  # canonical permission ceiling
+# What a job gets when the client does not say: the permission mode (never above the ceiling or the folder's
+# own highest mode) and the working folder (``workspace`` or the name of a working folder).
+ENV_DEFAULT_PERMISSION_MODE = "TASKWEAVE_DEFAULT_PERMISSION_MODE"
+ENV_DEFAULT_FOLDER = "TASKWEAVE_DEFAULT_FOLDER"
 LEGACY_ENV_MAX_PERMISSION_MODE = "CLAUDE_BRIDGE_MAX_PERMISSION_MODE"  # deprecated
 ENV_MODEL_CLI_MAX_PERMISSION_MODE = "MODEL_CLI_MAX_PERMISSION_MODE"  # deprecated
 ENV_MODEL_CLI_ALLOW_EDITS = "MODEL_CLI_ALLOW_EDITS"  # deprecated boolean alias
@@ -118,7 +122,8 @@ _CLAUDE_SETTING_NAMES = {
 }
 # Names introduced with multi-provider support have no CLAUDE_BRIDGE_ alias.
 _NO_LEGACY_NAMES = {
-    ENV_PROVIDERS, ENV_DATA_DIRS, ENV_FOLDERS, ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY, ENV_STREAM_OUTPUT,
+    ENV_PROVIDERS, ENV_DATA_DIRS, ENV_FOLDERS, ENV_DEFAULT_PERMISSION_MODE, ENV_DEFAULT_FOLDER,
+    ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY, ENV_STREAM_OUTPUT,
     ENV_DAILY_BUDGET_USD, ENV_MONTHLY_BUDGET_USD, ENV_TOOL_NAMES,
     _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"],
 }
@@ -200,6 +205,8 @@ class Config:
     max_concurrent: int = 1
     job_timeout_seconds: int = 1800
     max_permission_mode: str = READ_ONLY
+    default_permission_mode: str = READ_ONLY  # used when a job asks for no mode
+    default_folder: str = WORKSPACE_FOLDER  # used when a job asks for no folder
     allow_web: bool = False
     desktop_notify: bool = False
     stream_output: bool = False
@@ -601,6 +608,36 @@ def _data_dirs(env: Mapping[str, str], workspace: Path, jobs_dir: Path, problems
     return tuple(out)
 
 
+def _defaults(env: Mapping[str, str], max_mode: str, folders: tuple[NamedFolder, ...], problems: list[str],
+              warnings: list[str]) -> tuple[str, str]:
+    """The default permission mode and working folder. Both are ordinary settings; the mode must fit under
+    the ceiling and under the default folder's own highest mode, so a default can never be refused later."""
+    mode_name, raw_mode = _setting(env, ENV_DEFAULT_PERMISSION_MODE, problems, warnings)
+    folder_name, raw_folder = _setting(env, ENV_DEFAULT_FOLDER, problems, warnings)
+    mode, folder = (raw_mode or READ_ONLY).strip(), (raw_folder or WORKSPACE_FOLDER).strip()
+    folder_max = max_mode
+    if folder != WORKSPACE_FOLDER:
+        found = next((f for f in folders if f.name == folder), None)
+        if found is None:
+            known = ", ".join([WORKSPACE_FOLDER, *(f.name for f in folders)])
+            problems.append(f"{folder_name} must name a working folder you listed ({known}), got {folder!r}.")
+            folder = WORKSPACE_FOLDER
+        else:
+            folder_max = min(found.max_mode, max_mode, key=MODES.index)
+    if mode not in MODES:
+        problems.append(f"{mode_name} must be one of {', '.join(MODES)}.")
+        mode = READ_ONLY
+    elif MODES.index(mode) > MODES.index(max_mode):
+        problems.append(
+            f"{mode_name} is {mode}, which is above the permission cap ({max_mode}). "
+            "Raise the cap or lower the default.")
+    elif MODES.index(mode) > MODES.index(folder_max):
+        problems.append(
+            f"{mode_name} is {mode}, but folder {folder!r} allows at most {folder_max}. "
+            "Lower the default or raise that folder's mode.")
+    return mode, folder
+
+
 def _folders(env: Mapping[str, str], workspace: Path, jobs_dir: Path, problems: list[str],
              warnings: list[str]) -> tuple[NamedFolder, ...]:
     """The named working folders: ``name|mode|path`` entries. Each must exist, be an absolute path,
@@ -931,6 +968,8 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             **parse_policy(env, problems, warnings, pid),
         )
 
+    default_mode, default_folder = _defaults(env, max_mode, folders, problems, warnings)
+
     if problems:
         raise ConfigError(problems, warnings)
 
@@ -943,6 +982,8 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         max_concurrent=max_concurrent,
         job_timeout_seconds=timeout,
         max_permission_mode=max_mode,
+        default_permission_mode=default_mode,
+        default_folder=default_folder,
         allow_web=allow_web,
         desktop_notify=desktop_notify,
         stream_output=stream_output,

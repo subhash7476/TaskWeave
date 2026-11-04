@@ -291,6 +291,7 @@ def test_list_providers_reports_each_providers_own_choices(make_config, managers
     echo_choices = listing["echo"]["job_choices"]
     assert echo_choices == {"models": ["echo-1"], "default_model": None, "efforts": ["low", "high"],
                             "default_effort": "high", "max_cost_usd": None,
+                            "default_permission_mode": "read_only", "default_folder": "workspace",
                             "folders": [{"name": "workspace", "max_permission_mode": "read_only"}]}
     assert listing["echo"]["capabilities"]["supported_permission_modes"] == ["read_only"]
 

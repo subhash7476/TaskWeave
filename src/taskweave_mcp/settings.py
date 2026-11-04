@@ -92,6 +92,12 @@ FIELDS: tuple[Field, ...] = (
           "Path to the claude executable. Empty: found on PATH."),
     Field("max_permission_mode", "Permission cap", "choice", cfg.ENV_MAX_PERMISSION_MODE, True,
           "The highest permission mode a job may ask for.", MODES),
+    Field("default_permission_mode", "Default permission mode", "choice", cfg.ENV_DEFAULT_PERMISSION_MODE, True,
+          "What a job gets when the client (ChatGPT, Claude Desktop) does not ask for a mode. Read only is "
+          "the safe choice; it can never be above the permission cap or the default folder's own mode.", MODES),
+    Field("default_folder", "Default working folder", "text", cfg.ENV_DEFAULT_FOLDER, True,
+          "The name of a working folder above, or \"workspace\". A job runs there when the client does not "
+          "name a folder. Empty: the workspace."),
     Field("allow_web", "Allow web access", "bool", cfg.ENV_ALLOW_WEB, True,
           "Let the coding agent use web search and fetch."),
     Field("desktop_notify", "Desktop notification", "bool", cfg.ENV_DESKTOP_NOTIFY, True,
