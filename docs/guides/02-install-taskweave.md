@@ -22,7 +22,7 @@ Install TaskWeave into its own virtual environment and open the control center. 
    | Your computer | Download |
    |---|---|
    | Most Windows PCs | `TaskWeave-<version>-windows-x64.zip` |
-   | Windows on ARM (for example Snapdragon laptops) | `TaskWeave-<version>-windows-arm64.zip` |
+   | Windows on ARM (for example Snapdragon laptops) | No zip in 0.2.0 yet (a dependency has no Windows ARM64 build). The Windows x64 zip may work under Windows' x64 emulation, but this has not been tested. |
    | Mac with Apple silicon (M1 or newer) | `TaskWeave-<version>-macos-arm64.zip` |
    | Mac with an Intel processor | `TaskWeave-<version>-macos-x64.zip` |
    | Linux PC | `TaskWeave-<version>-linux-x64.zip` (`linux-arm64` on ARM) |

@@ -28,7 +28,8 @@ EULA = "EULA.md"  # the licence agreement the installer shows
 CHECKSUM_FILE = "SHA256SUMS.txt"
 # One zip per system holding everything an install needs, wheelhouse included (scripts/make_bundle.py).
 BUNDLE = "dist/TaskWeave-{version}-{system}.zip"
-BUNDLE_SYSTEMS = ("windows-x64", "windows-arm64", "macos-x64", "macos-arm64", "linux-x64", "linux-arm64")
+# No windows-arm64 bundle in 0.2.0: cryptography and cffi (pinned in constraints.txt) have no Windows ARM64 wheels.
+BUNDLE_SYSTEMS = ("windows-x64", "macos-x64", "macos-arm64", "linux-x64", "linux-arm64")
 
 
 def bundles(version: str) -> list[str]:
