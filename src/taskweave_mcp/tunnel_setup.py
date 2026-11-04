@@ -110,6 +110,8 @@ def launcher_text(
     data_dirs: str | None = None,
     folders: str | None = None,
     max_permission_mode: str = "read_only",
+    default_permission_mode: str | None = None,
+    default_folder: str | None = None,
     max_concurrent: int = 1,
     timeout_seconds: int = 1800,
     profile: str | None = None,
@@ -164,6 +166,7 @@ def launcher_text(
         lines += [
             "rem Highest mode any caller may request. Keep read_only until you trust every caller.",
             f'set "TASKWEAVE_MAX_PERMISSION_MODE={max_permission_mode}"',
+            *_default_lines(default_permission_mode, default_folder),
             f'set "TASKWEAVE_MAX_CONCURRENT={int(max_concurrent)}"',
             f'set "TASKWEAVE_JOB_TIMEOUT_SECONDS={int(timeout_seconds)}"',
             "",
@@ -189,6 +192,22 @@ def launcher_text(
         raise LauncherError("The launcher variant must be 'variables' or 'profile'.")
     lines += ["exit /b %ERRORLEVEL%", ""]
     return "\r\n".join(lines)
+
+
+def _default_lines(mode: str | None, folder: str | None) -> list[str]:
+    """The ``set`` lines for the default permission mode and working folder (nothing when unset)."""
+    lines: list[str] = []
+    if mode:
+        if mode not in ("read_only", "read_write", "full_repository"):
+            raise LauncherError("The default permission mode must be read_only, read_write or full_repository.")
+        lines += ["rem What a job gets when the client does not choose a mode.",
+                  f'set "TASKWEAVE_DEFAULT_PERMISSION_MODE={mode}"']
+    if folder:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", folder):
+            raise LauncherError("The default folder is a name made of letters, digits, - and _ (up to 40).")
+        lines += ["rem The working folder a job runs in when the client does not choose one.",
+                  f'set "TASKWEAVE_DEFAULT_FOLDER={folder}"']
+    return lines
 
 
 def tunnel_command(launcher_path: str, extra_args: tuple[str, ...] = ()) -> str:
@@ -501,6 +520,72 @@ def launcher_jobs_dir(text: object) -> str | None:
         if match:
             return match.group(1).replace("%%", "%")
     return None
+
+
+# Launcher variable, what it is called for the user, how its value is compared, and its value when unset.
+_DRIFT_FIELDS = (
+    ("TASKWEAVE_WORKSPACE", "the workspace", "path", ""),
+    ("TASKWEAVE_DATA_DIRS", "the read-only data folders", "paths", ""),
+    ("TASKWEAVE_FOLDERS", "the working folders", "folders", ""),
+    ("TASKWEAVE_MAX_PERMISSION_MODE", "the permission cap", "text", "read_only"),
+    ("TASKWEAVE_DEFAULT_PERMISSION_MODE", "the default permission mode", "text", "read_only"),
+    ("TASKWEAVE_DEFAULT_FOLDER", "the default working folder", "text", "workspace"),
+)
+
+
+def launcher_settings(text: object) -> dict[str, str]:
+    """The ``set "TASKWEAVE_X=value"`` lines of a generated *variables* launcher ({} for the profile launcher)."""
+    found: dict[str, str] = {}
+    if isinstance(text, str):
+        for line in text[:_SCAN_LIMIT].splitlines():
+            match = re.fullmatch(r'set "(TASKWEAVE_[A-Z_]+)=(.*)"', line.strip())
+            if match:
+                found[match.group(1)] = match.group(2).replace("%%", "%")
+    return found
+
+
+def _norm(path: str) -> str:
+    return str(PureWindowsPath(path.replace("/", "\\"))).rstrip("\\").lower()
+
+
+def _same_value(kind: str, launcher: str, saved: str) -> bool:
+    if kind == "path":
+        return same_folder(launcher, ascii_path(saved) or saved)
+    if kind == "paths":
+        return sorted(_norm(x) for x in launcher.split(";") if x) == sorted(
+            _norm(ascii_path(x) or x) for x in saved.split(";") if x)
+    if kind == "folders":
+        def norm(text: str) -> list[tuple[str, str, str]]:
+            out = []
+            for entry in text.split(";"):
+                if entry.count("|") >= 2:
+                    name, mode, path = entry.split("|", 2)
+                    out.append((name, mode, _norm(ascii_path(path) or path)))
+            return sorted(out)
+        return norm(launcher) == norm(saved)
+    return launcher == saved
+
+
+def launcher_drift(text: object, saved_env: dict[str, str]) -> list[str]:
+    """What a generated *variables* launcher says differently from the saved profile, as plain sentences.
+
+    A variables launcher copies the settings into itself when it is written, so a later change in Settings does
+    not reach a server the tunnel starts from it. A profile launcher reads the settings file and never drifts
+    (this returns [] for it). A setting the launcher does not carry at all is also reported when the profile
+    gives it a value that is not the default."""
+    carried = launcher_settings(text)
+    if "TASKWEAVE_WORKSPACE" not in carried:
+        return []
+    problems = []
+    for variable, label, kind, unset in _DRIFT_FIELDS:
+        saved = (saved_env.get(variable) or "").strip() or unset
+        used = carried.get(variable, "") or unset
+        if not saved and not used:
+            continue
+        if not _same_value(kind, used, saved):
+            problems.append(
+                f"{label}: the launcher has {used or 'nothing'}, the saved settings have {saved or 'nothing'}")
+    return problems
 
 
 def same_folder(a: object, b: object) -> bool:

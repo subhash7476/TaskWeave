@@ -64,15 +64,16 @@ them in the prompt. Claude returns each one as a separate artifact, listed in th
 result's "artifacts"; fetch the content with {get_artifact}(job_id, artifact_id).
 
 permission_mode is fixed for the job and enforced by the server, not by the prompt:
-"read_only" (default): read, list and search files only. Read-only jobs can also
+"read_only" (the default unless the operator set another): read, list and search files only. Read-only jobs can also
 read the operator's data folders, if any; the response's "data_folders" names them.
 "read_write": also create and edit files. No shell, no delete/rename/move.
 "full_repository": also run approved test/build/git commands and delete/rename/move
 tracked files with git. The server operator sets the highest mode it will accept;
 a request above it is rejected before any job starts.
 
-folder names the working folder the job runs in. Omit it (or pass "workspace") for
-the server's workspace. list_providers shows each available folder under
+folder names the working folder the job runs in. Omit it for the operator's default
+folder (usually the server's workspace; pass "workspace" to force that).
+list_providers shows each available folder under
 "job_choices" > "folders", with the highest permission_mode that folder allows;
 a mode above it is rejected before any job starts. You choose a folder by name; a
 path is never accepted. The response's "folder" says where the job runs.
@@ -122,7 +123,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
 
     def start_task(
         prompt: str,
-        permission_mode: str = "read_only",
+        permission_mode: str | None = None,
         provider: str | None = None,
         model: str | None = None,
         provider_options: dict[str, Any] | None = None,

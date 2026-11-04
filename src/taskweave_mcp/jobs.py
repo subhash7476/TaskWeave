@@ -292,6 +292,11 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
         (see onboarding); the MCP tools never pass them. ``max_cost_usd`` replaces the profile's cap.
         ``folder`` names one of the operator's working folders (``Config.folders``); None or
         ``workspace`` means the configured workspace."""
+        # What the client did not choose comes from the operator's settings (default mode and folder).
+        if permission_mode is None:
+            permission_mode = self.config.default_permission_mode
+        if folder is None:
+            folder = self.config.default_folder
         try:  # validated before anything is created or launched
             mode = permissions.parse_mode(permission_mode)
             permissions.check_allowed(mode, self.config.max_permission_mode)
@@ -680,6 +685,8 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
                 "default_effort": policy["default_effort"],
                 "max_cost_usd": policy["max_cost_usd"] if spec.enforces_cost_cap else None,
                 # Names and the highest mode of each folder; never a path.
+                "default_permission_mode": self.config.default_permission_mode,
+                "default_folder": self.config.default_folder,
                 "folders": [
                     {"name": cfg.WORKSPACE_FOLDER, "max_permission_mode": self.config.max_permission_mode},
                     *({"name": f.name, "max_permission_mode": min(

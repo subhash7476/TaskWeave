@@ -232,10 +232,10 @@ def test_the_ready_route_reads_a_real_listener_on_loopback(make_client):
     assert data["state"] == "ready" and data["port"] == port_of(server)
 
 
-def write_launcher_file(folder, jobs_dir):
+def write_launcher_file(folder, jobs_dir, workspace=r"E:\Apps\work"):
     folder.mkdir(exist_ok=True)
     text = tunnel_setup.launcher_text(
-        taskweave_exe=r"E:\Apps\venv\Scripts\taskweave.exe", workspace=r"E:\Apps\work", jobs_dir=str(jobs_dir))
+        taskweave_exe=r"E:\Apps\venv\Scripts\taskweave.exe", workspace=str(workspace), jobs_dir=str(jobs_dir))
     (folder / "taskweave-stdio.cmd").write_bytes(text.encode("ascii"))
 
 
@@ -255,7 +255,8 @@ def test_first_job_follows_the_launchers_folder_and_refuses_a_different_one(make
     jobs = tmp_path / "jobs"
     jobs.mkdir()
     folder = tmp_path / "launch dir"
-    write_launcher_file(folder, jobs)
+    workspace = profile["taskweave"]["workspace"]  # a launcher written from this profile carries its workspace
+    write_launcher_file(folder, jobs, workspace)
     since = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
     make_job(jobs, "e" * 32, datetime.now(UTC).isoformat())
     make_job(jobs, "f" * 32, (datetime.now(UTC) - timedelta(hours=1)).isoformat())
@@ -263,9 +264,21 @@ def test_first_job_follows_the_launchers_folder_and_refuses_a_different_one(make
     assert found["count"] == 1 and found["jobs"][0]["job_id"] == "e" * 8 and found["completed"] is True
     assert SENTINEL not in json.dumps(found)
 
-    write_launcher_file(folder, tmp_path / "other jobs")
+    write_launcher_file(folder, tmp_path / "other jobs", workspace)
     refused = get(client, "/api/connect/first-job", profile="taskweave", folder=str(folder), since=since)
     assert refused.status_code == 409 and "different jobs folder" in refused.json()["error"]
+
+
+def test_first_job_refuses_a_launcher_written_from_older_settings(make_client, profile, tmp_path):
+    client = make_client(profiles=profile)
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    folder = tmp_path / "launch dir"
+    write_launcher_file(folder, jobs)  # a workspace that is not the saved profile's
+    refused = get(client, "/api/connect/first-job", profile="taskweave", folder=str(folder),
+                  since=(datetime.now(UTC) - timedelta(minutes=1)).isoformat())
+    body = refused.json()
+    assert refused.status_code == 409 and "older settings" in body["error"] and "workspace" in " ".join(body["drift"])
 
 
 def test_first_job_with_a_profile_launcher_watches_the_saved_profiles_folder(make_client, profile, tmp_path):
