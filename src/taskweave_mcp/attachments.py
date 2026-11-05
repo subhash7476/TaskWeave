@@ -28,6 +28,7 @@ from .pathing import (
     LEGACY_PROMPT_ARTIFACTS_DIR,
     PROMPT_ARTIFACTS_DIR,
     is_link_like,
+    is_safe_regular_file,
     numbered_name,
     resolves_within,
 )
@@ -273,6 +274,69 @@ class AttachmentStore:
         if not current.exists() and not is_link_like(current) and legacy.exists():
             return legacy
         return current
+
+    def verify_staged(self, job_dir: Path) -> int:
+        """Check files someone else staged (the control center) with this store's limits; the count.
+
+        Used before a job that waited for an upload is queued. Nothing written by the control center
+        is trusted: every manifest entry must name the next numbered file of an allowed type, and that
+        file must be a safe regular file inside the job's prompt-artifacts folder, within the count,
+        size and total limits, with the right signature and the recorded SHA-256. The folder may hold
+        nothing else. Raises AttachmentError on the first problem.
+        """
+        job_dir = Path(job_dir)
+        if is_link_like(job_dir) or not job_dir.is_dir():
+            raise AttachmentError("The job folder is not a safe directory.")
+        job_root = job_dir.resolve()
+        folder = job_dir / PROMPT_ARTIFACTS_DIR
+        if is_link_like(folder) or not folder.is_dir() or folder.resolve() != job_root / PROMPT_ARTIFACTS_DIR:
+            raise AttachmentError("The uploaded files are not in a safe folder.")
+        manifest = job_dir / MANIFEST_NAME
+        try:
+            if is_link_like(manifest):
+                raise OSError("link")
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise AttachmentError("The list of uploaded files could not be read.") from None
+        entries = payload.get("attachments") if isinstance(payload, dict) else None
+        if not isinstance(entries, list) or not entries:
+            raise AttachmentError("No uploaded files were found.")
+        if len(entries) > self.config.max_attachments:
+            raise AttachmentError(f"Too many attachments: {len(entries)} > {self.config.max_attachments}.")
+        expected: set[str] = set()
+        total = 0
+        for number, entry in enumerate(entries, 1):
+            if not isinstance(entry, dict):
+                raise AttachmentError("The list of uploaded files is malformed.")
+            media_type = entry.get("media_type")
+            if media_type not in ALLOWED_MEDIA_TYPES:
+                raise AttachmentError(f"Unsupported attachment media type {media_type!r}.")
+            name = numbered_name(number, ALLOWED_MEDIA_TYPES[media_type])
+            if entry.get("stored_name") != name:
+                raise AttachmentError("The uploaded files are not numbered as expected.")
+            _clean_filename(entry.get("filename"), self.config.max_attachment_filename_chars)
+            path = folder / name
+            if not is_safe_regular_file(path, folder):
+                raise AttachmentError(f"Uploaded file {name} is missing or not a regular file.")
+            size = path.stat().st_size
+            if size == 0:
+                raise AttachmentError("Attachment is empty.")
+            if size > self.config.max_attachment_bytes:
+                raise AttachmentError(f"Attachment exceeds the {self.config.max_attachment_bytes}-byte limit.")
+            total += size
+            if total > self.config.max_total_attachment_bytes:
+                raise AttachmentError(
+                    f"Total attachment bytes exceed {self.config.max_total_attachment_bytes}."
+                )
+            data = path.read_bytes()
+            _verify_signature(media_type, data)
+            recorded = entry.get("sha256")
+            if not isinstance(recorded, str) or hashlib.sha256(data).hexdigest() != recorded.lower():
+                raise AttachmentError(f"Uploaded file {name} changed after it was checked (SHA-256 mismatch).")
+            expected.add(name)
+        if {p.name for p in folder.iterdir()} != expected:
+            raise AttachmentError("The upload folder holds files that are not in its list.")
+        return len(entries)
 
     @staticmethod
     def _require_inside(path: Path, job_root: Path) -> None:

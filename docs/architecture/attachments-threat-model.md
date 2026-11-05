@@ -45,6 +45,25 @@ provider CLI. The client never supplies a filesystem path and never receives one
 - Attachment contents are never logged. The manifest records the display name, media type,
   size, SHA-256 and storage name; it does not contain content.
 
+## Files uploaded in the control center (wait_for_files)
+
+- A client can ask for a `read_only` job to wait for files the person uploads on the TaskWeave
+  computer (`wait_for_files`). The client sends no bytes and no path; it only learns a count and the
+  job's status. Other modes, or `attachments` in the same request, are rejected before a job exists.
+- The control center accepts the upload only for a job whose metadata says `waiting_for_files`, once,
+  with the per-run token, same-origin and JSON checks of every control-center write and a body cap
+  derived from the limits. It validates with the limits the server recorded in the job's metadata
+  (clamped to fixed ceilings, so a tampered record cannot raise them), stages with the same code as
+  attachments, and writes `files.ready` last.
+- The server trusts neither the ready file nor the control center: before queueing it re-checks every
+  manifest entry against its own configured limits (count, size, total, type, signature, SHA-256, a
+  safe regular file inside the job's prompt-artifacts folder). Any mismatch fails the job with
+  `unsupported_attachment`; nothing is delivered.
+- Opening the page is local only: the server opens `http://127.0.0.1:<port>/#upload/<job_id>` in the
+  default browser, at most once every 30 seconds, and only when no control center page polled
+  recently. A remote client can therefore make a browser tab appear on the TaskWeave computer;
+  `TASKWEAVE_OPEN_UPLOAD_PAGE=false` turns that off, and waiting jobs count against the queue cap.
+
 ## Delivery to the provider
 
 - Only `read_only` jobs receive attachments. `read_write` and `full_repository` jobs are

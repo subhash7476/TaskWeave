@@ -24,6 +24,8 @@ THREADS_FILE = "threads.json"
 THREAD_TOMBSTONE_DAYS = 365
 
 QUEUED, RUNNING = "queued", "running"
+# Not queued yet: the job waits for files the person uploads in the control center (uploads.py).
+WAITING_FOR_FILES = "waiting_for_files"
 COMPLETED, FAILED, TIMED_OUT, CANCELLED = "completed", "failed", "timed_out", "cancelled"
 TERMINAL = {COMPLETED, FAILED, TIMED_OUT, CANCELLED}
 

@@ -6,6 +6,11 @@ listens on loopback only. Unlike the viewer it can write and run the Claude CLI,
 and every health check must carry the per-run token embedded in the page and come from the
 page's own origin, and writes must be JSON; the viewer's Host check applies to everything. It
 never shows or stores the HTTP auth token.
+
+It also takes the files for jobs that wait for an upload (``wait_for_files``, see uploads.py):
+``GET /api/uploads`` lists them across the jobs folders it knows (and marks the page as open),
+``POST /api/jobs/{id}/files`` saves them once, and ``GET /api/presence`` tells the server whether
+a page is open.
 """
 
 from __future__ import annotations
@@ -17,6 +22,7 @@ import os
 import secrets
 import sys
 import threading
+import time
 import webbrowser
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,8 +43,10 @@ from . import (
     stream_output,
     tunnel_checks,
     tunnel_setup,
+    uploads,
     verified_manifest,
 )
+from .attachments import AttachmentError, AttachmentStore, coerce_requests
 from .config import (
     EFFORTS,
     ENV_CLAUDE_BIN,
@@ -52,7 +60,16 @@ from .pathing import is_link_like, is_safe_regular_file
 from .permissions import MODES
 from .providers import catalog
 from .tool_names import TOOL_NAMES
-from .viewer import JOB_ID_RE, _headers, _meta, create_viewer_app, is_local_host
+from .viewer import (
+    JOB_ID_RE,
+    _headers,
+    _meta,
+    _read,
+    create_viewer_app,
+    is_local_host,
+    prompt_preview,
+    user_task,
+)
 
 TOKEN_HEADER = "X-TaskWeave-Token"
 MAX_BODY_BYTES = 64_000
@@ -233,7 +250,7 @@ def create_control_app(
         return _json({"target": {"kind": "profile", "name": name}, **with_support(report, f"profile {name}")})
 
     async def cancel_job(request: Request) -> Response:
-        """Ask the running TaskWeave server to cancel a queued or running job (see cancel_requests)."""
+        """Ask the running TaskWeave server to cancel a waiting, queued or running job (see cancel_requests)."""
         if (bad := write_guard(request)) is not None:
             return bad
         job_id = request.path_params["job_id"]
@@ -244,7 +261,7 @@ def create_control_app(
         if job_dir is None or not job_dir.is_dir():
             return _json({"error": "not found"}, 404)
         status = _meta(job_dir)[0].get("status")
-        if status not in ("queued", "running"):
+        if status not in ("waiting_for_files", "queued", "running"):
             return _json({"error": "This job has already finished."}, 409)
         try:
             written = await run_in_threadpool(cancel_requests.write_request, jobs_dir, job_id)
@@ -253,6 +270,133 @@ def create_control_app(
         if not written:
             return _json({"error": "not found"}, 404)
         return _json({"requested": True, "server_running": cancel_requests.server_running(jobs_dir)})
+
+    # ---- jobs that wait for files (see uploads.py) ----
+    upload_lock = threading.Lock()
+    page_seen: dict[str, float] = {}
+
+    def upload_dirs() -> list[tuple[str, Path]]:
+        """(profile name or "", jobs folder) for the default folder and every profile's, without duplicates."""
+        found: list[tuple[str, Path]] = []
+        seen: set[str] = set()
+
+        def add(name: str, path: Path | None) -> None:
+            if path is None:
+                return
+            try:
+                key = os.path.normcase(str(Path(path).resolve()))
+            except OSError:
+                return
+            if key not in seen:
+                seen.add(key)
+                found.append((name, Path(path)))
+
+        add("", default_jobs_dir)
+        for name, values in sorted(profiles_or_error()[0].items()):
+            path = settings.jobs_dir_for(values)
+            if path is None:
+                try:
+                    path = resolve_default_jobs_dir()[0]
+                except ConfigError:
+                    path = None
+            add(name, path)
+        return found
+
+    def waiting_rows() -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for name, jobs_dir in upload_dirs():
+            running = cancel_requests.server_running(jobs_dir)
+            for job_dir in uploads.job_dirs(jobs_dir):
+                meta = uploads.waiting_meta(job_dir)
+                if meta is None or uploads.expired(meta):
+                    continue
+                prompt, _, _ = _read(job_dir / "prompt.txt")
+                rows.append({
+                    "job_id": job_dir.name, "profile": name,
+                    "created_at": meta.get("created_at"), "upload_deadline": meta.get("upload_deadline"),
+                    "preview": prompt_preview(user_task(prompt)),
+                    "limits": uploads.UploadLimits.from_record(meta.get("upload_limits")).as_dict(),
+                    "server_running": running,
+                })
+        rows.sort(key=lambda r: r["created_at"] or "")
+        return rows
+
+    async def list_uploads(request: Request) -> Response:
+        """Jobs waiting for files, across the jobs folders this control center knows. Polling it marks the page open."""
+        if (bad := read_guard(request)) is not None:
+            return bad
+        page_seen["at"] = time.monotonic()
+        return _json({"waiting": await run_in_threadpool(waiting_rows)})
+
+    async def presence(request: Request) -> Response:
+        """How long ago a page last polled, so the server knows whether to open one (see uploads.open_page)."""
+        if (bad := read_guard(request)) is not None:
+            return bad
+        at = page_seen.get("at")
+        return _json({"page_seen_seconds_ago": None if at is None else round(time.monotonic() - at, 1)})
+
+    async def upload_files(request: Request) -> Response:
+        """Save the files for a job that waits for them, once; the server then starts the job."""
+        if (bad := write_guard(request)) is not None:
+            return bad
+        job_id = request.path_params["job_id"]
+        if not JOB_ID_RE.fullmatch(job_id):
+            return _json({"error": "invalid job id"}, 400)
+        jobs_dir = jobs_dir_for(request)
+        job_dir = jobs_dir / job_id if jobs_dir is not None else None
+        if job_dir is None or is_link_like(job_dir) or not job_dir.is_dir():
+            return _json({"error": "not found"}, 404)
+        meta = uploads.waiting_meta(job_dir)
+        if meta is None:
+            return _json({"error": "This job is not waiting for files: it has started, finished or already "
+                                   "received its files."}, 409)
+        if uploads.expired(meta):
+            return _json({"error": "The wait for this job's files is over; ask for the task again."}, 409)
+        limits = uploads.UploadLimits.from_record(meta.get("upload_limits"))
+        cap = limits.max_body_bytes()
+        declared = request.headers.get("content-length")
+        if declared is not None and (not declared.isdigit() or int(declared) > cap):
+            return _json({"error": "The files are larger than this job accepts."}, 413)
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > cap:
+                return _json({"error": "The files are larger than this job accepts."}, 413)
+        try:
+            payload = json.loads(bytes(body))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return _json({"error": "invalid JSON"}, 400)
+        files = payload.get("files") if isinstance(payload, dict) else None
+        if not isinstance(files, list):
+            return _json({"error": "expected {\"files\": [...]}"}, 400)
+
+        def save() -> list[dict[str, Any]]:
+            with upload_lock:
+                if uploads.waiting_meta(job_dir) is None:
+                    raise uploads.UploadRefused("This job is not waiting for files any more.")
+                store = AttachmentStore(limits)
+                validated = store.validate_inputs(coerce_requests(files))
+                if not validated:
+                    raise AttachmentError("Choose at least one file.")
+                saved = store.stage(job_dir, validated)
+                try:
+                    uploads.write_ready(job_dir, len(saved))
+                except OSError:
+                    uploads.unstage(job_dir, saved)
+                    raise
+                return [{"filename": s["filename"], "stored_name": s["stored_name"],
+                         "media_type": s["media_type"], "size_bytes": s["size_bytes"]} for s in saved]
+
+        try:
+            saved = await run_in_threadpool(save)
+        except uploads.UploadRefused as exc:
+            return _json({"error": str(exc)}, 409)
+        except AttachmentError as exc:
+            status = 409 if "already added" in str(exc) else 422
+            return _json({"error": str(exc)}, status)
+        except OSError as exc:
+            return _json({"error": f"Could not save the files ({type(exc).__name__})."}, 500)
+        return _json({"saved": saved, "server_running": cancel_requests.server_running(jobs_dir)})
 
     async def live_job(request: Request) -> Response:
         """New assistant text and tool names of a streamed job since a byte offset (see stream_output)."""
@@ -821,6 +965,9 @@ def create_control_app(
         Route("/api/onboarding/test", onboarding_start_test, methods=["POST"]),
         Route("/api/onboarding/test", onboarding_test_state, methods=["GET"]),
         Route("/api/jobs/{job_id}/cancel", cancel_job, methods=["POST"]),
+        Route("/api/jobs/{job_id}/files", upload_files, methods=["POST"]),
+        Route("/api/uploads", list_uploads, methods=["GET"]),
+        Route("/api/presence", presence, methods=["GET"]),
         Route("/api/jobs/{job_id}/live", live_job, methods=["GET"]),
         Route("/api/health", get_health, methods=["GET"]),
         Route("/api/settings", get_settings, methods=["GET"]),

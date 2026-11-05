@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import __version__, budget, cancel_requests, permissions, runner
+from . import __version__, budget, cancel_requests, permissions, runner, uploads
 from . import config as cfg
 from .artifacts import ArtifactError, ArtifactStore
 from .attachments import AttachmentError, AttachmentStore, coerce_requests
@@ -38,6 +38,7 @@ from .job_common import (
     THREAD_TOMBSTONE_DAYS,
     THREADS_FILE,
     TIMED_OUT,
+    WAITING_FOR_FILES,
     JobError,
     _now,
     _parse,
@@ -51,6 +52,7 @@ from .job_policy import PolicyMixin
 from .job_process import ProcessMixin
 from .job_recovery import RecoveryMixin
 from .job_threads import ThreadsMixin
+from .job_uploads import UploadsMixin
 from .providers.base import JobRequest, ProviderError
 from .providers.registry import ProviderRegistry
 from .redaction import redact, secret_values
@@ -72,13 +74,14 @@ __all__ = [
     "THREADS_FILE",
     "THREAD_TOMBSTONE_DAYS",
     "TIMED_OUT",
+    "WAITING_FOR_FILES",
     "log",
     "valid_job_id",
     "JobManager",
 ]
 
 
-class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
+class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, UploadsMixin):
     """Queue, persistence, the watchdog and the public API. Its other parts are mixins (job_*.py)."""
 
     def __init__(
@@ -114,6 +117,10 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
         self.providers = providers or ProviderRegistry.from_config(config)
         self.artifacts = ArtifactStore(config)
         self.attachments = AttachmentStore(config)
+        # How a job that waits for files brings the control center up (job_uploads.py); tests replace it.
+        self._upload_page_opener = uploads.open_page
+        self._last_upload_page = float("-inf")
+        self._waits_closing: set[str] = set()  # waiting jobs being cancelled; guarded by _lock
         self._threads_path = self.jobs_dir / THREADS_FILE
         self._thread_tombstones: dict[str, str] = {}
         self._load_thread_tombstones()
@@ -185,12 +192,15 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
     def tick(self) -> None:
         """One watchdog pass: reap finished jobs, enforce timeouts, start queued work.
 
+        It also queues a job that waited for files once they are uploaded, or ends it when the wait
+        is over (job_uploads.py).
+
         The lock is held only to snapshot and to commit state. Process polling, process-tree
         termination and report/artifact I/O all run without it, so status reads stay fast.
         """
         with self._lock:
             running = [j for j, m in self._jobs.items() if m["status"] == RUNNING]
-            active = [j for j, m in self._jobs.items() if m["status"] in (QUEUED, RUNNING)]
+            active = [j for j, m in self._jobs.items() if m["status"] in (WAITING_FOR_FILES, QUEUED, RUNNING)]
             due = time.time() - self._last_cleanup > 3600
             if due:
                 self._last_cleanup = time.time()
@@ -201,6 +211,13 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
                     self._honor_cancel_request(job_id)
                 except Exception:  # a bad request must not stall the watchdog
                     log.exception("handling the cancel request for job %s failed", job_id)
+        with self._lock:
+            waiting = [j for j, m in self._jobs.items() if m["status"] == WAITING_FOR_FILES]
+        for job_id in waiting:
+            try:
+                self._check_waiting(job_id)
+            except Exception:  # one bad upload must not stall the others
+                log.exception("checking the upload for job %s failed", job_id)
         for job_id in running:
             try:
                 self._check_running(job_id)
@@ -287,11 +304,14 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
         tool_free: bool = False,
         max_cost_usd: float | None = None,
         folder: str | None = None,
+        wait_for_files: bool = False,
     ) -> dict[str, Any]:
         """Queue a job. ``tool_free`` and ``max_cost_usd`` are for the first-run test task only
         (see onboarding); the MCP tools never pass them. ``max_cost_usd`` replaces the profile's cap.
         ``folder`` names one of the operator's working folders (``Config.folders``); None or
-        ``workspace`` means the configured workspace."""
+        ``workspace`` means the configured workspace. With ``wait_for_files`` the job is created in the
+        ``waiting_for_files`` state instead of being queued, and starts once the person uploads its
+        files in the control center (job_uploads.py)."""
         # What the client did not choose comes from the operator's settings (default mode and folder).
         if permission_mode is None:
             permission_mode = self.config.default_permission_mode
@@ -321,6 +341,14 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
                 "carry_context needs a thread_id with an earlier completed turn.",
                 code="carry_context_unavailable",
             )
+        if not isinstance(wait_for_files, bool):
+            raise JobError("wait_for_files must be true or false.", code="invalid_request")
+        if wait_for_files and attachments:
+            raise JobError(
+                "Send the files either with the request (attachments) or by upload in the control "
+                "center (wait_for_files), not both.",
+                code="invalid_request",
+            )
         try:
             attachment_requests = coerce_requests(attachments)
             validated_attachments = self.attachments.validate_inputs(attachment_requests)
@@ -339,6 +367,8 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
                 f"{adapter.spec.display_name} cannot run a job with no tools here.",
                 code="tool_free_unavailable",
             )
+        if wait_for_files:
+            self._check_can_wait_for_files(mode, adapter)
         # A used-up daily or monthly budget refuses new jobs before anything is written (budget.py).
         # The first-run test task (tool_free) has its own small cap and is never refused here.
         if not tool_free and (message := budget.check(self.config, self.jobs_dir)):
@@ -421,6 +451,14 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
                         f"Queue is full ({self.config.max_queue} waiting). Try again later.",
                         code="queue_full",
                     )
+                if wait_for_files and sum(
+                    1 for m in self._jobs.values() if m["status"] == WAITING_FOR_FILES
+                ) >= self.config.max_queue:
+                    raise JobError(
+                        f"{self.config.max_queue} jobs are already waiting for files. Upload or cancel "
+                        "one of them first.",
+                        code="queue_full",
+                    )
                 if len(self._jobs) >= self.config.max_jobs:
                     raise JobError(
                         "Too many retained jobs; none can be removed yet. Try again later.",
@@ -433,7 +471,8 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
                 else:
                     turn = self._next_turn(thread_id)
                 self._jobs[job_id] = {
-                    "job_id": job_id, "status": QUEUED, "created_at": _now(),
+                    "job_id": job_id, "status": WAITING_FOR_FILES if wait_for_files else QUEUED,
+                    "created_at": _now(),
                     "thread_id": thread_id, "turn": turn,
                     "permission_mode": mode,
                     "prompt_chars": len(prompt), "return_code": None,
@@ -447,6 +486,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
                     "carry_context_from_mode": carry_mode,
                     **({"tool_free": True} if tool_free else {}),
                     **({"folder": named_folder.name} if named_folder else {}),
+                    **(self._waiting_fields() if wait_for_files else {}),
                 }
                 try:
                     self._save(job_id)
@@ -456,13 +496,17 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
                     raise JobError(
                         f"filesystem_error:{type(exc).__name__}", code="filesystem_error"
                     ) from None
-                self._queue.append(job_id)
+                if not wait_for_files:
+                    self._queue.append(job_id)
         except BaseException:
             shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
             raise
+        if wait_for_files:
+            self._open_upload_page_soon(job_id)
         self._dispatch()
         with self._lock:
             status = self._jobs[job_id]["status"]
+            deadline = self._jobs[job_id].get("upload_deadline")
         return {
             "job_id": job_id,
             "thread_id": thread_id,
@@ -476,6 +520,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
             "max_cost_usd": request.max_cost_usd,
             "carry_context_from": carry_from,
             **({"carry_context_warning": carry_warning} if carry_warning else {}),
+            **({"upload_deadline": deadline} if wait_for_files else {}),
             # Folder names only; the full paths stay on this machine.
             "data_folders": [folder.name or str(folder) for folder in self._data_dirs(mode, adapter)],
         }
@@ -531,6 +576,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
             "artifacts_finalized": meta.get("artifacts_finalized"),
             "artifact_finalization_error": meta.get("artifact_finalization_error"),
             "error": meta.get("error"),
+            **self._waiting_status(meta),
         }
 
     def _read_report_for_result(self, job_id: str) -> tuple[str, bool, int]:
@@ -573,11 +619,12 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
             meta = dict(self._meta(job_id))
         status = meta["status"]
         provider_id = self._job_provider(meta)
-        if status in (QUEUED, RUNNING):
+        if status in (WAITING_FOR_FILES, QUEUED, RUNNING):
             return {
                 "job_id": job_id, "status": status, "provider": provider_id,
                 "model": self._job_model(meta), "effort": meta.get("effort"),
                 "message": "Not finished yet; check the job again later.",
+                **self._waiting_status(meta),
             }
         report, truncated, total_chars = self._read_report_for_result(job_id)
         report = redact(report, secret_values())
@@ -717,7 +764,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
     def cancel(
         self, job_id: str, source: str = "mcp", requested_at: str | None = None
     ) -> dict[str, Any]:
-        """Cancel a queued or running job. ``source`` records who asked (``mcp`` or the control center)."""
+        """Cancel a waiting, queued or running job. ``source`` records who asked (``mcp`` or the control center)."""
         origin: dict[str, Any] = {"cancel_source": source}
         if requested_at:
             origin["cancel_requested_at"] = requested_at
@@ -728,9 +775,17 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin):
                     self._queue.remove(job_id)
                 except ValueError:
                     pass
-        if status == QUEUED:
-            self._finish(job_id, CANCELLED, reason="cancelled_by_user", **origin)
-            self._wait_for_terminal(job_id)
+            elif status == WAITING_FOR_FILES:
+                self._waits_closing.add(job_id)  # an upload arriving now must not queue it
+        if status in (WAITING_FOR_FILES, QUEUED):
+            try:
+                self._finish(job_id, CANCELLED, reason="cancelled_by_user", **origin)
+                self._wait_for_terminal(job_id)
+            finally:
+                if status == WAITING_FOR_FILES:
+                    with self._lock:
+                        self._waits_closing.discard(job_id)
+                    uploads.clear_ready(self.job_dir(job_id))
         elif status == RUNNING:
             stopped = self._terminate(job_id, CANCELLED, "cancelled_by_user", origin)
             if stopped is True:

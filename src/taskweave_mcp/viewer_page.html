@@ -26,6 +26,7 @@
   header label { color:var(--muted); font-size:12px; white-space:nowrap; }
   button { background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 10px; cursor:pointer; font:inherit; }
   button:hover { border-color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
   .layout { flex:1; display:flex; min-height:0; }
   aside { width:360px; min-width:260px; border-right:1px solid var(--border); overflow:auto; background:var(--panel); }
   main { flex:1; overflow:auto; padding:18px 24px 60px; min-width:0; min-height:0; }
@@ -37,7 +38,18 @@
   .thread .pv { margin:3px 0; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; word-break:break-word; }
   .badge { font-size:11px; font-weight:600; padding:1px 7px; border-radius:10px; border:1px solid currentColor; text-transform:uppercase; letter-spacing:.3px; white-space:nowrap; }
   .completed { color:var(--ok); } .failed,.timed_out,.failed_to_start { color:var(--bad); }
-  .running,.queued { color:var(--run); } .cancelled,.unknown { color:var(--warn); }
+  .running,.queued { color:var(--run); } .cancelled,.unknown,.waiting_for_files { color:var(--warn); }
+  .waitjob { display:flex; gap:12px; align-items:center; }
+  .waitjob .pv { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .upback { position:fixed; inset:0; background:rgba(0,0,0,.45); display:flex; align-items:flex-start; justify-content:center; padding:8vh 16px; z-index:50; }
+  .updialog { background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:18px 20px; width:min(640px,100%); max-height:84vh; overflow:auto; box-shadow:0 10px 40px rgba(0,0,0,.3); }
+  .updialog h2 { font-size:16px; margin:0 0 8px; }
+  .uppv { margin:0 0 8px; white-space:pre-wrap; word-break:break-word; max-height:6em; overflow:hidden; }
+  .updrop { border:2px dashed var(--border); border-radius:8px; padding:16px; margin:12px 0 8px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .updrop.over { border-color:var(--accent); }
+  .upfile { display:flex; gap:10px; align-items:center; padding:4px 0; }
+  .upfile .pv { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .uperr { color:var(--bad); font-size:12.5px; min-height:1em; }
   .chips { display:flex; flex-wrap:wrap; gap:4px 14px; color:var(--muted); font-size:12px; }
   .chips b { color:var(--text); font-weight:600; }
   .id { font-family:ui-monospace,Consolas,monospace; font-size:12px; color:var(--muted); }
