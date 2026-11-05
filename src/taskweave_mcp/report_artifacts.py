@@ -45,7 +45,7 @@ class Extraction:
     @property
     def names(self) -> dict[str, str]:
         """Stored name -> the file name the provider gave."""
-        return dict(zip(self.stored, self.written))
+        return dict(zip(self.stored, self.written, strict=True))
 
 
 def _artifacts_dir(job_dir: Path) -> Path:

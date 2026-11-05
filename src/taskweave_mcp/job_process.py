@@ -569,7 +569,7 @@ class ProcessMixin:
                 job_status=status,
                 reason=fields.get("reason"),
                 names=dict(zip(fields.get("extracted_artifact_files") or [],
-                               fields.get("extracted_artifacts") or [])),
+                               fields.get("extracted_artifacts") or [], strict=False)),
             )
         except Exception as exc:
             # Keep full diagnostics in the local log, but never send raw filesystem
