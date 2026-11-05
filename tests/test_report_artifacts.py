@@ -29,33 +29,38 @@ def test_blocks_are_saved_and_replaced_by_notes(tmp_path):
     )
     result = extract(report, tmp_path)
     assert result.written == ["counts.csv", "notes.md"] and result.skipped == []
-    assert (tmp_path / "artifacts" / "counts.csv").read_bytes() == CSV.encode()
-    assert (tmp_path / "artifacts" / "notes.md").read_text(encoding="utf-8") == "# Notes\n- one\n"
+    assert result.stored == ["01.csv", "02.md"]
+    assert result.names == {"01.csv": "counts.csv", "02.md": "notes.md"}
+    assert (tmp_path / "reply-artifacts" / "01.csv").read_bytes() == CSV.encode()
+    assert (tmp_path / "reply-artifacts" / "02.md").read_text(encoding="utf-8") == "# Notes\n- one\n"
     assert "<taskweave-artifact" not in result.report and "alpha,1" not in result.report
-    assert result.report.startswith("# Summary\n\nHere is the table:\n[Artifact saved: counts.csv (")
-    assert "[Artifact saved: notes.md (" in result.report and result.report.endswith("Done.")
+    assert result.report.startswith(
+        "# Summary\n\nHere is the table:\n[Artifact saved: counts.csv as 01.csv ("
+    )
+    assert "[Artifact saved: notes.md as 02.md (" in result.report and result.report.endswith("Done.")
 
 
 def test_report_without_blocks_is_untouched_and_creates_nothing(tmp_path):
     report = 'Mentions <taskweave-artifact filename="x.csv"> inline, not on its own line.'
     result = extract(report, tmp_path)
     assert result.report == report and result.written == []
-    assert not (tmp_path / "artifacts").exists()
+    assert not (tmp_path / "reply-artifacts").exists()
 
 
 def test_crlf_content_is_kept_byte_for_byte(tmp_path):
     report = '<taskweave-artifact filename="w.csv">\r\na,b\r\n1,2\r\n</taskweave-artifact>\r\nend'
     result = extract(report, tmp_path)
-    assert (tmp_path / "artifacts" / "w.csv").read_bytes() == b"a,b\r\n1,2\r\n"
+    assert (tmp_path / "reply-artifacts" / "01.csv").read_bytes() == b"a,b\r\n1,2\r\n"
     assert result.report.endswith("end")
 
 
-def test_duplicate_names_get_a_suffix_and_never_overwrite(tmp_path):
-    (tmp_path / "artifacts").mkdir()
-    (tmp_path / "artifacts" / "t.csv").write_text("existing", encoding="utf-8")
-    result = extract(block("t.csv", "1\n") + block("T.csv", "2\n"), tmp_path)
-    assert result.written == ["t-2.csv", "T-3.csv"]
-    assert (tmp_path / "artifacts" / "t.csv").read_text(encoding="utf-8") == "existing"
+def test_numbers_skip_existing_files_and_never_overwrite(tmp_path):
+    (tmp_path / "reply-artifacts").mkdir()
+    (tmp_path / "reply-artifacts" / "01.csv").write_text("existing", encoding="utf-8")
+    result = extract(block("t.csv", "1\n") + block("T.CSV", "2\n"), tmp_path)
+    assert result.written == ["t.csv", "T.CSV"] and result.stored == ["02.csv", "03.csv"]
+    assert (tmp_path / "reply-artifacts" / "01.csv").read_text(encoding="utf-8") == "existing"
+    assert (tmp_path / "reply-artifacts" / "03.csv").read_text(encoding="utf-8") == "2\n"
 
 
 @pytest.mark.parametrize("name", [
@@ -66,7 +71,7 @@ def test_unsafe_filenames_stay_in_the_report(tmp_path, name):
     result = extract(report, tmp_path)
     assert result.written == [] and result.report == report
     assert "not a plain, safe file name" in result.skipped[0]
-    assert not (tmp_path / "artifacts").exists()
+    assert not (tmp_path / "reply-artifacts").exists()
     assert not (tmp_path.parent / "escape.csv").exists()
 
 
@@ -116,7 +121,7 @@ def test_linked_artifacts_directory_is_refused(tmp_path):
     outside.mkdir()
     job = tmp_path / "job"
     job.mkdir()
-    if not _link_dir(job / "artifacts", outside):
+    if not _link_dir(job / "reply-artifacts", outside):
         pytest.skip("directory links cannot be created in this environment")
     with pytest.raises(report_artifacts.ExtractionError, match="symlink or junction"):
         extract(block("a.csv", CSV), job)
@@ -157,12 +162,15 @@ def test_job_saves_returned_files_as_artifacts(manager, monkeypatch):
     job_id = run_job(m)
     result = m.get_result(job_id)
     assert result["status"] == "completed"
-    assert "[Artifact saved: counts.csv (" in result["report"] and "alpha,1" not in result["report"]
+    assert "[Artifact saved: counts.csv as 01.csv (" in result["report"] and "alpha,1" not in result["report"]
     assert result["metadata"]["extracted_artifacts"] == ["counts.csv"]
+    assert result["metadata"]["extracted_artifact_files"] == ["01.csv"]
+    assert (m.job_dir(job_id) / "reply-artifacts" / "01.csv").read_text(encoding="utf-8") == CSV
     files = {a["filename"]: a for a in result["artifacts"]}
-    assert set(files) == {"report.txt", "artifacts/counts.csv"}
-    csv = files["artifacts/counts.csv"]
+    assert set(files) == {"report.txt", "counts.csv"}
+    csv = files["counts.csv"]
     assert csv["kind"] == "data" and csv["media_type"] == "text/csv"
+    assert csv["stored_as"] == "reply-artifacts/01.csv"
     fetched = m.get_artifact(job_id, csv["artifact_id"])
     assert fetched["encoding"] == "text" and fetched["content"] == CSV
     # stdout.txt keeps the provider's original output untouched
@@ -186,7 +194,7 @@ def test_mcp_result_points_the_client_at_the_files(manager, monkeypatch):
     with_file = run_job(m)
     result = call(mcp, "get_research_result", job_id=with_file)
     assert "1 file(s) were returned as artifacts" in result["next"]
-    csv = next(a for a in result["artifacts"] if a["filename"] == "artifacts/counts.csv")
+    csv = next(a for a in result["artifacts"] if a["filename"] == "counts.csv")
     assert call(mcp, "get_job_artifact", job_id=with_file, artifact_id=csv["artifact_id"])["content"] == CSV
     monkeypatch.setenv("FAKE_CLAUDE_RESULT", "plain report")
     assert "next" not in call(mcp, "get_research_result", job_id=run_job(m))

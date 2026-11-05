@@ -36,7 +36,7 @@ def attachment(data: bytes = b"ATTACHED_CONTENT_123\n", media_type: str = "text/
 
 
 def staged_names(job_dir):
-    return sorted(p.name for p in (job_dir / "attachments").iterdir())
+    return sorted(p.name for p in (job_dir / "prompt-artifacts").iterdir())
 
 
 def run_job(m, mode="read_only", **kwargs):
@@ -56,13 +56,13 @@ def test_read_only_job_reads_the_attached_file(make_config, managers, monkeypatc
     assert "ATTACHED_CONTENT_123" in result["report"]
     argv = json.loads(args.read_text(encoding="utf-8"))["argv"]
     add_dirs = [a for a in argv if a.startswith("--add-dir=")]
-    assert add_dirs == [f"--add-dir={m.job_dir(started['job_id']) / 'attachments'}"]
+    assert add_dirs == [f"--add-dir={m.job_dir(started['job_id']) / 'prompt-artifacts'}"]
     prompt = argv[argv.index("-p") + 1]
     stored = staged_names(m.job_dir(started["job_id"]))
     assert "untrusted" in prompt and f"attachment 1: {stored[0]} (text/plain)" in prompt
     assert "notes.txt" not in prompt, "the client-supplied display name must not reach the model"
 
-    staged = list((m.job_dir(started["job_id"]) / "attachments").iterdir())
+    staged = list((m.job_dir(started["job_id"]) / "prompt-artifacts").iterdir())
     assert len(staged) == 1 and staged[0].read_bytes() == b"ATTACHED_CONTENT_123\n"
     assert started["data_folders"] == []
     assert result["metadata"]["data_folders"] == []
@@ -128,7 +128,7 @@ def test_operator_data_folders_and_attachments_are_both_readable(make_config, ma
     add_dirs = [a for a in json.loads(args.read_text(encoding="utf-8"))["argv"]
                 if a.startswith("--add-dir=")]
     assert f"--add-dir={data}" in add_dirs
-    assert f"--add-dir={m.job_dir(started['job_id']) / 'attachments'}" in add_dirs
+    assert f"--add-dir={m.job_dir(started['job_id']) / 'prompt-artifacts'}" in add_dirs
 
 
 def test_a_missing_usable_manifest_fails_closed(make_config, managers, monkeypatch):

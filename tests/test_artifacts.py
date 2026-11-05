@@ -75,6 +75,24 @@ def test_manifest_ids_hashes_and_retrieval(make_config, tmp_path):
     assert "Text artifact" in md["content"]
 
 
+def test_reply_artifacts_are_listed_under_the_name_the_provider_gave(make_config, tmp_path):
+    store = ArtifactStore(make_config())
+    job = tmp_path / ("b" * 32)
+    (job / "reply-artifacts").mkdir(parents=True)
+    (job / "report.txt").write_text("done\n", encoding="utf-8")
+    (job / "reply-artifacts" / "01.csv").write_bytes(b"a,b\n1,2\n")
+    (job / "reply-artifacts" / "02.md").write_text("# Notes\n", encoding="utf-8")
+    listed = store.finalize(job, provider="claude", job_status="completed",
+                            names={"01.csv": "summary.csv"})
+    by_name = {a["filename"]: a for a in listed}
+    assert set(by_name) == {"report.txt", "summary.csv", "reply-artifacts/02.md"}
+    assert by_name["summary.csv"]["stored_as"] == "reply-artifacts/01.csv"
+    assert by_name["summary.csv"]["media_type"] == "text/csv"
+    fetched = store.get_artifact(job, by_name["summary.csv"]["artifact_id"],
+                                 provider="claude", job_status="completed", reason=None)
+    assert fetched["content"] == "a,b\n1,2\n"
+
+
 def test_text_artifact_redaction_and_html_untrusted(make_config, tmp_path):
     cfg = make_config()
     store = ArtifactStore(cfg)

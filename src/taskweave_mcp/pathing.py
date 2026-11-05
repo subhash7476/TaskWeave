@@ -13,6 +13,22 @@ from pathlib import Path
 
 _WINDOWS_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
+# Job-folder layout for files that travel with a job. Files sent with the prompt are saved in
+# PROMPT_ARTIFACTS_DIR and files returned with the reply in REPLY_ARTIFACTS_DIR, each numbered in
+# order (01.pdf, 02.png, ...). Job folders written by 0.2.1 and earlier use the legacy names and
+# are still read.
+PROMPT_ARTIFACTS_DIR = "prompt-artifacts"
+REPLY_ARTIFACTS_DIR = "reply-artifacts"
+LEGACY_PROMPT_ARTIFACTS_DIR = "attachments"
+LEGACY_REPLY_ARTIFACTS_DIR = "artifacts"
+
+
+def numbered_name(number: int, suffix: str) -> str:
+    """The stored name of the ``number``-th file in a folder: ``01.pdf``, ``02.png``, ... ``100.csv``."""
+    if number < 1:
+        raise ValueError("file numbers start at 1")
+    return f"{number:02d}{suffix.lower()}"
+
 
 def is_junction(path: Path) -> bool:
     """True for a Windows junction (or another Windows reparse-point directory)."""

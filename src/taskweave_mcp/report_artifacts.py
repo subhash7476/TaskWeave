@@ -8,9 +8,11 @@ its report between marker lines:
     </taskweave-artifact>
 
 After the run, each complete block with a safe filename and an allowed text extension is
-written to ``<job>/artifacts/<filename>`` and replaced in the report by a one-line
-placeholder. Anything that is not extracted (unsafe name, disallowed type, over a limit,
-unclosed block) stays in the report unchanged, so no content is ever lost.
+written to ``<job>/reply-artifacts/`` under the next number (``01.csv``, ``02.md``, ...; the
+extension is the requested one) and replaced in the report by a one-line placeholder that
+names both. The requested name is kept for the artifact list. Anything that is not extracted
+(unsafe name, disallowed type, over a limit, unclosed block) stays in the report unchanged, so
+no content is ever lost.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .pathing import is_link_like, resolves_within
+from .pathing import REPLY_ARTIFACTS_DIR, is_link_like, numbered_name, resolves_within
 
 OPEN_RE = re.compile(r'^[ \t]*<taskweave-artifact[ \t]+filename="([^"\r\n]*)"[ \t]*>[ \t]*$')
 CLOSE_RE = re.compile(r"^[ \t]*</taskweave-artifact>[ \t]*$")
@@ -36,25 +38,21 @@ class ExtractionError(Exception):
 @dataclass
 class Extraction:
     report: str
-    written: list[str] = field(default_factory=list)
+    written: list[str] = field(default_factory=list)  # the file names the provider gave, in order
+    stored: list[str] = field(default_factory=list)  # the numbered names they were saved under
     skipped: list[str] = field(default_factory=list)
 
-
-def _unique_name(name: str, taken: set[str]) -> str:
-    if name.lower() not in taken:
-        return name
-    stem, dot, suffix = name.rpartition(".")
-    n = 2
-    while f"{stem}-{n}{dot}{suffix}".lower() in taken:
-        n += 1
-    return f"{stem}-{n}{dot}{suffix}"
+    @property
+    def names(self) -> dict[str, str]:
+        """Stored name -> the file name the provider gave."""
+        return dict(zip(self.stored, self.written))
 
 
 def _artifacts_dir(job_dir: Path) -> Path:
     job_dir = Path(job_dir)
     if is_link_like(job_dir):
         raise ExtractionError("Job directory must not be a symlink or junction.")
-    target = job_dir / "artifacts"
+    target = job_dir / REPLY_ARTIFACTS_DIR
     if is_link_like(target):
         raise ExtractionError("Artifact directory must not be a symlink or junction.")
     target.mkdir(exist_ok=True)
@@ -72,14 +70,14 @@ def extract(
     max_total_bytes: int,
     max_filename_chars: int = 120,
 ) -> Extraction:
-    """Write each complete, acceptable block to ``job_dir/artifacts`` and return the new report."""
+    """Write each complete, acceptable block to ``job_dir/reply-artifacts`` and return the new report."""
     # Imported here: attachments -> providers -> runner imports this module for TEXT_SUFFIXES.
     from .attachments import AttachmentError, _clean_filename
 
     lines = report.splitlines(keepends=True)
     out: list[str] = []
     result = Extraction(report=report)
-    taken: set[str] = set()
+    number = 0
     total = 0
     target_dir: Path | None = None
     i = 0
@@ -118,19 +116,20 @@ def extract(
             continue
         if target_dir is None:
             target_dir = _artifacts_dir(job_dir)
-        stored = _unique_name(name, taken)
-        path = target_dir / stored
-        while path.exists() or is_link_like(path):  # never overwrite anything already there
-            taken.add(stored.lower())
-            stored = _unique_name(name, taken)
+        suffix = Path(name).suffix.lower()
+        while True:  # never overwrite anything already there
+            number += 1
+            stored = numbered_name(number, suffix)
             path = target_dir / stored
+            if not (path.exists() or is_link_like(path)):
+                break
         with open(path, "xb") as handle:
             handle.write(data)
-        taken.add(stored.lower())
         total += len(data)
-        result.written.append(stored)
+        result.written.append(name)
+        result.stored.append(stored)
         out.append(
-            f"[Artifact saved: {stored} ({len(data)} bytes). "
+            f"[Artifact saved: {name} as {stored} ({len(data)} bytes). "
             "It is listed in the job's artifacts.]\n"
         )
         i = end + 1
