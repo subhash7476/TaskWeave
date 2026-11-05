@@ -8,7 +8,7 @@ import pytest
 from conftest import wait_for
 
 from taskweave_mcp import uploads
-from taskweave_mcp.attachments import AttachmentError, AttachmentStore, coerce_requests
+from taskweave_mcp.attachments import AttachmentStore, coerce_requests
 from taskweave_mcp.jobs import JobError, JobManager
 
 PDF = b"%PDF-1.4\nUPLOADED_PDF_TOKEN\n"
