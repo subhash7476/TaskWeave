@@ -213,22 +213,29 @@ def test_termination_failure_does_not_fake_a_terminal_state(make_config, monkeyp
     monkeypatch.setenv("FAKE_CLAUDE_SLEEP", "60")
     # The failing stop is installed before the job exists: on a slow runner the 1 s timeout can expire
     # before a later patch lands, and the watchdog would then stop the job for real.
-    real_verified = runner.terminate_tree_verified
     monkeypatch.setattr(runner, "terminate_tree_verified", lambda pid, grace=3.0: False)
     m = JobManager(make_config(job_timeout_seconds=1), poll_interval=0.05)
+    # The pending state only lasts until the next watchdog pass: after the failed tree stop the manager
+    # waits 10 s and kills the job's own process, so the job then ends timed_out (about 80 ms later on
+    # Windows). Polling the status every 50 ms can miss that window on a slow runner (macOS, Python
+    # 3.13, Azure), so the status is recorded the moment the pending state is saved.
+    seen: list[dict] = []
+    real_mark = m._mark_termination_pending
+
+    def mark(job_id, status, reason, error):
+        real_mark(job_id, status, reason, error)
+        seen.append(m.get_status(job_id))
+
+    monkeypatch.setattr(m, "_mark_termination_pending", mark)
     try:
         job_id = m.submit("x")["job_id"]
-        assert wait_for(lambda: m.get_status(job_id)["termination_pending"], 20)
-        status = m.get_status(job_id)
-        assert status["status"] == "running"
+        assert wait_for(lambda: seen, 30)
+        status = seen[0]
+        assert status["status"] == "running" and status["termination_pending"] is True
         assert status["pending_terminal_status"] == "timed_out"
         assert status["pending_terminal_reason"] == "timeout"
         assert "could not be confirmed stopped" in (status["termination_error"] or "")
-        pid = m.get_result(job_id) and json.loads(
-            (m.job_dir(job_id) / "metadata.json").read_text(encoding="utf-8")
-        )["pid"]
-        real_verified(pid)  # actually stop it to let the test end
-        final = _wait_status(m, job_id, "timed_out", timeout=20)
+        final = _wait_status(m, job_id, "timed_out", timeout=30)
         assert final["reason"] == "timeout"
         assert final["termination_pending"] is False
     finally:
