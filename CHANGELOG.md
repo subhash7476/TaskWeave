@@ -2,6 +2,12 @@
 
 All notable changes to TaskWeave. Releases are published on the public TaskWeave releases page (https://github.com/subhash7476/taskweave-releases/releases); TaskWeave is not published to PyPI.
 
+## Unreleased
+
+### Changed
+
+- **Numbered files in each job folder.** Files sent with a prompt are now saved in the job's `prompt-artifacts` folder and files Claude returns in its `reply-artifacts` folder, numbered in order: `01.pdf`, `02.png`, and so on. The original names are kept: a sent file's name in `attachments.json` (shown in the viewer, never put in the prompt), a returned file's name as the artifact's `filename`, with the new `stored_as` saying where it is in the job folder. The report's note now reads `[Artifact saved: summary.csv as 01.csv (...)]`. Job folders from 0.2.1 and earlier (`attachments`, `artifacts`) are still read.
+
 ## 0.2.1 (2026-11-04)
 
 Fixes jobs from ChatGPT and Claude Desktop that ignored the working folder set in Settings (see the first entry below). Install it over 0.2.0 with `taskweave update`.

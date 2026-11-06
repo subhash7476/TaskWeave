@@ -26,7 +26,12 @@ from starlette.routing import Route
 
 from . import cancel_requests, stream_output
 from .config import ENV_JOBS_DIR, ConfigError, jobs_dir_override, resolve_default_jobs_dir
-from .pathing import is_link_like, is_safe_regular_file
+from .pathing import (
+    LEGACY_REPLY_ARTIFACTS_DIR,
+    REPLY_ARTIFACTS_DIR,
+    is_link_like,
+    is_safe_regular_file,
+)
 from .providers import catalog
 
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -202,9 +207,10 @@ def artifact_text(job_dir: Path, artifact_id: str) -> tuple[int, dict[str, Any]]
     if entry is None:
         return 404, {"error": "not found"}
     relative = entry.get("relative_path")
-    root = job_dir / "artifacts"
-    if not isinstance(relative, str) or not relative.startswith("artifacts/"):
+    folder = relative.split("/", 1)[0] if isinstance(relative, str) and "/" in relative else None
+    if folder not in (REPLY_ARTIFACTS_DIR, LEGACY_REPLY_ARTIFACTS_DIR):
         return 404, {"error": "not found"}
+    root = job_dir / folder
     path = job_dir / relative
     if is_link_like(job_dir) or is_link_like(root) or not is_safe_regular_file(path, root):
         return 404, {"error": "not found"}
@@ -212,7 +218,9 @@ def artifact_text(job_dir: Path, artifact_id: str) -> tuple[int, dict[str, Any]]
     if not media_type.startswith(_TEXT_MEDIA):
         return 415, {"error": "not a text artifact"}
     content, cut, size = _read(path)
-    return 200, {"filename": path.name, "media_type": media_type,
+    display = entry.get("filename")
+    name = (Path(display).name if isinstance(display, str) else "") or path.name
+    return 200, {"filename": name, "media_type": media_type,
                  "text": content, "truncated": cut, "size": size}
 
 

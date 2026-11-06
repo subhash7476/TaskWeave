@@ -1,8 +1,12 @@
 """Safe attachment validation, job-local staging and read-only delivery.
 
 This release accepts attachment bytes only. It never accepts a client-supplied
-filesystem path. For read_only jobs the staged directory is exposed to the CLI as
-a read-only data folder by the job manager; no copy is made into the workspace.
+filesystem path. Files are saved in the job's ``prompt-artifacts`` folder, numbered in
+the order they were sent (``01.pdf``, ``02.png``, ...); the name the client gave is kept
+in ``attachments.json`` only. For read_only jobs the folder is exposed to the CLI as a
+read-only data folder by the job manager; no copy is made into the workspace. Job folders
+from 0.2.1 and earlier keep their files in ``attachments`` under random names and are
+still read.
 """
 
 from __future__ import annotations
@@ -20,7 +24,13 @@ from pathlib import Path
 from typing import Any
 
 from . import fsutil
-from .pathing import is_link_like, resolves_within
+from .pathing import (
+    LEGACY_PROMPT_ARTIFACTS_DIR,
+    PROMPT_ARTIFACTS_DIR,
+    is_link_like,
+    numbered_name,
+    resolves_within,
+)
 from .providers.base import AttachmentRequest
 
 ALLOWED_MEDIA_TYPES: dict[str, str] = {
@@ -43,7 +53,9 @@ _WINDOWS_RESERVED = {
     *(f"LPT{i}" for i in range(1, 10)),
 }
 _HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
-_STORED_NAME = re.compile(r"^[0-9a-f]{32}\.[a-z0-9]+$")
+# Numbered names (01.pdf); random names (32 hex digits) in job folders from 0.2.1 and earlier.
+_STORED_NAME = re.compile(r"^(?:[0-9]{2,6}|[0-9a-f]{32})\.[a-z0-9]+$")
+MANIFEST_NAME = "attachments.json"
 
 
 class AttachmentError(Exception):
@@ -206,7 +218,7 @@ class AttachmentStore:
         used safely; callers fail closed when a job has attachments but no usable names.
         """
         try:
-            payload = json.loads((Path(job_dir) / "attachments.json").read_text(encoding="utf-8"))
+            payload = json.loads((Path(job_dir) / MANIFEST_NAME).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return []
         entries = payload.get("attachments") if isinstance(payload, dict) else None
@@ -249,12 +261,30 @@ class AttachmentStore:
         ]
 
     @staticmethod
+    def folder(job_dir: Path) -> Path:
+        """The job's prompt-artifacts folder; a job folder from 0.2.1 or earlier uses ``attachments``.
+
+        Only the location is chosen here. Callers that hand the folder to a provider must still
+        refuse a link or a missing folder.
+        """
+        job_dir = Path(job_dir)
+        current = job_dir / PROMPT_ARTIFACTS_DIR
+        legacy = job_dir / LEGACY_PROMPT_ARTIFACTS_DIR
+        if not current.exists() and not is_link_like(current) and legacy.exists():
+            return legacy
+        return current
+
+    @staticmethod
     def _require_inside(path: Path, job_root: Path) -> None:
         if is_link_like(path) or not resolves_within(path, job_root):
             raise AttachmentError("Attachment storage path left the job directory.")
 
     def stage(self, job_dir: Path, attachments: Iterable[ValidatedAttachment]) -> list[dict[str, Any]]:
-        """Write canonical attachment bytes under the job directory.
+        """Write canonical attachment bytes to ``<job>/prompt-artifacts/01.<ext>``, ``02.<ext>``, ...
+
+        Files are numbered in the order given; the extension comes from the verified media type.
+        A job takes files once: a job that already has a manifest or a non-empty folder is
+        refused, so nothing is ever overwritten or renumbered.
 
         Every target must resolve inside the job directory (not merely inside the
         attachment directory), and symlinks/junctions are refused at both levels.
@@ -280,7 +310,10 @@ class AttachmentStore:
         if not job_root.is_dir():
             raise AttachmentError("Job directory is not a directory.")
 
-        attachment_dir = job_dir / "attachments"
+        manifest = job_dir / MANIFEST_NAME
+        if manifest.exists() or is_link_like(manifest):
+            raise AttachmentError("Files were already added to this job.")
+        attachment_dir = job_dir / PROMPT_ARTIFACTS_DIR
         if attachment_dir.exists() or is_link_like(attachment_dir):
             if is_link_like(attachment_dir):
                 raise AttachmentError(
@@ -294,22 +327,26 @@ class AttachmentStore:
             raise AttachmentError(
                 "Attachment directory must not be a symlink or junction."
             )
-        expected_dir = job_root / "attachments"
+        expected_dir = job_root / PROMPT_ARTIFACTS_DIR
         if attachment_dir.resolve() != expected_dir or not resolves_within(
             attachment_dir.resolve(), job_root
         ):
             raise AttachmentError("Attachment directory resolves outside the job directory.")
+        if any(attachment_dir.iterdir()):
+            raise AttachmentError("Files were already added to this job.")
 
         metadata: list[dict[str, Any]] = []
         written: list[Path] = []
         try:
-            for attachment in attachments:
+            for number, attachment in enumerate(attachments, 1):
                 suffix = ALLOWED_MEDIA_TYPES[attachment.media_type]
-                storage_name = f"{uuid.uuid4().hex}{suffix}"
+                storage_name = numbered_name(number, suffix)
                 target = attachment_dir / storage_name
                 tmp = target.with_suffix(target.suffix + ".tmp")
                 self._require_inside(target.parent, job_root)
                 self._require_inside(tmp, job_root)
+                if target.exists() or is_link_like(target):
+                    raise AttachmentError("Files were already added to this job.")
                 with open(tmp, "xb") as handle:
                     written.append(tmp)
                     handle.write(attachment.data)
@@ -331,7 +368,6 @@ class AttachmentStore:
                         "status": "staged",
                     }
                 )
-            manifest = job_dir / "attachments.json"
             tmp = manifest.with_suffix(".json.tmp")
             self._require_inside(tmp, job_root)
             self._require_inside(manifest, job_root)

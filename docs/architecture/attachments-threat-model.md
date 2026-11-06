@@ -28,13 +28,15 @@ provider CLI. The client never supplies a filesystem path and never receives one
 - Total: `TASKWEAVE_MAX_TOTAL_ATTACHMENT_BYTES` (default 25 MiB).
 - Filename: at most `TASKWEAVE_MAX_ATTACHMENT_FILENAME_CHARS` (default 120), no path
   separators, no control characters, no reserved Windows device names, no trailing dot or
-  space. Storage names are server-generated UUIDs; the display name lives only in
-  `attachments.json`.
+  space. Storage names are server-generated numbers in the order the files were sent (`01.pdf`,
+  `02.png`, ...; random UUIDs in job folders from 0.2.1 and earlier); the display name lives only in
+  `attachments.json`. A job takes files once: staging refuses a job that already has a manifest or
+  a non-empty folder, so a number never points at a different file.
 - SHA-256 is optional from the client and always verified after the bytes are written.
 
 ## Storage and lifetime
 
-- Bytes are staged under `<jobs>/<job_id>/attachments/`. The job directory, the attachment
+- Bytes are staged under `<jobs>/<job_id>/prompt-artifacts/` (`attachments/` in job folders from 0.2.1 and earlier). The job directory, the attachment
   directory and every target are checked for symlinks/junctions and must resolve inside the
   job directory. Writes use a temporary file plus `os.replace`.
 - No copy is made into the workspace or any data folder.

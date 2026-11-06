@@ -1,8 +1,9 @@
 """Provider-neutral job artifact discovery, manifest, and bounded retrieval.
 
-Only a job-local artifacts directory and the job's report.txt are scanned. The
-workspace is never scanned for artifacts, and absolute host paths are never
-returned to MCP clients.
+Only the job-local reply-artifacts directory (``artifacts`` in job folders from 0.2.1 and
+earlier) and the job's report.txt are scanned. The workspace is never scanned for artifacts,
+and absolute host paths are never returned to MCP clients. Files in reply-artifacts are stored
+under numbers (``01.csv``); the artifact's ``filename`` is the name the provider gave, when known.
 """
 
 from __future__ import annotations
@@ -20,8 +21,17 @@ from pathlib import Path
 from typing import Any
 
 from . import fsutil
-from .pathing import is_link_like, is_safe_regular_file, resolves_within
+from .pathing import (
+    LEGACY_REPLY_ARTIFACTS_DIR,
+    REPLY_ARTIFACTS_DIR,
+    is_link_like,
+    is_safe_regular_file,
+    resolves_within,
+)
 from .redaction import redact, secret_values
+
+# Scanned in this order; the legacy folder only exists in job folders from 0.2.1 and earlier.
+ARTIFACT_DIRS = (REPLY_ARTIFACTS_DIR, LEGACY_REPLY_ARTIFACTS_DIR)
 
 ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _TEXT_MEDIA_PREFIXES = ("text/",)
@@ -229,6 +239,7 @@ class ArtifactStore:
         is_report: bool = False,
         precomputed_sha: str | None = None,
         precomputed_size: int | None = None,
+        display_name: str | None = None,
     ) -> dict[str, Any]:
         relative = path.relative_to(job_dir).as_posix()
         content_sha = precomputed_sha or _hash_file(path)
@@ -242,17 +253,20 @@ class ArtifactStore:
             "artifact_id": _artifact_id(relative, content_sha),
             "job_id": job_dir.name,
             "provider": provider,
-            "filename": relative,
+            "filename": display_name or relative,
             "media_type": media_type,
             "size_bytes": size,
             "sha256": content_sha,
             "kind": _kind_for(path, media_type, is_report),
             "created_at": created_at,
             "status": status,
+            "stored_as": relative,  # inside the job folder, e.g. reply-artifacts/01.csv; never a host path
             "relative_path": relative,
         }
 
-    def _scan(self, job_dir: Path, provider: str, status: str) -> tuple[list[dict[str, Any]], int, bool]:
+    def _scan(
+        self, job_dir: Path, provider: str, status: str, names: dict[str, str] | None = None,
+    ) -> tuple[list[dict[str, Any]], int, bool]:
         if is_link_like(job_dir):
             raise ArtifactError("Job directory must not be a symlink or junction.")
         artifacts: list[dict[str, Any]] = []
@@ -262,10 +276,13 @@ class ArtifactStore:
         candidates: list[Path] = []
         job_root = job_dir.resolve()
         report = job_dir / "report.txt"
+        reply_dir = job_dir / REPLY_ARTIFACTS_DIR
         if is_safe_regular_file(report, job_root):
             candidates.append(report)
-        artifacts_dir = job_dir / "artifacts"
-        if artifacts_dir.exists() or is_link_like(artifacts_dir):
+        for folder in ARTIFACT_DIRS:
+            artifacts_dir = job_dir / folder
+            if not (artifacts_dir.exists() or is_link_like(artifacts_dir)):
+                continue
             if is_link_like(artifacts_dir):
                 raise ArtifactError(
                     "Artifact directory must not be a symlink or junction; artifacts were not scanned."
@@ -317,10 +334,12 @@ class ArtifactStore:
                 omitted += 1
                 limit_exceeded = True
                 continue
+            display = (names or {}).get(path.name) if path.parent == reply_dir else None
             try:
                 entry = self._make_entry(
                     job_dir, path, provider=provider, status=status,
                     is_report=(path == report), precomputed_size=size,
+                    display_name=display if isinstance(display, str) and display else None,
                 )
             except OSError:
                 omitted += 1
@@ -371,13 +390,18 @@ class ArtifactStore:
         provider: str,
         job_status: str,
         reason: str | None = None,
+        names: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Write the manifest after the process has exited and finalization ran."""
+        """Write the manifest after the process has exited and finalization ran.
+
+        ``names`` maps a stored file in reply-artifacts (``01.csv``) to the name the provider gave
+        it (``summary.csv``), which becomes the artifact's ``filename``.
+        """
         job_dir = Path(job_dir)
         if is_link_like(job_dir):
             raise ArtifactError("Job directory must not be a symlink or junction.")
         status = _status_for_job(job_status, reason)
-        artifacts, omitted, limit_exceeded = self._scan(job_dir, provider, status)
+        artifacts, omitted, limit_exceeded = self._scan(job_dir, provider, status, names)
         manifest = {
             "job_id": job_dir.name,
             "provider": provider,
@@ -494,8 +518,9 @@ class ArtifactStore:
         if not resolves_within(path, job_root):
             raise ArtifactError("Artifact path is outside the job directory.")
         allowed_report = (job_root / "report.txt").resolve(strict=False)
-        allowed_artifacts = job_root / "artifacts"
-        if path != allowed_report and not resolves_within(path, allowed_artifacts):
+        if path != allowed_report and not any(
+            resolves_within(path, job_root / folder) for folder in ARTIFACT_DIRS
+        ):
             raise ArtifactError("Artifact path is outside the job-local artifact directory.")
         if not path.is_file():
             raise ArtifactError("Artifact file is missing or not a regular file.")

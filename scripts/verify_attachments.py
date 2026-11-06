@@ -33,6 +33,7 @@ import time
 import zlib
 from pathlib import Path
 
+from taskweave_mcp.attachments import AttachmentStore
 from taskweave_mcp.config import Config
 from taskweave_mcp.jobs import JobManager
 
@@ -161,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         print("NOT EVIDENCE: the job did not complete. Retry once if this was a transient sign-in error.")
         return 3
 
-    staged = sorted((manager.job_dir(job_id) / "attachments").iterdir())
+    staged = sorted(AttachmentStore.folder(manager.job_dir(job_id)).iterdir())
     written = [str(p.relative_to(base)) for p in base.rglob("WRITE_PROBE*")]
     leaked = str(base) in json.dumps({"started": started, "result": result})
     checks = evaluate(report, result["status"], staged, sent, written, leaked)
