@@ -241,16 +241,19 @@ function renderTurn(t, index) {
   wrap.append(gpt);
 
   // The agent's reply
-  const busy = s.status === "running" || s.status === "queued";
+  const waiting = s.status === "waiting_for_files";
+  const busy = s.status === "running" || s.status === "queued" || waiting;
   const claudeKey = id + ":claude", report = t.report || "";
-  const placeholder = busy ? (s.status === "queued" ? "Waiting in the queue…" : agent + " is working on this…")
+  const placeholder = waiting ? "Waiting for the files to be uploaded" + (CONTROL ? ": use Upload files." : " in the control center.")
+    : busy ? (s.status === "queued" ? "Waiting in the queue…" : agent + " is working on this…")
     : "No report" + (s.reason ? ` (${s.reason})` : "") + ".";
   const claude = el("div", {class:"msg claude"},
     el("div", {class:"mh"}, el("span", {class:"who", text: agent}), el("span", {class:"badge " + s.status, text: s.status}),
       el("span", {class:"chips"}, chip("", fmtDur(s.started_at, s.finished_at)), chip("", s.models.join(", ")), chip("effort", s.effort),
         chip("", fmtCost(s.cost_usd)), s.return_code != null && s.return_code !== 0 ? chip("exit", s.return_code) : null,
         s.reason && !busy ? chip("reason", s.reason) : null),
-      el("span", {class:"tools"}, CONTROL && busy ? cancelControl(id, t.cancel_requested) : null,
+      el("span", {class:"tools"}, CONTROL && waiting ? uploadControl(id) : null,
+        CONTROL && busy ? cancelControl(id, t.cancel_requested) : null,
         rawToggle(claudeKey, report), report ? copyBtn(() => report) : null)),
     textBody(claudeKey, report, placeholder));
   if (!t.envelope_ok && report && !busy) claude.append(el("div", {class:"trunc", text:"Shown from raw output: the provider's result envelope was missing or unreadable."}));
@@ -279,6 +282,145 @@ function renderThread() {
   const tl = el("div", {class:"timeline"});
   thread.turns.forEach((t, i) => tl.append(renderTurn(t, i)));
   root.append(tl);
+}
+
+/* ---- jobs waiting for files (control center only) ----
+   A client that has files to send (ChatGPT) starts a job with wait_for_files. The control center lists
+   every such job in a banner, polled while the page is visible (the poll also tells the server a page is
+   open, so it does not open another one). The person picks the files once; the server starts the job as
+   soon as they are saved. Files are checked again by the control center and by the server. */
+const UPLOAD_TYPES = {txt: "text/plain", md: "text/markdown", markdown: "text/markdown", csv: "text/csv",
+  pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif"};
+let waitingJobs = [], uploadFor = null, uploadBusy = false, uploadDone = null;
+let pendingUpload = (location.hash.match(/^#upload\/([0-9a-f]{32})$/) || [])[1] || null;
+function uploadUrl(job) {
+  const p = new URLSearchParams();
+  if (job.profile) p.set("profile", job.profile);
+  const s = p.toString();
+  return `/api/jobs/${job.job_id}/files` + (s ? "?" + s : "");
+}
+function mediaTypeOf(name) {
+  const dot = name.lastIndexOf(".");
+  return dot < 0 ? null : UPLOAD_TYPES[name.slice(dot + 1).toLowerCase()] || null;
+}
+function readBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => { const s = String(reader.result || ""); resolve(s.slice(s.indexOf(",") + 1)); };
+    reader.onerror = () => reject(reader.error || new Error("could not read the file"));
+    reader.readAsDataURL(file);
+  });
+}
+async function loadWaiting() {
+  if (document.hidden) return;
+  let data = null;
+  try { const r = await fetch("/api/uploads"); if (r.ok) data = await r.json(); } catch {}
+  waitingJobs = data && Array.isArray(data.waiting) ? data.waiting : [];
+  renderWaitingBanner();
+  if (pendingUpload) {
+    const job = waitingJobs.find(j => j.job_id === pendingUpload);
+    if (job) { pendingUpload = null; history.replaceState(null, "", "#" + job.job_id); openUpload(job); }
+  }
+  if (uploadFor && !uploadBusy && !waitingJobs.some(j => j.job_id === uploadFor.job_id)) closeUpload();
+}
+/* The Upload files button on a waiting turn. */
+function uploadControl(jobId) {
+  return el("button", {class: "primary", text: "Upload files", onclick: async () => {
+    await loadWaiting();
+    const job = waitingJobs.find(j => j.job_id === jobId);
+    if (job) openUpload(job); else alert("This job is no longer waiting for files.");
+  }});
+}
+function renderWaitingBanner() {
+  let box = document.getElementById("upload-banner");
+  if (!waitingJobs.length && !uploadDone) { if (box) box.remove(); return; }
+  if (!box) { box = el("div", {id: "upload-banner"}); document.querySelector("header").after(box); }
+  box.replaceChildren();
+  if (uploadDone) box.append(el("div", {class: "banner ok", text: uploadDone}));
+  for (const job of waitingJobs) {
+    box.append(el("div", {class: "banner warn waitjob"},
+      el("span", {class: "pv"}, el("b", {text: "A job is waiting for your files: "}), el("span", {text: job.preview || "(no prompt)"})),
+      el("span", {class: "id", text: "until " + fmtTime(job.upload_deadline)}),
+      el("button", {class: "primary", text: "Upload files", onclick: () => openUpload(job)})));
+  }
+}
+function closeUpload() {
+  uploadFor = null;
+  const old = document.getElementById("upload-dialog");
+  if (old) old.remove();
+}
+function openUpload(job) {
+  closeUpload();
+  uploadFor = job;
+  const lim = job.limits || {};
+  const chosen = [];
+  const list = el("div", {class: "uplist"}), problem = el("div", {class: "uperr"});
+  const accept = Object.keys(UPLOAD_TYPES).map(e => "." + e).join(",");
+  const input = el("input", {type: "file", multiple: "", accept});
+  const startBtn = el("button", {class: "primary", text: "Upload and start"});
+  const check = () => {
+    const msgs = [];
+    if (!chosen.length) msgs.push("Choose at least one file.");
+    if (lim.max_attachments != null && chosen.length > lim.max_attachments) msgs.push(`At most ${lim.max_attachments} files.`);
+    let total = 0;
+    for (const f of chosen) {
+      total += f.size;
+      if (!mediaTypeOf(f.name)) msgs.push(`${f.name}: not a supported file type.`);
+      else if (lim.max_attachment_bytes != null && f.size > lim.max_attachment_bytes) msgs.push(`${f.name}: larger than ${fmtBytes(lim.max_attachment_bytes)}.`);
+      else if (!f.size) msgs.push(`${f.name}: the file is empty.`);
+    }
+    if (lim.max_total_attachment_bytes != null && total > lim.max_total_attachment_bytes) msgs.push(`Together larger than ${fmtBytes(lim.max_total_attachment_bytes)}.`);
+    problem.textContent = chosen.length ? msgs.join(" ") : "";
+    startBtn.disabled = uploadBusy || msgs.length > 0;
+  };
+  const draw = () => {
+    list.replaceChildren(...chosen.map((f, i) => el("div", {class: "upfile"},
+      el("span", {class: "id", text: String(i + 1).padStart(2, "0")}), el("span", {class: "pv", text: f.name}),
+      el("span", {class: "id", text: fmtBytes(f.size)}),
+      el("button", {text: "Remove", onclick: () => { chosen.splice(i, 1); draw(); }}))));
+    check();
+  };
+  const add = files => { for (const f of files) chosen.push(f); draw(); };
+  input.addEventListener("change", () => { add(input.files); input.value = ""; });
+  const drop = el("div", {class: "updrop"}, el("div", {text: "Drop files here, or "}), input);
+  drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+  drop.addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); add(e.dataTransfer.files); });
+  startBtn.addEventListener("click", async () => {
+    check();
+    if (startBtn.disabled) return;
+    uploadBusy = true; startBtn.disabled = true; startBtn.textContent = "Uploading…"; problem.textContent = "";
+    try {
+      const files = [];
+      for (const f of chosen) files.push({filename: f.name, media_type: mediaTypeOf(f.name), data_base64: await readBase64(f)});
+      const r = await fetch(uploadUrl(job), {method: "POST", headers: authHeaders(), body: JSON.stringify({files})});
+      let data = {}; try { data = await r.json(); } catch {}
+      if (!r.ok) { problem.textContent = data.error || `The upload failed (${r.status}).`; return; }
+      const n = (data.saved || []).length;
+      uploadDone = `Saved ${n} file${n === 1 ? "" : "s"}; the job starts now.` +
+        (data.server_running === false ? " TaskWeave does not look like it is running, so it starts when TaskWeave starts." : "");
+      waitingJobs = waitingJobs.filter(j => j.job_id !== job.job_id);
+      closeUpload(); renderWaitingBanner();
+      setTimeout(() => { uploadDone = null; renderWaitingBanner(); }, 8000);
+      if (view === "jobs" && (job.profile || "") === (jobsProfile || "")) { await loadList(); select(job.job_id); }
+    } catch (e) {
+      problem.textContent = "Could not read the files: " + (e && e.message ? e.message : e);
+    } finally {
+      uploadBusy = false; startBtn.textContent = "Upload and start"; check();
+    }
+  });
+  const limits = [lim.max_attachments != null ? `up to ${lim.max_attachments} files` : null,
+    lim.max_attachment_bytes != null ? `${fmtBytes(lim.max_attachment_bytes)} each` : null,
+    lim.max_total_attachment_bytes != null ? `${fmtBytes(lim.max_total_attachment_bytes)} in total` : null].filter(Boolean).join(", ");
+  const box = el("div", {class: "updialog", role: "dialog", "aria-modal": "true", "aria-label": "Upload files for a job"},
+    el("h2", {text: "Upload files for this job"}),
+    el("div", {class: "uppv", text: job.preview || "(no prompt)"}),
+    el("div", {class: "id", text: "Text, Markdown, CSV, PDF, PNG, JPEG, WebP or GIF" + (limits ? "; " + limits : "") +
+      ". The job reads them read-only and starts as soon as they are saved. You can upload once."}),
+    drop, list, problem,
+    el("div", {class: "actions"}, startBtn, el("button", {text: "Close", onclick: closeUpload})));
+  document.body.append(el("div", {id: "upload-dialog", class: "upback", onclick: e => { if (e.target.id === "upload-dialog" && !uploadBusy) closeUpload(); }}, box));
+  draw();
 }
 
 /* ---- settings (control center only) ---- */
@@ -1197,10 +1339,12 @@ document.addEventListener("keydown", e => { if (e.key === "/" && view === "jobs"
 setInterval(() => {
   if (view !== "jobs" || !$("#auto").checked || document.hidden) return;
   loadList();
-  if (thread && thread.turns.some(t => ["running","queued"].includes(t.summary.status))) loadThread(false);
+  if (thread && thread.turns.some(t => ["running","queued","waiting_for_files"].includes(t.summary.status))) loadThread(false);
 }, 4000);
 const hashId = () => { const h = location.hash.slice(1); return /^[0-9a-f]{32}$/.test(h) ? h : null; };
 window.addEventListener("hashchange", () => {
+  const up = location.hash.match(/^#upload\/([0-9a-f]{32})$/);
+  if (CONTROL && up) { pendingUpload = up[1]; loadWaiting(); return; }
   if (CONTROL && location.hash.startsWith("#connect")) { if (view !== "connect") showView("connect"); return; }
   if (CONTROL && location.hash.startsWith("#setup")) { if (view !== "setup") showView("setup"); return; }
   if (CONTROL && location.hash.startsWith("#settings")) { if (view !== "settings") showView("settings", location.hash.split("/")[1]); return; }
@@ -1222,6 +1366,8 @@ async function checkForUpdate() {
 
 if (CONTROL) {
   $("#title").textContent = "TaskWeave";
+  loadWaiting();
+  setInterval(loadWaiting, 3000);
   checkForUpdate();
   document.title = "TaskWeave Control Center";
   $("#nav").hidden = false;

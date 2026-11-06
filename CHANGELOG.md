@@ -4,6 +4,11 @@ All notable changes to TaskWeave. Releases are published on the public TaskWeave
 
 ## Unreleased
 
+### Added
+
+- **Files you upload for a ChatGPT job.** ChatGPT cannot pass on a file you dropped into the chat, so `start_task` takes `wait_for_files: true`: the job is created with the new status `waiting_for_files` and waits, unqueued, while you upload the files in the control center on the computer running TaskWeave. The server opens the control center at the job (starting it if needed) unless a page is already open, and every open page shows a banner with an **Upload files** button. The job starts as soon as the files are saved in its `prompt-artifacts` folder; the server checks them again with its own limits first. Read-only jobs only, one upload per job, the same types and limits as `attachments`. A job with no upload within `TASKWEAVE_UPLOAD_WAIT_SECONDS` (default 1800) fails with reason `upload_timeout`; `TASKWEAVE_OPEN_UPLOAD_PAGE=false` stops the page from opening. Waiting jobs survive a restart and can be cancelled. Not yet tried through a real ChatGPT tunnel.
+- The `start_task` description now names the fields of an attachment (`filename`, `media_type`, `data_base64`, optional `sha256`).
+
 ### Changed
 
 - **Numbered files in each job folder.** Files sent with a prompt are now saved in the job's `prompt-artifacts` folder and files Claude returns in its `reply-artifacts` folder, numbered in order: `01.pdf`, `02.png`, and so on. The original names are kept: a sent file's name in `attachments.json` (shown in the viewer, never put in the prompt), a returned file's name as the artifact's `filename`, with the new `stored_as` saying where it is in the job folder. The report's note now reads `[Artifact saved: summary.csv as 01.csv (...)]`. Job folders from 0.2.1 and earlier (`attachments`, `artifacts`) are still read.

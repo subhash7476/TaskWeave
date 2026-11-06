@@ -86,14 +86,25 @@ values are allowed and the defaults, and list_providers shows them under
 provider_options are provider-specific. Attachments (text, Markdown, CSV, PDF,
 PNG, JPEG, WebP or GIF) are delivered only to read_only jobs: the staged files
 are added as a read-only folder and named in the prompt, and the job has no tools
-that can write. A read_write or full_repository request with attachments is
-rejected before a job is created.
+that can write. Each attachment is an object with filename, media_type and
+data_base64 (and optionally sha256). A read_write or full_repository request with
+attachments is rejected before a job is created.
+
+Set wait_for_files=true whenever the user has files to send with the task that
+you cannot pass as attachments, for example a PDF or image they uploaded into this
+chat. The job is then created with status "waiting_for_files" and does not run yet:
+the user uploads the files in the TaskWeave control center on the computer running
+TaskWeave (it opens there by itself), and the job starts as soon as they are
+uploaded. Tell the user to do that, then poll {check} as usual. Only for read_only
+jobs, and never together with attachments. A job that gets no files in time ends
+as failed with reason upload_timeout.
 """
 DESCRIPTIONS = {
     "start_task": START_DESCRIPTION,
-    "check_task": "Report the status of a job: queued, running, completed, failed, timed_out or cancelled.",
+    "check_task": "Report the status of a job: waiting_for_files, queued, running, completed, failed, timed_out "
+                  "or cancelled.",
     "get_task_result": "Return the report, stderr, return code and metadata of a job. Works after failure or timeout.",
-    "cancel_task": "Cancel a queued or running job. A running job's whole process tree is terminated.",
+    "cancel_task": "Cancel a waiting, queued or running job. A running job's whole process tree is terminated.",
     "list_tasks": "List known jobs (newest first) with their status, thread and timestamps.\n\n"
                   "Pass thread_id to list only the turns of one thread.",
     "list_task_artifacts": "List metadata for a job's report and generated artifacts. No file content is returned.",
@@ -132,6 +143,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         effort: str | None = None,
         carry_context: bool = False,
         folder: str | None = None,
+        wait_for_files: bool = False,
     ) -> str:
         def run() -> dict[str, Any]:
             job = manager.submit(
@@ -139,12 +151,19 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                 provider=provider, model=model,
                 provider_options=provider_options, attachments=attachments,
                 thread_id=thread_id, effort=effort, carry_context=carry_context,
-                folder=folder,
+                folder=folder, wait_for_files=wait_for_files,
             )
             job["next"] = (
                 f"Poll {name('check_task')}(job_id), then call {name('get_task_result')}(job_id). "
                 "Pass this thread_id with follow-up jobs in the same conversation."
             )
+            if job.get("status") == "waiting_for_files":
+                job["next"] = (
+                    "The job is waiting for the user's files. Tell the user to upload them in the TaskWeave "
+                    "control center on the computer running TaskWeave (it opens there at this job; otherwise "
+                    "the Jobs tab shows an Upload files button). The job starts as soon as they are uploaded. "
+                    + job["next"]
+                )
             watch_url = _watch_url(manager.config.viewer_url, job["job_id"])
             if watch_url:
                 job["watch_url"] = watch_url
