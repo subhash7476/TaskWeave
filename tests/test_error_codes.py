@@ -68,6 +68,24 @@ def test_every_job_error_raise_site_sets_a_code():
     assert missing == [], f"JobError raise sites without code=: {missing}"
 
 
+# Codes only the first-run wizard can meet (it calls submit itself); no MCP tool reaches them.
+WIZARD_ONLY_CODES = {"tool_free_unavailable"}
+
+
+def test_every_literal_code_at_a_raise_site_is_documented():
+    """A code missing from ERROR_CODES is a code clients cannot rely on (unknown_folder once was)."""
+    files = [Path(jobs.__file__), *sorted(Path(jobs.__file__).parent.glob("job_*.py"))]
+    found = set()
+    for f in files:
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "JobError":
+                for keyword in node.keywords:
+                    if keyword.arg == "code" and isinstance(keyword.value, ast.Constant):
+                        found.add(keyword.value.value)
+    assert {"unknown_folder", "thread_folder_mismatch"} <= found
+    assert found - ERROR_CODES - WIZARD_ONLY_CODES == set()
+
+
 def test_real_raise_sites_use_the_documented_codes(manager):
     cases = []
     for call in (

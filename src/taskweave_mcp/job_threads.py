@@ -108,6 +108,13 @@ class ThreadsMixin:
             key=lambda m: m.get("turn") if isinstance(m.get("turn"), int) else 0,
         ))
 
+    def _thread_folder(self, thread_id: str) -> str:
+        """The working folder a thread runs in: its latest turn's (call under the lock).
+
+        Raises thread_not_found or thread_expired like :meth:`_next_turn`.
+        """
+        return self._job_folder(self._previous_turn(thread_id))
+
     def _with_carry_context(
         self, thread_id: str, prompt: str, mode: str
     ) -> tuple[str, str, int, str | None, str | None]:

@@ -2,6 +2,24 @@
 
 All notable changes to TaskWeave. Releases are published on the public TaskWeave releases page (https://github.com/subhash7476/taskweave-releases/releases); TaskWeave is not published to PyPI.
 
+## Unreleased
+
+The first part of the folder routing plan (`docs/architecture/folder-routing-plan.md`): a client can now always see where a job runs and which folders it could have used. In a real ChatGPT test, two jobs about a working folder ran in the workspace because ChatGPT put the folder's path, then its name, into the prompt instead of passing `folder`.
+
+### Added
+
+- **Where a job runs, in every response.** `start_task`, `check_task` and `get_task_result` return `folder`, `folder_source` (`argument`, `thread` or `default`) and `folders_available` (each folder's name and the highest mode a job may use there, never a path). `list_tasks` shows each job's folder. Every job now records `folder` in `metadata.json`, the workspace included, plus `folder_source`.
+- **Warnings about paths in the prompt.** When the prompt names an absolute path the job cannot reach, the start, status and result responses carry `warnings`: one sentence per path, naming the working folder that holds it when there is one and saying to start a new job with `folder=<name>`. The prompt is only read as text; no path in it is opened, and the job still runs where the folder rules put it.
+- The `start_task` description names this server's folders, each with the highest mode it allows, and the default, and says plainly that a folder or path written in the prompt does not change where a job runs. Refresh the connector in ChatGPT to see it.
+
+### Changed
+
+- **A thread keeps its folder.** A follow-up turn without `folder` runs in its thread's folder instead of the operator's default. A follow-up that names a different folder is refused with the new error code `thread_folder_mismatch`, and one whose folder the operator has since removed with `unknown_folder`.
+
+### Fixed
+
+- `unknown_folder` is now in the published list of error codes; it was returned before but missing from the list. A test now checks that every code a job can raise is listed.
+
 ## 0.3.0rc1 (2026-11-06)
 
 First release candidate for 0.3.0. It adds files you upload in the control center for a ChatGPT job, and numbered files in their own job folders, to `0.2.1`; install it with `-Tag v0.3.0rc1` (`--tag v0.3.0rc1` on macOS and Linux).

@@ -312,19 +312,28 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         ``workspace`` means the configured workspace. With ``wait_for_files`` the job is created in the
         ``waiting_for_files`` state instead of being queued, and starts once the person uploads its
         files in the control center (job_uploads.py)."""
-        # What the client did not choose comes from the operator's settings (default mode and folder).
+        # What the client did not choose comes from the operator's settings (default mode and folder);
+        # a follow-up turn without a folder stays in its thread's folder.
         if permission_mode is None:
             permission_mode = self.config.default_permission_mode
-        if folder is None:
-            folder = self.config.default_folder
+        if thread_id is not None and not valid_job_id(thread_id):
+            raise JobError("Invalid thread ID format.", code="invalid_thread_id")
+        folder, folder_source = self._choose_folder(folder, thread_id)
         try:  # validated before anything is created or launched
             mode = permissions.parse_mode(permission_mode)
             permissions.check_allowed(mode, self.config.max_permission_mode)
         except permissions.ModeError as exc:
             raise JobError(str(exc), code="permission_mode_rejected") from None
-        named_folder = self._named_folder(folder, mode)
-        if thread_id is not None and not valid_job_id(thread_id):
-            raise JobError("Invalid thread ID format.", code="invalid_thread_id")
+        try:
+            named_folder = self._named_folder(folder, mode)
+        except JobError as exc:
+            if folder_source == "thread" and exc.code == "unknown_folder":
+                raise JobError(
+                    f"This thread ran in folder {folder!r}, which this server no longer offers. "
+                    "Omit thread_id to start a new thread.",
+                    code="unknown_folder",
+                ) from None
+            raise
         if not isinstance(prompt, str) or not prompt.strip():
             raise JobError("Prompt must not be empty.", code="invalid_prompt")
         if len(prompt) > self.config.max_prompt_chars:
@@ -369,6 +378,11 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             )
         if wait_for_files:
             self._check_can_wait_for_files(mode, adapter)
+        # Absolute paths in the client's own prompt (before any carried context) that this job cannot
+        # reach. Advisory only: the job still runs where the folder rules put it.
+        folder_warnings = [] if tool_free else self._folder_warnings(
+            prompt, named_folder, self._data_dirs(mode, adapter)
+        )
         # A used-up daily or monthly budget refuses new jobs before anything is written (budget.py).
         # The first-run test task (tool_free) has its own small cap and is never refused here.
         if not tool_free and (message := budget.check(self.config, self.jobs_dir)):
@@ -485,7 +499,10 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
                     "carry_context_chars": carry_chars,
                     "carry_context_from_mode": carry_mode,
                     **({"tool_free": True} if tool_free else {}),
-                    **({"folder": named_folder.name} if named_folder else {}),
+                    # Always recorded, the workspace included, so a thread's follow-ups can stay in it.
+                    "folder": named_folder.name if named_folder else cfg.WORKSPACE_FOLDER,
+                    "folder_source": folder_source,
+                    **({"warnings": folder_warnings} if folder_warnings else {}),
                     **(self._waiting_fields() if wait_for_files else {}),
                 }
                 try:
@@ -514,6 +531,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             "status": status,
             "permission_mode": mode,
             "folder": named_folder.name if named_folder else cfg.WORKSPACE_FOLDER,
+            "folder_source": folder_source,
             "provider": provider_id,
             "model": request.model,
             "effort": request.effort,
@@ -523,6 +541,8 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             **({"upload_deadline": deadline} if wait_for_files else {}),
             # Folder names only; the full paths stay on this machine.
             "data_folders": [folder.name or str(folder) for folder in self._data_dirs(mode, adapter)],
+            "folders_available": self.folders_available(),
+            **({"warnings": folder_warnings} if folder_warnings else {}),
         }
 
     def _meta(self, job_id: str) -> dict[str, Any]:
@@ -539,6 +559,15 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         except OSError:
             return 0
 
+    def _folder_fields(self, meta: dict[str, Any]) -> dict[str, Any]:
+        """Where a job runs and why, and any warnings about paths its prompt named. ``folder_source``
+        is None for jobs from before it was recorded."""
+        warnings = meta.get("warnings")
+        return {
+            "folder": self._job_folder(meta), "folder_source": meta.get("folder_source"),
+            **({"warnings": list(warnings)} if isinstance(warnings, list) and warnings else {}),
+        }
+
     def get_status(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             meta = dict(self._meta(job_id))
@@ -554,6 +583,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             "error_code": meta.get("error_code", _public_error_code(meta.get("reason"))),
             "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
             "permission_mode": meta.get("permission_mode"), "queue_position": position,
+            **self._folder_fields(meta), "folders_available": self.folders_available(),
             "provider": self._job_provider(meta), "model": self._job_model(meta),
             "effort": meta.get("effort"),
             "created_at": meta.get("created_at"),
@@ -623,6 +653,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             return {
                 "job_id": job_id, "status": status, "provider": provider_id,
                 "model": self._job_model(meta), "effort": meta.get("effort"),
+                **self._folder_fields(meta),
                 "message": "Not finished yet; check the job again later.",
                 **self._waiting_status(meta),
             }
@@ -656,6 +687,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             "error_code": meta.get("error_code", _public_error_code(meta.get("reason"))),
             "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
             "permission_mode": meta.get("permission_mode"),
+            **self._folder_fields(meta), "folders_available": self.folders_available(),
             "provider": provider_id, "model": self._job_model(meta), "effort": meta.get("effort"),
             "return_code": meta.get("return_code"), "report": report, "truncated": truncated,
             "stderr": redact(stderr, secret_values()),
@@ -684,7 +716,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
                 items = [m for m in items if m.get("thread_id") == thread_id]
             return [{"job_id": m["job_id"], "status": m["status"],
                      "thread_id": m.get("thread_id"), "turn": m.get("turn"),
-                     "permission_mode": m.get("permission_mode"),
+                     "permission_mode": m.get("permission_mode"), "folder": self._job_folder(m),
                      "provider": self._job_provider(m), "model": self._job_model(m),
                      "created_at": m.get("created_at"), "finished_at": m.get("finished_at")} for m in items]
 
@@ -734,12 +766,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
                 # Names and the highest mode of each folder; never a path.
                 "default_permission_mode": self.config.default_permission_mode,
                 "default_folder": self.config.default_folder,
-                "folders": [
-                    {"name": cfg.WORKSPACE_FOLDER, "max_permission_mode": self.config.max_permission_mode},
-                    *({"name": f.name, "max_permission_mode": min(
-                        f.max_mode, self.config.max_permission_mode, key=permissions.mode_rank)}
-                      for f in self.config.folders),
-                ],
+                "folders": self.folders_available(),
             }
 
         return [
