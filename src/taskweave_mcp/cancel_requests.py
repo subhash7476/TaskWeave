@@ -102,8 +102,10 @@ def clear(job_dir: Path) -> None:
 # ---------------------------------------------------------------- heartbeat
 
 
-def write_heartbeat(jobs_dir: Path, *, started_at: str, version: str) -> None:
-    payload = {"pid": os.getpid(), "started_at": started_at, "heartbeat_at": _now(), "version": version}
+def write_heartbeat(jobs_dir: Path, *, started_at: str, version: str, extra: dict | None = None) -> None:
+    """``extra`` adds the settings file the server reads (job_policy._settings_report), for Health."""
+    payload = {"pid": os.getpid(), "started_at": started_at, "heartbeat_at": _now(), "version": version,
+               **(extra or {})}
     _write_atomic(Path(jobs_dir) / HEARTBEAT_FILE, json.dumps(payload))
 
 
@@ -118,17 +120,22 @@ def clear_heartbeat(jobs_dir: Path) -> None:
         pass
 
 
-def server_running(jobs_dir: Path, now: float | None = None) -> bool:
-    """True when a server wrote its heartbeat recently."""
+def read_heartbeat(jobs_dir: Path, now: float | None = None) -> dict[str, Any] | None:
+    """The heartbeat of a server that wrote it recently, or None."""
     path = Path(jobs_dir) / HEARTBEAT_FILE
     try:
         if is_link_like(path) or path.stat().st_size > MAX_REQUEST_BYTES:
-            return False
+            return None
         data = json.loads(path.read_text(encoding="utf-8"))
         beat = datetime.fromisoformat(data["heartbeat_at"])
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        return None
     if beat.tzinfo is None:
         beat = beat.replace(tzinfo=timezone.utc)
     age = (now if now is not None else time.time()) - beat.timestamp()
-    return -HEARTBEAT_STALE_SECONDS <= age <= HEARTBEAT_STALE_SECONDS
+    return data if -HEARTBEAT_STALE_SECONDS <= age <= HEARTBEAT_STALE_SECONDS else None
+
+
+def server_running(jobs_dir: Path, now: float | None = None) -> bool:
+    """True when a server wrote its heartbeat recently."""
+    return read_heartbeat(jobs_dir, now) is not None

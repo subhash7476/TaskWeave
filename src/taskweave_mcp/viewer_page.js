@@ -121,10 +121,27 @@ async function loadThread(scrollToFocus) {
   const target = focusJob && document.getElementById("job-" + focusJob);
   if (scrollToFocus && target) target.scrollIntoView({block: "start"}); else main.scrollTop = keep;
 }
-function copyBtn(getText) {
-  const b = el("button", {text:"Copy"});
-  b.addEventListener("click", async () => { try { await navigator.clipboard.writeText(getText()); b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1200); } catch { b.textContent = "Failed"; } });
+function copyBtn(getText, label = "Copy") {
+  const b = el("button", {text: label});
+  b.addEventListener("click", async () => { try { await navigator.clipboard.writeText(getText()); b.textContent = "Copied"; setTimeout(() => b.textContent = label, 1200); } catch { b.textContent = "Failed"; } });
   return b;
+}
+/* Text the owner pastes into ChatGPT's custom or project instructions, so ChatGPT tags the right folder.
+   Names, modes and descriptions only: never a path. */
+function chatgptInstructions(values) {
+  const modes = ["read_only", "read_write", "full_repository"];
+  const cap = modes.indexOf(values.max_permission_mode || "read_only");
+  const words = {read_only: "read only", read_write: "read and write", full_repository: "full repository"};
+  const details = {};
+  for (const line of values.folder_details || []) { const [n, a, d] = line.split("|"); details[(n || "").trim().toLowerCase()] = {aliases: (a || "").trim(), description: (d || "").trim()}; }
+  const folders = [["workspace", values.max_permission_mode || "read_only"],
+    ...(values.folders || []).map(s => { const [n, m] = s.split("|"); return [n.trim(), modes[Math.min(modes.indexOf(m), cap)] || "read_only"]; })];
+  if (folders.length < 2) return "";
+  const listed = folders.map(([n, m]) => { const d = details[n.toLowerCase()]; return `#${n} (${words[m]}${d && d.description ? ": " + d.description : ""})`; });
+  const routing = values.folder_routing === "explicit"
+    ? "When you start a TaskWeave task about one of them, pass its name as the folder argument (for example folder=\"" + folders[1][0] + "\")."
+    : "When you start a TaskWeave task about one of them, put its #name at the start of the prompt (for example #" + folders[1][0] + ").";
+  return `TaskWeave folders: ${listed.join(", ")}. ${routing} Without one, tasks run in #${values.default_folder || "workspace"}. Start a new task, not a follow-up, to switch folders.`;
 }
 function textBody(key, text, placeholder) {
   if (!text) return el("div", {class:"body placeholder", text: placeholder});
@@ -426,8 +443,9 @@ function openUpload(job) {
 /* ---- settings (control center only) ---- */
 let settingsData = null, editing = null, draft = {}, fieldErrors = {}, notice = null, newName = "";
 const GROUPS = [
-  ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "folders", "default_folder", "folder_routing", "data_dirs", "jobs_dir", "claude_bin"]],
-  ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "default_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days"]],
+  ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "data_dirs", "jobs_dir", "claude_bin"]],
+  ["Working folders", "Applies to the next job when the server runs with this profile, as the Connect page's launcher does", ["folders", "folder_details", "default_folder", "default_permission_mode", "folder_routing", "show_folder_paths"]],
+  ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days"]],
   ["Providers", "Needs a restart of the tunnel client", ["providers", "provider"]],
   ["Claude Code: models and effort", "Applies to the next job, no restart", ["models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model"]],
 ];
@@ -509,6 +527,14 @@ function field(spec) {
     };
     draw();
     input = box;
+  } else if (spec.kind === "folder_details") {
+    // One line per folder: "name | aliases | description", stored as "name|aliases|description".
+    input = el("textarea", {rows: "3", placeholder: "nifty | nse, market | NSE market data scripts"});
+    input.value = (value || []).map(s => s.split("|").map(p => p.trim()).join(" | ")).join("\n");
+    input.addEventListener("input", e => set(e.target.value.split("\n").map(line => {
+      const p = line.split("|").map(x => x.trim());
+      return [p[0] || "", p[1] || "", p.slice(2).join(" ").trim()].join("|");
+    }).filter(line => line.split("|")[0])));
   } else if (spec.kind === "list") {
     const suggestions = spec.provider ? [] : settingsData.model_suggestions;  // the suggestions are Claude models
     const known = suggestions.map(m => m.id), chosen = new Set(value || []);
@@ -557,6 +583,10 @@ function renderSettings() {
     if (own.length) form.append(el("div", {class:"group"}, el("div", {class:"gh"}, el("span", {text: p.name}),
       el("small", {text: "CLI path needs a restart; models and effort apply to the next job"})), ...own.map(field)));
   }
+  const gpt = chatgptInstructions(draft);
+  if (gpt) form.append(el("div", {class:"banner"},
+    el("div", {text: "Paste this into ChatGPT's custom instructions or your project's instructions, so ChatGPT picks the right folder:"}),
+    el("code", {class:"cmd", text: gpt}), el("div", {class:"actions", style:"margin:8px 0 0"}, copyBtn(() => chatgptInstructions(draft), "Copy ChatGPT instructions"))));
   form.append(el("datalist", {id:"model-ids"}, ...settingsData.model_suggestions.map(m => el("option", {value: m.id}))));
   const save = el("button", {class:"primary", text: editing === null ? "Create profile" : "Save changes"});
   save.addEventListener("click", () => saveProfile(editing === null ? nameInput.value.trim() : editing));

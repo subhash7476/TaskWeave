@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import budget, runner, settings
+from . import budget, cancel_requests, runner, settings
 from . import config as cfg
 from .providers import catalog
 from .providers.base import Provider
@@ -254,14 +254,52 @@ def _data_dirs_check(env: Mapping[str, str], problems: list[str], config: cfg.Co
                   f"{n} folder{'s' if n != 1 else ''}, readable by read_only jobs only.", details)
 
 
-def _folders_check(problems: list[str], config: cfg.Config | None) -> dict[str, Any]:
+def _server_settings(jobs_dir: Path | None, settings_file: Path | None) -> tuple[str, list[str], str | None]:
+    """What a running server says about the settings file it reads (its heartbeat), compared with the file
+    the control center edits: ``(status, details, hint)``. A server whose folder edit was refused, or one
+    that reads another copy of the file, is a warning (folder-routing-plan.md, section 5)."""
+    beat = cancel_requests.read_heartbeat(jobs_dir) if jobs_dir is not None else None
+    if not beat or not beat.get("settings_file"):
+        return OK, [], None
+    read = str(beat["settings_file"])
+    details = [f"The running server reads {read} (profile {beat.get('profile')})."]
+    if beat.get("folder_problem"):
+        return (WARN, [*details, f"It kept its last good folder settings: {beat['folder_problem']}"],
+                "Fix the folder settings; the server applies them to the next job.")
+    if settings_file is None:
+        return OK, details, None
+    same = os.path.normcase(os.path.abspath(read)) == os.path.normcase(os.path.abspath(str(settings_file)))
+    try:
+        here = datetime.fromtimestamp(Path(settings_file).stat().st_mtime, timezone.utc)
+    except OSError:
+        here = None
+    seen = _parse(beat.get("settings_modified"))
+    if not same:
+        return (WARN, [*details, f"This control center edits {settings_file}."],
+                "Start the server with the settings file you edit here, or edit the file it reads.")
+    if here is not None and (seen is None or abs((seen - here).total_seconds()) > 2):
+        when = seen.isoformat(timespec="seconds") if seen else "unreadable"
+        return (WARN, [*details, f"The server sees that file as last changed {when}; here it was last changed "
+                                 f"{here.isoformat(timespec='seconds')}."],
+                "The server is reading another copy of the settings file, so changes made here do not reach it. "
+                "This happens when the tunnel client was started from a packaged app such as the Microsoft Store "
+                "version of PowerShell; start it from a regular PowerShell or Windows Terminal.")
+    return OK, details, None
+
+
+def _folders_check(problems: list[str], config: cfg.Config | None, jobs_dir: Path | None = None,
+                   settings_file: Path | None = None) -> dict[str, Any]:
     title = "Working folders"
     if problems:
         return _check("folders", title, FAIL, problems[0], problems[1:],
                       "Fix or remove the folder in the working folders setting.")
+    server_status, server_details, server_hint = _server_settings(jobs_dir, settings_file)
+    if server_status != OK:
+        return _check("folders", title, server_status, "The running server does not have these folder settings.",
+                      server_details, server_hint)
     folders = config.folders if config is not None else ()
     if not folders:
-        return _check("folders", title, OK, "None. Jobs run in the workspace.")
+        return _check("folders", title, OK, "None. Jobs run in the workspace.", server_details)
     details = []
     for folder in folders:
         try:
@@ -271,14 +309,17 @@ def _folders_check(problems: list[str], config: cfg.Config | None) -> dict[str, 
                           f"Cannot list the folder {folder.name!r} ({exc.strerror or type(exc).__name__}).",
                           hint="Check that this user can read the folder.")
         items = f"{count} item{'s' if count != 1 else ''}"
-        details.append(f"{folder.name}: {folder.path} (up to {folder.max_mode}, {items})")
+        detail = config.folder_details.get(folder.name) if config is not None else None
+        extra = "".join([f", also #{', #'.join(detail.aliases)}" if detail and detail.aliases else "",
+                         f": {detail.description}" if detail and detail.description else ""])
+        details.append(f"{folder.name}: {folder.path} (up to {folder.max_mode}, {items}{extra})")
     n = len(folders)
     hint = None
     if config is not None and config.max_concurrent < 2:
         hint = ("Jobs at a time is 1, so a job in one folder waits for a job in another. Raise it to run jobs in "
                 "different folders side by side; two jobs that write never share a folder.")
-    return _check("folders", title, OK, f"{n} folder{'s' if n != 1 else ''}, chosen by name per job.", details,
-                  hint)
+    return _check("folders", title, OK, f"{n} folder{'s' if n != 1 else ''}, chosen by name per job.",
+                  [*details, *server_details], hint)
 
 
 def _jobs_dir_check(problems: list[str], jobs_dir: Path | None) -> dict[str, Any]:
@@ -377,7 +418,8 @@ def _jobs_check(jobs_dir: Path | None) -> tuple[dict[str, Any], list[dict[str, A
     return _check("jobs", title, OK, summary, details), active
 
 
-def run_checks(env: Mapping[str, str], *, kind: str, jobs_dir: Path | None = None) -> dict[str, Any]:
+def run_checks(env: Mapping[str, str], *, kind: str, jobs_dir: Path | None = None,
+               settings_file: Path | None = None) -> dict[str, Any]:
     """Check the setup a server would start with from ``env``.
 
     ``kind`` is "profile" (env comes from a settings profile) or "environment".
@@ -405,7 +447,7 @@ def run_checks(env: Mapping[str, str], *, kind: str, jobs_dir: Path | None = Non
           for pid in _enabled_providers(env, config)),
         _workspace_check(env, by_area.get("workspace", []), config),
         _data_dirs_check(env, by_area.get("data_dirs", []), config),
-        _folders_check(by_area.get("folders", []), config),
+        _folders_check(by_area.get("folders", []), config, folder, settings_file),
         _jobs_dir_check(by_area.get("jobs_dir", []), folder),
     ]
     jobs, active = _jobs_check(folder)

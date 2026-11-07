@@ -33,9 +33,12 @@ def folder_summary(manager: JobManager) -> str:
     Built when the server starts, like the folder list itself: a folder added later reaches the
     description after a restart (and after the client reloads its tool list). Every job response
     carries the current list in ``folders_available``."""
-    return ", ".join(
-        f'"{f["name"]}" (up to {f["max_permission_mode"]})' for f in manager.folders_available()
-    )
+    def one(f: dict) -> str:
+        extra = "".join([*(f"; also #{a}" for a in f.get("aliases", ())[:1]),
+                         *([f"; {f['description']}"] if f.get("description") else [])])
+        return f'"{f["name"]}" (up to {f["max_permission_mode"]}{extra})'
+
+    return ", ".join(one(f) for f in manager.folders_available())
 
 
 PROMPT_FOLDER_RULES = """Pass the folder's name whenever the user's task is about one of these folders, even

@@ -22,6 +22,7 @@ import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from platformdirs import user_data_dir
@@ -68,6 +69,23 @@ ENV_DEFAULT_FOLDER = "TASKWEAVE_DEFAULT_FOLDER"
 # or "explicit" (only the folder argument, the thread and the default). See folder_refs.py.
 ENV_FOLDER_ROUTING = "TASKWEAVE_FOLDER_ROUTING"
 FOLDER_ROUTINGS = ("prompt", "explicit")
+# Optional per folder: other names a #tag or the folder argument may use, and a short description for clients.
+# Entries are "name|alias,alias|description" separated by ";".
+ENV_FOLDER_DETAILS = "TASKWEAVE_FOLDER_DETAILS"
+MAX_FOLDER_DESCRIPTION_CHARS = 120
+MAX_FOLDER_ALIASES = 5
+# Whether job responses include each working folder's path (off: names only).
+ENV_SHOW_FOLDER_PATHS = "TASKWEAVE_SHOW_FOLDER_PATHS"
+# Settings a running server re-reads from its profile before each job (the live folder registry); the
+# workspace, jobs folder, permission cap, CLI paths and transport need a restart.
+# Where a server with a profile takes the live folder settings from when the environment also sets them:
+# "environment" (default: the environment pins them, like every setting) or "profile" (the profile wins and the
+# environment's copies are used only while the settings file cannot be read). The Connect page's launcher
+# writes "profile", so its copies are a fallback and a change in Settings needs no new launcher.
+ENV_FOLDER_SETTINGS = "TASKWEAVE_FOLDER_SETTINGS"
+FOLDER_SETTINGS_SOURCES = ("environment", "profile")
+LIVE_FOLDER_ENVS = (ENV_FOLDERS, ENV_FOLDER_DETAILS, ENV_DEFAULT_FOLDER, ENV_DEFAULT_PERMISSION_MODE,
+                    ENV_FOLDER_ROUTING, ENV_SHOW_FOLDER_PATHS)
 LEGACY_ENV_MAX_PERMISSION_MODE = "CLAUDE_BRIDGE_MAX_PERMISSION_MODE"  # deprecated
 ENV_MODEL_CLI_MAX_PERMISSION_MODE = "MODEL_CLI_MAX_PERMISSION_MODE"  # deprecated
 ENV_MODEL_CLI_ALLOW_EDITS = "MODEL_CLI_ALLOW_EDITS"  # deprecated boolean alias
@@ -131,6 +149,7 @@ _CLAUDE_SETTING_NAMES = {
 # Names introduced with multi-provider support have no CLAUDE_BRIDGE_ alias.
 _NO_LEGACY_NAMES = {
     ENV_PROVIDERS, ENV_DATA_DIRS, ENV_FOLDERS, ENV_DEFAULT_PERMISSION_MODE, ENV_DEFAULT_FOLDER, ENV_FOLDER_ROUTING,
+    ENV_FOLDER_DETAILS, ENV_SHOW_FOLDER_PATHS, ENV_FOLDER_SETTINGS,
     ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY, ENV_STREAM_OUTPUT, ENV_OPEN_UPLOAD_PAGE, ENV_UPLOAD_WAIT_SECONDS,
     ENV_DAILY_BUDGET_USD, ENV_MONTHLY_BUDGET_USD, ENV_TOOL_NAMES,
     _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"],
@@ -204,6 +223,14 @@ class NamedFolder:
 
 
 @dataclass(frozen=True)
+class FolderDetail:
+    """What the operator says about a folder: other names it answers to and a short description."""
+
+    aliases: tuple[str, ...] = ()
+    description: str = ""
+
+
+@dataclass(frozen=True)
 class Config:
     workspace: Path
     claude_bin: str
@@ -216,6 +243,8 @@ class Config:
     default_permission_mode: str = READ_ONLY  # used when a job asks for no mode
     default_folder: str = WORKSPACE_FOLDER  # used when a job asks for no folder
     folder_routing: str = "prompt"  # FOLDER_ROUTINGS: may a #name tag or a folder path in the prompt pick it
+    folder_details: Mapping[str, FolderDetail] = field(default_factory=dict)  # by folder name, workspace included
+    show_folder_paths: bool = False  # job responses list folder paths, not only names
     allow_web: bool = False
     desktop_notify: bool = False
     stream_output: bool = False
@@ -650,6 +679,74 @@ def _defaults(env: Mapping[str, str], max_mode: str, folders: tuple[NamedFolder,
     return mode, folder
 
 
+def _folder_details(env: Mapping[str, str], folders: tuple[NamedFolder, ...], problems: list[str],
+                    warnings: list[str]) -> dict[str, FolderDetail]:
+    """Aliases and descriptions: ``name|alias,alias|description`` entries separated by ``;``. The name must
+    be ``workspace`` or a working folder; aliases follow the folder name rule and are unique among every
+    folder name and alias; a description is one line of at most 120 characters."""
+    name, raw = _setting(env, ENV_FOLDER_DETAILS, problems, warnings)
+    if raw is None:
+        return {}
+    names = {f.name.casefold(): f.name for f in folders}
+    names[WORKSPACE_FOLDER] = WORKSPACE_FOLDER
+    taken = set(names)
+    out: dict[str, FolderDetail] = {}
+    for entry in (e.strip() for e in raw.replace("\n", ";").split(";")):
+        if not entry:
+            continue
+        parts = [p.strip() for p in entry.split("|")]
+        if len(parts) != 3:
+            problems.append(f"{name}: each entry must be name|aliases|description; got {entry!r}.")
+            continue
+        label, raw_aliases, description = parts
+        folder = names.get(label.casefold())
+        if folder is None:
+            problems.append(f"{name}: {label!r} is not a working folder ({', '.join(names.values())}).")
+            continue
+        if folder in out:
+            problems.append(f"{name}: folder {folder!r} is listed twice.")
+            continue
+        aliases = tuple(a.strip() for a in raw_aliases.split(",") if a.strip())
+        bad = [a for a in aliases if not FOLDER_NAME_RE.fullmatch(a)]
+        if bad:
+            problems.append(f"{name}: alias {bad[0]!r} of {folder!r} must use letters, digits, - and _ (up to 40).")
+            continue
+        clash = next((a for a in aliases if a.casefold() in taken), None)
+        if clash is not None:
+            problems.append(f"{name}: alias {clash!r} of {folder!r} is already a folder name or another alias.")
+            continue
+        if len(aliases) > MAX_FOLDER_ALIASES:
+            problems.append(f"{name}: folder {folder!r} has more than {MAX_FOLDER_ALIASES} aliases.")
+            continue
+        if len(description) > MAX_FOLDER_DESCRIPTION_CHARS or any(ord(ch) < 32 for ch in description):
+            problems.append(f"{name}: the description of {folder!r} must be one line of at most "
+                            f"{MAX_FOLDER_DESCRIPTION_CHARS} characters.")
+            continue
+        taken.update(a.casefold() for a in aliases)
+        out[folder] = FolderDetail(aliases, description)
+    return out
+
+
+def folder_settings(env: Mapping[str, str], workspace: Path, jobs_dir: Path, max_mode: str,
+                    problems: list[str], warnings: list[str]) -> dict[str, Any]:
+    """The live folder settings (``LIVE_FOLDER_ENVS``) as Config fields, checked as at startup. A running
+    server re-reads them from its profile before each job (settings.reload_folders); the permission cap
+    (``max_mode``) stays the one it started with, so a live edit can never raise a job above it."""
+    folders = _folders(env, workspace, jobs_dir, problems, warnings)
+    details = _folder_details(env, folders, problems, warnings)
+    default_mode, default_folder = _defaults(env, max_mode, folders, problems, warnings)
+    used_routing, raw_routing = _setting(env, ENV_FOLDER_ROUTING, problems, warnings)
+    folder_routing = (raw_routing or FOLDER_ROUTINGS[0]).strip().lower()
+    if folder_routing not in FOLDER_ROUTINGS:
+        problems.append(f"{used_routing} must be one of {', '.join(FOLDER_ROUTINGS)}, got {raw_routing!r}.")
+        folder_routing = FOLDER_ROUTINGS[0]
+    return {
+        "folders": folders, "folder_details": details, "default_folder": default_folder,
+        "default_permission_mode": default_mode, "folder_routing": folder_routing,
+        "show_folder_paths": _bool(env, ENV_SHOW_FOLDER_PATHS, False, problems, warnings),
+    }
+
+
 def _folders(env: Mapping[str, str], workspace: Path, jobs_dir: Path, problems: list[str],
              warnings: list[str]) -> tuple[NamedFolder, ...]:
     """The named working folders: ``name|mode|path`` entries. Each must exist, be an absolute path,
@@ -860,7 +957,6 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         )
 
     data_dirs = _data_dirs(env, workspace, jobs_dir, problems, warnings)
-    folders = _folders(env, workspace, jobs_dir, problems, warnings)
 
     max_concurrent = _int(env, ENV_MAX_CONCURRENT, 1, 1, problems, warnings)
     timeout = _int(env, ENV_TIMEOUT, 1800, 1, problems, warnings)
@@ -933,11 +1029,9 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     if names_choice not in tool_names.CHOICES:
         problems.append(f"{used_names} must be one of {', '.join(tool_names.CHOICES)}, got {raw_names!r}.")
         names_choice = tool_names.DEFAULT
-    used_routing, raw_routing = _setting(env, ENV_FOLDER_ROUTING, problems, warnings)
-    folder_routing = (raw_routing or FOLDER_ROUTINGS[0]).strip().lower()
-    if folder_routing not in FOLDER_ROUTINGS:
-        problems.append(f"{used_routing} must be one of {', '.join(FOLDER_ROUTINGS)}, got {raw_routing!r}.")
-        folder_routing = FOLDER_ROUTINGS[0]
+    used_source, raw_source = _setting(env, ENV_FOLDER_SETTINGS, problems, warnings)
+    if raw_source is not None and raw_source.strip().lower() not in FOLDER_SETTINGS_SOURCES:
+        problems.append(f"{used_source} must be one of {', '.join(FOLDER_SETTINGS_SOURCES)}, got {raw_source!r}.")
     _, raw_pass = _setting(env, ENV_PASS_ENV, problems, warnings, kind="list", sensitive=True)
     pass_env = tuple(n.strip() for n in (raw_pass or "").split(",") if n.strip())
     max_queue = _int(env, ENV_MAX_QUEUE, 20, 0, problems, warnings)
@@ -987,7 +1081,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             **parse_policy(env, problems, warnings, pid),
         )
 
-    default_mode, default_folder = _defaults(env, max_mode, folders, problems, warnings)
+    live = folder_settings(env, workspace, jobs_dir, max_mode, problems, warnings)
 
     if problems:
         raise ConfigError(problems, warnings)
@@ -997,13 +1091,10 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         claude_bin=claude_bin,
         jobs_dir=jobs_dir,
         data_dirs=data_dirs,
-        folders=folders,
         max_concurrent=max_concurrent,
         job_timeout_seconds=timeout,
         max_permission_mode=max_mode,
-        default_permission_mode=default_mode,
-        default_folder=default_folder,
-        folder_routing=folder_routing,
+        **live,
         allow_web=allow_web,
         desktop_notify=desktop_notify,
         stream_output=stream_output,

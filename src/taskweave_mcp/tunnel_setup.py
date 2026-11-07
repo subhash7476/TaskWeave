@@ -171,6 +171,7 @@ def launcher_text(
             *_routing_lines(folder_routing),
             f'set "TASKWEAVE_MAX_CONCURRENT={int(max_concurrent)}"',
             f'set "TASKWEAVE_JOB_TIMEOUT_SECONDS={int(timeout_seconds)}"',
+            *_live_lines(profile, config_path),
             "",
             "rem Startup errors and warnings (stderr) are appended to a log file next to this launcher.",
             f'"{exe}" --transport stdio %* 2>>"%ROOT%{LOG_NAME}"',
@@ -210,6 +211,24 @@ def _default_lines(mode: str | None, folder: str | None) -> list[str]:
         lines += ["rem The working folder a job runs in when the client does not choose one.",
                   f'set "TASKWEAVE_DEFAULT_FOLDER={folder}"']
     return lines
+
+
+def _live_lines(profile: str | None, config_path: str | None) -> list[str]:
+    """The lines that point a variables launcher at its settings profile, so the working folders, their
+    aliases and descriptions, the default folder and mode and folder routing are read from the profile
+    before each job: a change in Settings then needs no new launcher. The copies above stay as a fallback
+    for a window that cannot read the settings file. Nothing without a profile."""
+    if not profile or not config_path:
+        return []
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", profile):
+        raise LauncherError("Profile names use letters, digits, - and _ (up to 40).")
+    return [
+        "rem The settings profile. Folder settings are read from it before every job; the copies above are used",
+        "rem only while the settings file cannot be read.",
+        f'set "TASKWEAVE_CONFIG={_batch_value("The settings file path", config_path)}"',
+        f'set "TASKWEAVE_PROFILE={profile}"',
+        'set "TASKWEAVE_FOLDER_SETTINGS=profile"',
+    ]
 
 
 def _routing_lines(routing: str | None) -> list[str]:
@@ -546,6 +565,11 @@ _DRIFT_FIELDS = (
 )
 
 
+# Folder settings a launcher that points at its profile (TASKWEAVE_FOLDER_SETTINGS=profile) takes from the profile.
+_LIVE_VARIABLES = {"TASKWEAVE_FOLDERS", "TASKWEAVE_DEFAULT_PERMISSION_MODE", "TASKWEAVE_DEFAULT_FOLDER",
+                   "TASKWEAVE_FOLDER_ROUTING"}
+
+
 def launcher_settings(text: object) -> dict[str, str]:
     """The ``set "TASKWEAVE_X=value"`` lines of a generated *variables* launcher ({} for the profile launcher)."""
     found: dict[str, str] = {}
@@ -589,8 +613,11 @@ def launcher_drift(text: object, saved_env: dict[str, str]) -> list[str]:
     carried = launcher_settings(text)
     if "TASKWEAVE_WORKSPACE" not in carried:
         return []
+    live = carried.get("TASKWEAVE_FOLDER_SETTINGS", "").lower() == "profile"
     problems = []
     for variable, label, kind, unset in _DRIFT_FIELDS:
+        if live and variable in _LIVE_VARIABLES:
+            continue  # read from the profile before every job; the launcher's copy is only a fallback
         saved = (saved_env.get(variable) or "").strip() or unset
         used = carried.get(variable, "") or unset
         if not saved and not used:
