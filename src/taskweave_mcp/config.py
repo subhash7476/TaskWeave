@@ -64,6 +64,10 @@ ENV_MAX_PERMISSION_MODE = "TASKWEAVE_MAX_PERMISSION_MODE"  # canonical permissio
 # own highest mode) and the working folder (``workspace`` or the name of a working folder).
 ENV_DEFAULT_PERMISSION_MODE = "TASKWEAVE_DEFAULT_PERMISSION_MODE"
 ENV_DEFAULT_FOLDER = "TASKWEAVE_DEFAULT_FOLDER"
+# Whether the prompt may pick the working folder: "prompt" (a #name tag or a folder's full path in the prompt)
+# or "explicit" (only the folder argument, the thread and the default). See folder_refs.py.
+ENV_FOLDER_ROUTING = "TASKWEAVE_FOLDER_ROUTING"
+FOLDER_ROUTINGS = ("prompt", "explicit")
 LEGACY_ENV_MAX_PERMISSION_MODE = "CLAUDE_BRIDGE_MAX_PERMISSION_MODE"  # deprecated
 ENV_MODEL_CLI_MAX_PERMISSION_MODE = "MODEL_CLI_MAX_PERMISSION_MODE"  # deprecated
 ENV_MODEL_CLI_ALLOW_EDITS = "MODEL_CLI_ALLOW_EDITS"  # deprecated boolean alias
@@ -126,7 +130,7 @@ _CLAUDE_SETTING_NAMES = {
 }
 # Names introduced with multi-provider support have no CLAUDE_BRIDGE_ alias.
 _NO_LEGACY_NAMES = {
-    ENV_PROVIDERS, ENV_DATA_DIRS, ENV_FOLDERS, ENV_DEFAULT_PERMISSION_MODE, ENV_DEFAULT_FOLDER,
+    ENV_PROVIDERS, ENV_DATA_DIRS, ENV_FOLDERS, ENV_DEFAULT_PERMISSION_MODE, ENV_DEFAULT_FOLDER, ENV_FOLDER_ROUTING,
     ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY, ENV_STREAM_OUTPUT, ENV_OPEN_UPLOAD_PAGE, ENV_UPLOAD_WAIT_SECONDS,
     ENV_DAILY_BUDGET_USD, ENV_MONTHLY_BUDGET_USD, ENV_TOOL_NAMES,
     _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"],
@@ -211,6 +215,7 @@ class Config:
     max_permission_mode: str = READ_ONLY
     default_permission_mode: str = READ_ONLY  # used when a job asks for no mode
     default_folder: str = WORKSPACE_FOLDER  # used when a job asks for no folder
+    folder_routing: str = "prompt"  # FOLDER_ROUTINGS: may a #name tag or a folder path in the prompt pick it
     allow_web: bool = False
     desktop_notify: bool = False
     stream_output: bool = False
@@ -928,6 +933,11 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     if names_choice not in tool_names.CHOICES:
         problems.append(f"{used_names} must be one of {', '.join(tool_names.CHOICES)}, got {raw_names!r}.")
         names_choice = tool_names.DEFAULT
+    used_routing, raw_routing = _setting(env, ENV_FOLDER_ROUTING, problems, warnings)
+    folder_routing = (raw_routing or FOLDER_ROUTINGS[0]).strip().lower()
+    if folder_routing not in FOLDER_ROUTINGS:
+        problems.append(f"{used_routing} must be one of {', '.join(FOLDER_ROUTINGS)}, got {raw_routing!r}.")
+        folder_routing = FOLDER_ROUTINGS[0]
     _, raw_pass = _setting(env, ENV_PASS_ENV, problems, warnings, kind="list", sensitive=True)
     pass_env = tuple(n.strip() for n in (raw_pass or "").split(",") if n.strip())
     max_queue = _int(env, ENV_MAX_QUEUE, 20, 0, problems, warnings)
@@ -993,6 +1003,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         max_permission_mode=max_mode,
         default_permission_mode=default_mode,
         default_folder=default_folder,
+        folder_routing=folder_routing,
         allow_web=allow_web,
         desktop_notify=desktop_notify,
         stream_output=stream_output,

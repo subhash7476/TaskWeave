@@ -426,15 +426,16 @@ function openUpload(job) {
 /* ---- settings (control center only) ---- */
 let settingsData = null, editing = null, draft = {}, fieldErrors = {}, notice = null, newName = "";
 const GROUPS = [
-  ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "folders", "data_dirs", "jobs_dir", "claude_bin"]],
-  ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days"]],
+  ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "folders", "default_folder", "folder_routing", "data_dirs", "jobs_dir", "claude_bin"]],
+  ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "default_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days"]],
   ["Providers", "Needs a restart of the tunnel client", ["providers", "provider"]],
   ["Claude Code: models and effort", "Applies to the next job, no restart", ["models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model"]],
 ];
 const LABELS = {read_only: "Read only", read_write: "Read and write", full_repository: "Full repository",
                 low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max",
                 both: "Both (start_task and start_research_job)", task: "Task names only (start_task ...)",
-                research: "Research names only (start_research_job ...)"};
+                research: "Research names only (start_research_job ...)",
+                prompt: "From the prompt too (#name tags and full folder paths)", explicit: "Only the client's folder choice"};
 async function loadSettings() {
   const r = await fetch("/api/settings");
   settingsData = await r.json();

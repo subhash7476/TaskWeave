@@ -112,6 +112,7 @@ def launcher_text(
     max_permission_mode: str = "read_only",
     default_permission_mode: str | None = None,
     default_folder: str | None = None,
+    folder_routing: str | None = None,
     max_concurrent: int = 1,
     timeout_seconds: int = 1800,
     profile: str | None = None,
@@ -167,6 +168,7 @@ def launcher_text(
             "rem Highest mode any caller may request. Keep read_only until you trust every caller.",
             f'set "TASKWEAVE_MAX_PERMISSION_MODE={max_permission_mode}"',
             *_default_lines(default_permission_mode, default_folder),
+            *_routing_lines(folder_routing),
             f'set "TASKWEAVE_MAX_CONCURRENT={int(max_concurrent)}"',
             f'set "TASKWEAVE_JOB_TIMEOUT_SECONDS={int(timeout_seconds)}"',
             "",
@@ -208,6 +210,16 @@ def _default_lines(mode: str | None, folder: str | None) -> list[str]:
         lines += ["rem The working folder a job runs in when the client does not choose one.",
                   f'set "TASKWEAVE_DEFAULT_FOLDER={folder}"']
     return lines
+
+
+def _routing_lines(routing: str | None) -> list[str]:
+    """The ``set`` line for folder routing; nothing for the default (``prompt``) or when unset."""
+    if not routing or routing == "prompt":
+        return []
+    if routing != "explicit":
+        raise LauncherError("Folder routing must be prompt or explicit.")
+    return ["rem Only the client's folder choice picks the working folder, never a #name tag or path in the prompt.",
+            'set "TASKWEAVE_FOLDER_ROUTING=explicit"']
 
 
 def tunnel_command(launcher_path: str, extra_args: tuple[str, ...] = ()) -> str:
@@ -530,6 +542,7 @@ _DRIFT_FIELDS = (
     ("TASKWEAVE_MAX_PERMISSION_MODE", "the permission cap", "text", "read_only"),
     ("TASKWEAVE_DEFAULT_PERMISSION_MODE", "the default permission mode", "text", "read_only"),
     ("TASKWEAVE_DEFAULT_FOLDER", "the default working folder", "text", "workspace"),
+    ("TASKWEAVE_FOLDER_ROUTING", "folder routing", "text", "prompt"),
 )
 
 

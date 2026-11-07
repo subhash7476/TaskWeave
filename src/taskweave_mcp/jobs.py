@@ -313,17 +313,22 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         ``waiting_for_files`` state instead of being queued, and starts once the person uploads its
         files in the control center (job_uploads.py)."""
         # What the client did not choose comes from the operator's settings (default mode and folder);
-        # a follow-up turn without a folder stays in its thread's folder.
+        # the folder may also come from a #name tag or a folder path in the prompt, and a follow-up turn
+        # stays in its thread's folder (job_policy._choose_folder).
+        mode_chosen = permission_mode is not None
         if permission_mode is None:
             permission_mode = self.config.default_permission_mode
         if thread_id is not None and not valid_job_id(thread_id):
             raise JobError("Invalid thread ID format.", code="invalid_thread_id")
-        folder, folder_source = self._choose_folder(folder, thread_id)
+        folder, folder_source, routing_warnings = self._choose_folder(folder, thread_id, prompt)
         try:  # validated before anything is created or launched
             mode = permissions.parse_mode(permission_mode)
             permissions.check_allowed(mode, self.config.max_permission_mode)
         except permissions.ModeError as exc:
             raise JobError(str(exc), code="permission_mode_rejected") from None
+        folder_limit = self._folder_max_mode(folder)
+        if not mode_chosen and folder_limit and permissions.mode_rank(mode) > permissions.mode_rank(folder_limit):
+            mode = folder_limit  # the default mode, lowered to fit the folder; never raised
         try:
             named_folder = self._named_folder(folder, mode)
         except JobError as exc:
@@ -332,6 +337,12 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
                     f"This thread ran in folder {folder!r}, which this server no longer offers. "
                     "Omit thread_id to start a new thread.",
                     code="unknown_folder",
+                ) from None
+            if folder_source in ("prompt_tag", "prompt_path") and exc.code == "permission_mode_rejected":
+                raise JobError(
+                    f"The prompt names folder {folder!r}, which allows at most {folder_limit!r}; "
+                    f"permission_mode {mode!r} was asked.",
+                    code="permission_mode_rejected",
                 ) from None
             raise
         if not isinstance(prompt, str) or not prompt.strip():
@@ -378,9 +389,10 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             )
         if wait_for_files:
             self._check_can_wait_for_files(mode, adapter)
-        # Absolute paths in the client's own prompt (before any carried context) that this job cannot
-        # reach. Advisory only: the job still runs where the folder rules put it.
-        folder_warnings = [] if tool_free else self._folder_warnings(
+        # Folder tags that did not pick the folder, and absolute paths in the client's own prompt (before
+        # any carried context) that this job cannot reach. Advisory only: the job still runs where the
+        # folder rules put it.
+        folder_warnings = [] if tool_free else routing_warnings + self._folder_warnings(
             prompt, named_folder, self._data_dirs(mode, adapter)
         )
         # A used-up daily or monthly budget refuses new jobs before anything is written (budget.py).
