@@ -3,7 +3,7 @@
 Every job records and reports its folder and why it was chosen (``folder_source``); every start,
 status and result response lists the folders a job may use (``folders_available``); a follow-up turn
 stays in its thread's folder; and a prompt that names an absolute path the job cannot reach gets a
-warning straight away. The prompt never chooses the folder.
+warning straight away. How a prompt may pick the folder (PR 2) is tested in test_folder_routing.py.
 """
 
 import asyncio
@@ -194,10 +194,10 @@ def test_a_follow_up_of_a_job_from_before_folders_were_recorded_runs_in_the_work
 
 def test_a_path_in_another_folder_is_flagged_in_every_response(manager, dirs):
     m = manager()
-    started = m.submit(f"List the files in {dirs['nifty']} and count them.")
-    assert started["folder"] == "workspace"  # the prompt never chooses the folder
+    started = m.submit(f"List the files in {dirs['nifty']} and count them.", folder="site")
+    assert started["folder"] == "site"  # the argument wins over a path in the prompt
     [warning] = started["warnings"]
-    assert "working folder 'nifty'" in warning and "folder='nifty'" in warning
+    assert "working folder 'nifty'" in warning and "folder='nifty'" in warning and "#nifty" in warning
     assert m.get_status(started["job_id"])["warnings"] == [warning]
     result = finish(m, started)
     assert result["warnings"] == [warning] and result["metadata"]["warnings"] == [warning]
@@ -240,8 +240,9 @@ def test_the_start_description_names_the_folders_and_the_default(manager, dirs):
     start = next(t for t in tools if t.name == "start_task")
     assert '"workspace" (up to read_only), "nifty" (up to read_only), "site" (up to read_only)' in start.description
     assert "operator's default (nifty)" in start.description
-    assert "does NOT change where the job runs" in start.description
-    assert "thread_folder_mismatch" in start.description
+    assert "#name" in start.description and "(for example #nifty)" in start.description
+    assert "argument, prompt_tag, thread, prompt_path or default" in start.description
+    assert all(code in start.description for code in ("thread_folder_mismatch", "folder_ambiguous", "folder_conflict"))
     assert all(str(d) not in start.description for d in dirs.values())
     providers = next(t for t in tools if t.name == "list_providers")
     assert "working folders" in providers.description

@@ -98,6 +98,11 @@ FIELDS: tuple[Field, ...] = (
     Field("default_folder", "Default working folder", "text", cfg.ENV_DEFAULT_FOLDER, True,
           "The name of a working folder above, or \"workspace\". A job runs there when the client does not "
           "name a folder. Empty: the workspace."),
+    Field("folder_routing", "Folder from the prompt", "choice", cfg.ENV_FOLDER_ROUTING, True,
+          "Prompt (default): a job also runs in the folder its prompt names with a #name tag (for example "
+          "#alpha) or by that folder's full path, so a client that sends only a prompt still reaches the "
+          "right folder. Explicit: only the client's folder choice, the thread and the default folder count. "
+          "Either way only the working folders above can be used.", cfg.FOLDER_ROUTINGS),
     Field("allow_web", "Allow web access", "bool", cfg.ENV_ALLOW_WEB, True,
           "Let the coding agent use web search and fetch."),
     Field("desktop_notify", "Desktop notification", "bool", cfg.ENV_DESKTOP_NOTIFY, True,

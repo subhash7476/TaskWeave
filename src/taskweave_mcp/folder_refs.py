@@ -1,12 +1,14 @@
-"""Absolute paths a prompt names, compared with the folders a job can reach.
+"""Folder tags and absolute paths a prompt names, compared with the operator's working folders.
 
-TaskWeave never takes a job's folder from the prompt: the caller picks it by name (``folder``), or the
-thread or the operator's default decides. A prompt that names an absolute path the job cannot reach is
-still worth flagging at once, so the caller can correct the request instead of waiting for a report that
-says the path was refused (``docs/architecture/folder-routing-plan.md``, PR 1).
+A prompt may pick its job's folder among the working folders the operator approved, never anything else
+(``docs/architecture/folder-routing-plan.md``): a ``#name`` tag (:func:`tags`) or a folder's full path
+(:func:`path_route`), unless the operator set folder routing to explicit. A prompt that names an absolute
+path the job still cannot reach is flagged at once (:func:`unreachable_paths`), so the caller can correct
+the request instead of waiting for a report that says the path was refused.
 
 Pure functions, no I/O: paths are compared as text after normalising (separators, and case on Windows),
-never resolved on disk, so a prompt can never make TaskWeave touch a path.
+never resolved on disk, so a prompt can never make TaskWeave touch a path. The caller passes each folder's
+long and short (8.3) forms when they differ (``pathing.path_forms``).
 """
 
 from __future__ import annotations
@@ -24,6 +26,11 @@ _POSIX_PATH = re.compile(r"(?<![\w\\/:.~])/[\w.~-][^\s/\"'<>|*?`]*/[^\s\"'<>|*?`
 # What may follow a folder's path when the text goes on: a separator, the end of the path, or punctuation.
 _ENDS = set(" \t\r\n\"'`)]}>,;")
 _SOFT_ENDS = set(".:!?")  # sentence punctuation, but only when the text ends or a space follows
+# A folder tag: "#" and a folder name (config.FOLDER_NAME_RE) that starts the prompt or follows whitespace, an
+# opening bracket or a quote, and ends at whitespace, punctuation or the end (".:!?" only before a space, a
+# closing bracket or the end). So "C#", "issue#12", "# Title", "#alpha/src" and "#alpha:1" are never tags;
+# "#42" or "#include" are, but only count when a folder has exactly that name.
+_TAG = re.compile(r"""(?<![^\s(\[{"'])#([A-Za-z0-9][A-Za-z0-9_-]{0,39})(?=$|[\s,;)\]}"']|[.:!?](?:$|[\s)\]}"']))""")
 
 MAX_REFS = 5  # warnings per job; a prompt full of paths does not flood the response
 MAX_SHOWN_CHARS = 160
@@ -87,6 +94,72 @@ def _starts(prompt: str, windows: bool) -> Iterable[re.Match[str]]:
         yield from _POSIX_PATH.finditer(prompt)
 
 
+def _candidate(prompt: str, match: re.Match[str], windows: bool) -> tuple[str, str]:
+    """The prompt's text from where a path starts to the end of its line, as written and normalised. Folder
+    paths are compared with all of it, not just the first word, so a folder path with spaces still matches."""
+    line_end = prompt.find("\n", match.start())
+    raw = prompt[match.start(): len(prompt) if line_end < 0 else line_end]
+    return raw, normalise(raw, windows=windows)
+
+
+def tags(prompt: str) -> list[str]:
+    """The folder tags in ``prompt`` without the ``#``, in order, each once (compared case-insensitively).
+    Any name-shaped tag is returned; the caller keeps those that name a working folder."""
+    out: list[str] = []
+    for match in _TAG.finditer(prompt):
+        name = match.group(1)
+        if all(name.casefold() != seen.casefold() for seen in out):
+            out.append(name)
+    return out
+
+
+@dataclass(frozen=True)
+class PathRoute:
+    """Where the absolute paths in a prompt point. ``folder`` is the working folder that holds all of them,
+    or None. ``named`` lists the innermost folder holding each path, in prompt order: when it has several
+    entries and ``folder`` is None, the prompt names paths in unrelated folders (ambiguous)."""
+
+    folder: str | None
+    named: tuple[str, ...]
+
+
+def path_route(
+    prompt: str, *, folders: Sequence[tuple[str, Path | str]], windows: bool | None = None
+) -> PathRoute:
+    """The working folder that the absolute paths in ``prompt`` point to.
+
+    Only paths inside a working folder count (``folders`` lists each by name; a name may appear more than
+    once, for its long and short forms). The result is the innermost folder that holds every such path, so
+    two paths in one folder, or one path in a folder nested inside another, pick one folder. Paths in two
+    unrelated folders pick none and list both, for the caller to refuse rather than guess. Paths in no
+    working folder are ignored here; :func:`unreachable_paths` warns about them.
+    """
+    win = _is_windows(windows)
+    roots = [(name, r) for name, r in ((n, _root(p, win)) for n, p in folders) if r]
+    common: set[str] | None = None
+    first: dict[str, int] = {}
+    innermost: list[str] = []
+    for match in sorted(_starts(prompt, win), key=lambda m: m.start()):
+        _, candidate = _candidate(prompt, match, win)
+        holders: dict[str, int] = {}
+        for name, root in roots:
+            if _inside(candidate, root, win):
+                holders[name] = max(holders.get(name, 0), len(root))
+        if not holders:
+            continue
+        inner = max(holders, key=lambda n: holders[n])
+        if inner not in innermost:
+            innermost.append(inner)
+        if common is None:
+            common, first = set(holders), holders
+        else:
+            common &= set(holders)
+    if not common:
+        return PathRoute(None, tuple(innermost))
+    # Every folder left holds the first path, so their roots are prefixes of it: the longest is innermost.
+    return PathRoute(max(common, key=lambda n: first[n]), tuple(innermost))
+
+
 def _shown(text: str) -> str:
     text = text.rstrip(".,;:!?)]}")
     return text if len(text) <= MAX_SHOWN_CHARS else text[: MAX_SHOWN_CHARS - 3] + "..."
@@ -116,9 +189,7 @@ def unreachable_paths(
     out: list[PathRef] = []
     seen: set[str] = set()
     for match in sorted(_starts(prompt, win), key=lambda m: m.start()):
-        line_end = prompt.find("\n", match.start())
-        raw = prompt[match.start(): len(prompt) if line_end < 0 else line_end]
-        candidate = normalise(raw, windows=win)
+        raw, candidate = _candidate(prompt, match, win)
         if any(_inside(candidate, root, win) for root in reach):
             continue
         holder = next(((name, root) for name, root in named if _inside(candidate, root, win)), None)
@@ -138,15 +209,18 @@ def unreachable_paths(
     return out
 
 
-def warning_texts(refs: Sequence[PathRef], job_folder: str) -> list[str]:
-    """One plain sentence per ref, telling the caller what to do instead."""
+def warning_texts(refs: Sequence[PathRef], job_folder: str, routing: str = "prompt") -> list[str]:
+    """One plain sentence per ref, telling the caller what to do instead. ``routing`` is the server's folder
+    routing setting: with ``explicit`` a tag or path in the prompt never picks the folder."""
     out = []
     for ref in refs:
         if ref.folder is not None:
+            how = (f"folder={ref.folder!r} or with #{ref.folder} in the prompt (a follow-up turn stays in its "
+                   "thread's folder)" if routing == "prompt" else
+                   f"folder={ref.folder!r}; this server does not take the folder from the prompt")
             out.append(
                 f"The prompt names {ref.text}, which is in the working folder {ref.folder!r}, but this job "
-                f"runs in {job_folder!r} and cannot reach it. To work there, start a new job with "
-                f"folder={ref.folder!r}; a path or folder name written in the prompt does not change the folder."
+                f"runs in {job_folder!r} and cannot reach it. To work there, start a new job with {how}."
             )
         else:
             out.append(

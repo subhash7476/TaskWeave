@@ -38,6 +38,38 @@ def folder_summary(manager: JobManager) -> str:
     )
 
 
+PROMPT_FOLDER_RULES = """Pass the folder's name whenever the user's task is about one of these folders, even
+if the user only mentions it in passing. A client that cannot pass folder may put
+#name in the prompt instead (for example #{example}); the prompt reaches the model
+unchanged. The job runs in the folder named by the first of these: the folder
+argument; a #name tag in the prompt; for a follow-up turn (with thread_id), its
+thread's folder; the full path of one of these folders written in the prompt; the
+operator's default ({default_folder}). Only these folders can be used, and a job
+cannot reach a path outside its folder. Two different tags, or paths in two
+unrelated folders, are rejected with error_code folder_ambiguous; a tag that
+disagrees with folder is rejected with folder_conflict; a follow-up whose folder or
+tag names another folder than its thread is rejected with thread_folder_mismatch,
+so start a new thread instead."""
+EXPLICIT_FOLDER_RULES = """Pass the folder's name whenever the user's task is about one of these folders, even
+if the user only mentions it in passing: on this server naming a folder (#name) or
+a path in the prompt does NOT change where the job runs, and a job cannot reach a
+path outside its folder. Omit folder for the operator's default ({default_folder});
+a follow-up turn (with thread_id) stays in its thread's folder, and naming a
+different folder there is rejected with error_code thread_folder_mismatch, so start
+a new thread instead. You choose a folder by name; a path is never accepted."""
+
+
+def folder_rules(manager: JobManager) -> dict[str, str]:
+    """The start_task description's folder rules for this server's folder routing setting."""
+    config = manager.config
+    if config.folder_routing == "prompt":
+        example = next((f.name for f in config.folders), "workspace")
+        return {"folder_rules": PROMPT_FOLDER_RULES.format(example=example, default_folder=config.default_folder),
+                "folder_sources": "argument, prompt_tag, thread, prompt_path or default"}
+    return {"folder_rules": EXPLICIT_FOLDER_RULES.format(default_folder=config.default_folder),
+            "folder_sources": "argument, thread or default"}
+
+
 def _respond(fn: Callable[[], Any]) -> str:
     try:
         return json.dumps(fn(), ensure_ascii=False)
@@ -84,14 +116,8 @@ tracked files with git. The server operator sets the highest mode it will accept
 a request above it is rejected before any job starts.
 
 folder names the working folder the job runs in: {folders}.
-Pass the folder's name whenever the user's task is about one of these folders, even
-if the user only mentions it in passing: naming a folder or a path in the prompt
-does NOT change where the job runs, and a job cannot reach a path outside its
-folder. Omit folder for the operator's default ({default_folder}); a follow-up turn
-(with thread_id) stays in its thread's folder, and naming a different folder there
-is rejected with error_code thread_folder_mismatch, so start a new thread instead.
-You choose a folder by name; a path is never accepted. The response's "folder" and
-"folder_source" (argument, thread or default) say where the job runs and why,
+{folder_rules} The response's "folder"
+and "folder_source" ({folder_sources}) say where the job runs and why,
 "folders_available" lists every folder with the highest permission_mode it allows
 (a mode above it is rejected before any job starts), and "warnings" flags an
 absolute path in the prompt that the job cannot reach, naming the folder that holds
@@ -230,7 +256,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
     task_name_of = {older: task for task, older in tool_names.OLDER_NAME.items()}
     refs = {"check": name("check_task"), "get": name("get_task_result"),
             "get_artifact": name("get_task_artifact"),
-            "folders": folder_summary(manager), "default_folder": manager.config.default_folder}
+            "folders": folder_summary(manager), **folder_rules(manager)}
     for registered in tool_names.names_for(choice):
         task_name = task_name_of.get(registered, registered)
         if registered == name(task_name):

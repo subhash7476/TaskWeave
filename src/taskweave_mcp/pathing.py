@@ -81,3 +81,35 @@ def is_safe_regular_file(path: Path, root: Path) -> bool:
         return path.is_file()
     except OSError:
         return False
+
+
+def _windows_path_name(function: str, path: str) -> str | None:
+    """``GetShortPathNameW`` or ``GetLongPathNameW`` for an existing path, or None when unavailable."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        call = getattr(ctypes.windll.kernel32, function)
+        size = call(path, None, 0)
+        if not size:
+            return None
+        buffer = ctypes.create_unicode_buffer(size)
+        if not call(path, buffer, size):
+            return None
+        return buffer.value
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def path_forms(path: Path | str) -> tuple[str, ...]:
+    r"""The ways a folder's path may be written: as configured, plus on Windows its long name and its 8.3
+    short name (``E:\Work\RSUM~1`` for ``E:\Work\Résumé``) when they differ. Used to recognise a folder that a
+    prompt names in either form; a launcher may hold the short form of a non-ASCII path."""
+    text = str(path)
+    forms = [text]
+    for function in ("GetLongPathNameW", "GetShortPathNameW"):
+        other = _windows_path_name(function, text)
+        if other and all(other.lower() != form.lower() for form in forms):
+            forms.append(other)
+    return tuple(forms)

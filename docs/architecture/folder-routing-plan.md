@@ -2,7 +2,7 @@
 
 **Status:** approved by the owner on 2026-11-07, with one change: the folder tag is `#name`, not `@name`,
 because `@` in the ChatGPT composer calls an app or GPT. See "Decisions" at the end.
-PR 1 (folder visibility) is implemented on `feature/folder-visibility`; PRs 2-5 are not started.
+PR 1 (folder visibility) is merged (#42). PR 2 (prompt routing) is implemented on `feature/folder-prompt-routing`.
 
 ## Problem
 
@@ -56,7 +56,7 @@ For each `start_task`, the first rule that matches wins:
 
 | # | Source | Rule |
 |---|---|---|
-| 1 | `folder` argument | Unknown name: `folder_unknown` error, listing the names. |
+| 1 | `folder` argument | Unknown name: `unknown_folder` error, listing the names. |
 | 2 | Folder tag in the prompt | `#name`, a whole token, case-insensitive, matching a folder name or alias. Two different tags: `folder_ambiguous`. A tag that disagrees with the argument: `folder_conflict`. |
 | 3 | Thread | `thread_id` with an earlier turn: that thread's folder. A follow-up whose argument or tag names another folder: `thread_folder_mismatch` ("start a new thread"). |
 | 4 | Path in the prompt | The normalized prompt contains the normalized path of exactly one folder, followed by a boundary (end, separator, space, quote, punctuation). Longest folder path wins when folders nest. Two unrelated folders: `folder_ambiguous`. |
@@ -73,8 +73,9 @@ Notes:
 - **Why `#`, not `@`.** In the ChatGPT composer, typing `@` calls an app or GPT, so `@name` would trigger
   ChatGPT's own mention menu instead of reaching TaskWeave as text.
 - **Unknown tags.** A `#word` that matches no folder is ignored, so ordinary hashtags do not break a job.
-  When the job then falls back to the default folder, `warnings` names each unknown tag and lists the
-  folder names, which catches typos like `#nifyt`.
+  When the job then falls back to the default folder, `warnings` names each unknown tag that looks like a
+  folder name (a close match, which catches typos like `#nifyt`) and lists the folder names. Other
+  hashtags (`#42`, `#todo`) stay quiet, so a coding prompt is not flooded with warnings.
 - The prompt is passed to the model unchanged.
 - **Path matching.** Paths are matched as substrings of the normalized prompt, not parsed out of it, so
   folder paths with spaces work. Normalization covers case on Windows, `/` versus `\`, the case of the
@@ -83,8 +84,14 @@ Notes:
 - **No bare-name matching.** A word like "alpha" or an index name is too easily ordinary text.
   The 2026-11-07 prompt even had to tell the model not to read the folder name as a market index.
   A `#name` tag is explicit; a bare word is not.
-- **Setting.** `folder_routing = "prompt"` (rules 1-5) or `"explicit"` (rules 1, 3 and 5 only).
-  The owner decides the default.
+- **Setting.** `folder_routing = "prompt"` (rules 1-5, the default) or `"explicit"` (rules 1, 3 and 5
+  only; a tag naming another folder then only adds a warning).
+- **Nested folders and several paths.** A path picks the innermost folder that holds every path the
+  prompt names: one path inside a nested folder picks the inner one, and paths in the inner and the
+  outer folder pick the outer one, which holds both. Paths in no working folder do not count.
+- **Default mode.** When the client names no mode, the default mode is lowered to the chosen folder's
+  own mode if that is lower, never raised, so a tag for a `read_only` folder works under a `read_write`
+  default.
 
 The start response gains:
 

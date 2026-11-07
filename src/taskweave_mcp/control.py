@@ -570,6 +570,7 @@ def create_control_app(
                 max_permission_mode=values.get("max_permission_mode") or "read_only",
                 default_permission_mode=env.get("TASKWEAVE_DEFAULT_PERMISSION_MODE"),
                 default_folder=env.get("TASKWEAVE_DEFAULT_FOLDER"),
+                folder_routing=env.get("TASKWEAVE_FOLDER_ROUTING"),
                 max_concurrent=values.get("max_concurrent") or 1,
                 timeout_seconds=values.get("job_timeout_seconds") or 1800,
                 profile=name, config_path=str(settings_file),

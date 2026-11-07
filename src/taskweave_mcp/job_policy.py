@@ -5,11 +5,12 @@ they did when they lived in that class, and nothing else creates this class."""
 
 from __future__ import annotations
 
+import difflib
 from pathlib import Path
 from typing import Any
 
 from . import config as cfg
-from . import folder_refs, permissions, settings
+from . import folder_refs, pathing, permissions, settings
 from .config import EFFORTS
 from .job_common import (
     JobError,
@@ -91,21 +92,72 @@ class PolicyMixin:
         value = meta.get("folder")
         return value if isinstance(value, str) and value else cfg.WORKSPACE_FOLDER
 
-    def _choose_folder(self, folder: object, thread_id: str | None) -> tuple[object, str]:
-        """The folder a job runs in and why: ``(name, folder_source)``.
+    def _folder_max_mode(self, name: object) -> str | None:
+        """A working folder's own highest mode; None for the workspace or a name that is not a folder."""
+        found = next((f for f in self.config.folders if f.name == name), None)
+        return found.max_mode if found else None
 
-        The ``folder`` argument wins (``argument``); a follow-up turn without one stays in its
-        thread's folder (``thread``); anything else gets the operator's default (``default``). A
-        follow-up that names a different folder than its thread is refused: a thread's turns share
-        one folder, so carried context and the review history never mix folders. Nothing is read
-        from the prompt. ``thread_id`` must already be a valid ID; an unknown or expired thread
-        raises thread_not_found or thread_expired.
+    def _folder_names(self) -> dict[str, str]:
+        """Every folder name a job may use (the workspace included), keyed by its case-folded form."""
+        return {n.casefold(): n for n in (cfg.WORKSPACE_FOLDER, *(f.name for f in self.config.folders))}
+
+    def _folder_roots(self) -> list[tuple[str, str]]:
+        """Every folder by name, once for each way its path may be written (long and 8.3 short forms)."""
+        folders = ((cfg.WORKSPACE_FOLDER, self.config.workspace), *((f.name, f.path) for f in self.config.folders))
+        return [(name, form) for name, path in folders for form in pathing.path_forms(path)]
+
+    def _choose_folder(
+        self, folder: object, thread_id: str | None, prompt: object = ""
+    ) -> tuple[object, str, list[str]]:
+        """The folder a job runs in, why, and warnings about folder tags: ``(name, folder_source, warnings)``.
+
+        The first rule that applies wins (docs/architecture/folder-routing-plan.md):
+
+        1. the ``folder`` argument (``argument``);
+        2. a ``#name`` tag in the prompt that names a folder (``prompt_tag``);
+        3. a follow-up turn stays in its thread's folder (``thread``);
+        4. the full path of a folder in the prompt (``prompt_path``);
+        5. the operator's default (``default``).
+
+        Rules 2 and 4 apply only with folder routing ``prompt`` (the default); with ``explicit`` a tag
+        that names another folder only adds a warning. Only the operator's folders can ever be chosen,
+        so the prompt selects among them and never widens access. Ambiguity is refused, never guessed:
+        two different tags or paths in two unrelated folders raise folder_ambiguous, and a tag that
+        disagrees with the argument raises folder_conflict. A follow-up whose argument or tag names
+        another folder than its thread raises thread_folder_mismatch: a thread's turns share one
+        folder, so carried context and the review history never mix folders. ``thread_id`` must
+        already be a valid ID; an unknown or expired thread raises thread_not_found or thread_expired.
         """
         thread_folder = None
         if thread_id is not None:
             with self._lock:
                 thread_folder = self._thread_folder(thread_id)
+        text = prompt if isinstance(prompt, str) else ""
+        names = self._folder_names()
+        tagged: list[str] = []  # folders the prompt tags, by their configured name
+        unknown: list[str] = []  # name-shaped tags that are no folder
+        for tag in folder_refs.tags(text):
+            name = names.get(tag.casefold())
+            if name is None:
+                unknown.append(tag)
+            elif name not in tagged:
+                tagged.append(name)
+        routing = self.config.folder_routing
+
+        if routing == "prompt" and len(tagged) > 1:
+            raise JobError(
+                f"The prompt tags more than one folder ({', '.join('#' + n for n in tagged)}). A job runs in "
+                "one folder: keep one tag, or pass folder=<name>.",
+                code="folder_ambiguous",
+            )
+        tag = tagged[0] if routing == "prompt" and tagged else None
         if folder is not None:
+            if tag is not None and isinstance(folder, str) and folder.casefold() != tag.casefold():
+                raise JobError(
+                    f"folder={folder!r} disagrees with #{tag} in the prompt. Use one of them, or make them "
+                    "name the same folder.",
+                    code="folder_conflict",
+                )
             if thread_folder is not None and isinstance(folder, str) and folder != thread_folder:
                 raise JobError(
                     f"This thread runs in folder {thread_folder!r}, so a follow-up cannot use {folder!r}. "
@@ -113,10 +165,56 @@ class PolicyMixin:
                     f"in {folder!r}.",
                     code="thread_folder_mismatch",
                 )
-            return folder, "argument"
-        if thread_folder is not None:
-            return thread_folder, "thread"
-        return self.config.default_folder, "default"
+            chosen, source = folder, "argument"
+        elif tag is not None:
+            if thread_folder is not None and tag != thread_folder:
+                raise JobError(
+                    f"This thread runs in folder {thread_folder!r}, so a follow-up cannot use #{tag}. Remove "
+                    f"the tag to continue in {thread_folder!r}, or omit thread_id to start a new thread in "
+                    f"{tag!r}.",
+                    code="thread_folder_mismatch",
+                )
+            chosen, source = tag, "prompt_tag"
+        elif thread_folder is not None:
+            chosen, source = thread_folder, "thread"
+        else:
+            route = folder_refs.path_route(text, folders=self._folder_roots()) if routing == "prompt" else None
+            if route is not None and route.folder is not None:
+                chosen, source = route.folder, "prompt_path"
+            elif route is not None and len(route.named) > 1:
+                raise JobError(
+                    f"The prompt names paths in more than one working folder ({', '.join(route.named)}). A job "
+                    "runs in one folder: put #name in the prompt or pass folder=<name>.",
+                    code="folder_ambiguous",
+                )
+            else:
+                chosen, source = self.config.default_folder, "default"
+        return chosen, source, self._tag_warnings(chosen, source, tagged, unknown, names)
+
+    def _tag_warnings(
+        self, chosen: object, source: str, tagged: list[str], unknown: list[str], names: dict[str, str]
+    ) -> list[str]:
+        """Warnings about tags that did not pick the folder: with explicit routing, a tag naming another
+        folder; on a job left in the default folder, an unknown tag that looks like a folder name (a typo
+        such as #nifyt). Other hashtags (#42, #todo) are ordinary text and stay quiet."""
+        known = ", ".join(names.values())
+        if self.config.folder_routing != "prompt":
+            return [
+                f"The prompt has #{name}, but this server takes the folder only from the folder argument, so "
+                f"the job runs in {chosen!r}. Pass folder={name!r} to run in {name!r}."
+                for name in tagged if name != chosen
+            ]
+        if source != "default":
+            return []
+        out = []
+        for tag in unknown:
+            close = difflib.get_close_matches(tag.casefold(), list(names), n=1, cutoff=0.75)
+            if close and not tag.isdigit():
+                out.append(
+                    f"The prompt has #{tag}, which is not a working folder here, so the job runs in the default "
+                    f"folder {chosen!r}. Did you mean #{names[close[0]]}? Folders: {known}."
+                )
+        return out
 
     def folders_available(self) -> list[dict[str, Any]]:
         """Each folder a job may run in, by name, with the highest mode a job may use there (the
@@ -137,11 +235,10 @@ class PolicyMixin:
         workdir = named.path if named else self.config.workspace
         refs = folder_refs.unreachable_paths(
             prompt,
-            reachable=(workdir, *data_dirs),
-            folders=((cfg.WORKSPACE_FOLDER, self.config.workspace),
-                     *((f.name, f.path) for f in self.config.folders)),
+            reachable=[form for path in (workdir, *data_dirs) for form in pathing.path_forms(path)],
+            folders=self._folder_roots(),
         )
-        return folder_refs.warning_texts(refs, folder)
+        return folder_refs.warning_texts(refs, folder, self.config.folder_routing)
 
     def _data_dirs(self, mode: str, provider) -> tuple[Path, ...]:
         """The data folders a job gets: all of them for a read_only job on a provider that can

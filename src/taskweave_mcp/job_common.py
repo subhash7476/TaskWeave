@@ -55,6 +55,8 @@ ERROR_CODES = frozenset({
     "unknown_provider",
     "unknown_folder",
     "thread_folder_mismatch",
+    "folder_ambiguous",
+    "folder_conflict",
     "unsupported_provider_option",
     "unsupported_attachment",
     "invalid_artifact_id",
