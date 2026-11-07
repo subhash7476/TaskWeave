@@ -2,9 +2,11 @@
 
 All notable changes to TaskWeave. Releases are published on the public TaskWeave releases page (https://github.com/subhash7476/taskweave-releases/releases); TaskWeave is not published to PyPI.
 
-## Unreleased
+## 0.3.0rc2 (2026-11-07)
 
-The first two parts of the folder routing plan (`docs/architecture/folder-routing-plan.md`): a client can always see where a job runs and which folders it could have used, and a prompt can pick the folder with a `#name` tag or a working folder's full path. In a real ChatGPT test, two jobs about a working folder ran in the workspace because ChatGPT put the folder's path, then its name, into the prompt instead of passing `folder`.
+Second release candidate for 0.3.0. It adds folder routing to `0.3.0rc1`: a prompt can pick its working folder with a `#name` tag or the folder's full path, every response says where a job runs, two jobs that write never share a folder, folder changes in the control center apply to the next job, and folder groups make every repository in a parent folder a working folder. Install it with `-Tag v0.3.0rc2` (`--tag v0.3.0rc2` on macOS and Linux), and refresh the TaskWeave connector in ChatGPT afterwards, because ChatGPT keeps the tool list it saw last.
+
+The design is in `docs/architecture/folder-routing-plan.md`. In a real ChatGPT test on 0.3.0rc1, two jobs about a working folder ran in the workspace because ChatGPT put the folder's path, then its name, into the prompt instead of passing `folder`.
 
 ### Added
 
