@@ -567,6 +567,7 @@ def create_control_app(
                 taskweave_exe=exe, workspace=env.get(ENV_WORKSPACE), jobs_dir=env.get(ENV_JOBS_DIR),
                 claude_bin=env.get(ENV_CLAUDE_BIN),
                 data_dirs=env.get("TASKWEAVE_DATA_DIRS"), folders=env.get("TASKWEAVE_FOLDERS"),
+                folder_groups=env.get("TASKWEAVE_FOLDER_GROUPS"),
                 max_permission_mode=values.get("max_permission_mode") or "read_only",
                 default_permission_mode=env.get("TASKWEAVE_DEFAULT_PERMISSION_MODE"),
                 default_folder=env.get("TASKWEAVE_DEFAULT_FOLDER"),

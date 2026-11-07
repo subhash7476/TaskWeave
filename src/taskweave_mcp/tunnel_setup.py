@@ -109,6 +109,7 @@ def launcher_text(
     claude_bin: str | None = None,
     data_dirs: str | None = None,
     folders: str | None = None,
+    folder_groups: str | None = None,
     max_permission_mode: str = "read_only",
     default_permission_mode: str | None = None,
     default_folder: str | None = None,
@@ -131,6 +132,7 @@ def launcher_text(
     taskweave_exe, workspace, jobs_dir = ascii_path(taskweave_exe), ascii_path(workspace), ascii_path(jobs_dir)
     claude_bin, config_path = ascii_path(claude_bin), ascii_path(config_path)
     data_dirs, folders = _ascii_path_list(data_dirs), _ascii_path_list(folders, named=True)
+    folder_groups = _ascii_path_list(folder_groups, named=True)
     exe = _batch_value("The taskweave command path", taskweave_exe)
     lines = [
         "@echo off",
@@ -163,6 +165,11 @@ def launcher_text(
             lines += [
                 "rem Named working folders, each as name|highest mode|path. A job picks one by name.",
                 f'set "TASKWEAVE_FOLDERS={_batch_value("The working folders", folders)}"',
+            ]
+        if folder_groups:
+            lines += [
+                "rem Folder groups, each as highest mode|all or git|parent folder. Each subfolder is a working folder.",
+                f'set "TASKWEAVE_FOLDER_GROUPS={_batch_value("The folder groups", folder_groups)}"',
             ]
         lines += [
             "rem Highest mode any caller may request. Keep read_only until you trust every caller.",
@@ -558,6 +565,7 @@ _DRIFT_FIELDS = (
     ("TASKWEAVE_WORKSPACE", "the workspace", "path", ""),
     ("TASKWEAVE_DATA_DIRS", "the read-only data folders", "paths", ""),
     ("TASKWEAVE_FOLDERS", "the working folders", "folders", ""),
+    ("TASKWEAVE_FOLDER_GROUPS", "the folder groups", "folders", ""),
     ("TASKWEAVE_MAX_PERMISSION_MODE", "the permission cap", "text", "read_only"),
     ("TASKWEAVE_DEFAULT_PERMISSION_MODE", "the default permission mode", "text", "read_only"),
     ("TASKWEAVE_DEFAULT_FOLDER", "the default working folder", "text", "workspace"),
@@ -566,8 +574,8 @@ _DRIFT_FIELDS = (
 
 
 # Folder settings a launcher that points at its profile (TASKWEAVE_FOLDER_SETTINGS=profile) takes from the profile.
-_LIVE_VARIABLES = {"TASKWEAVE_FOLDERS", "TASKWEAVE_DEFAULT_PERMISSION_MODE", "TASKWEAVE_DEFAULT_FOLDER",
-                   "TASKWEAVE_FOLDER_ROUTING"}
+_LIVE_VARIABLES = {"TASKWEAVE_FOLDERS", "TASKWEAVE_FOLDER_GROUPS", "TASKWEAVE_DEFAULT_PERMISSION_MODE",
+                   "TASKWEAVE_DEFAULT_FOLDER", "TASKWEAVE_FOLDER_ROUTING"}
 
 
 def launcher_settings(text: object) -> dict[str, str]:

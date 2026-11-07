@@ -444,7 +444,7 @@ function openUpload(job) {
 let settingsData = null, editing = null, draft = {}, fieldErrors = {}, notice = null, newName = "";
 const GROUPS = [
   ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "data_dirs", "jobs_dir", "claude_bin"]],
-  ["Working folders", "Applies to the next job when the server runs with this profile, as the Connect page's launcher does", ["folders", "folder_details", "default_folder", "default_permission_mode", "folder_routing", "show_folder_paths"]],
+  ["Working folders", "Applies to the next job when the server runs with this profile, as the Connect page's launcher does", ["folders", "folder_groups", "folder_details", "default_folder", "default_permission_mode", "folder_routing", "show_folder_paths"]],
   ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days"]],
   ["Providers", "Needs a restart of the tunnel client", ["providers", "provider"]],
   ["Claude Code: models and effort", "Applies to the next job, no restart", ["models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model"]],
@@ -524,6 +524,28 @@ function field(spec) {
         const del = el("button", {type: "button", text: "Remove", onclick: () => { rows.splice(i, 1); sync(); draw(); }});
         return el("div", {class: "checks", style: "gap:6px;margin-bottom:6px"}, name, mode, path, del);
       }), el("button", {type: "button", text: "+ Add folder", onclick: () => { rows.push({name: "", mode: "read_only", path: ""}); draw(); }}));
+    };
+    draw();
+    input = box;
+  } else if (spec.kind === "folder_groups") {
+    // One row per group: its highest mode, which subfolders count, and the parent folder. Stored as "mode|filter|path".
+    const rows = (value || []).map(s => { const [m, f, ...p] = s.split("|"); return {mode: m || "read_only", filter: f || "all", path: p.join("|")}; });
+    const modes = ["read_only", "read_write", "full_repository"];
+    const sync = () => set(rows.filter(r => r.path.trim()).map(r => [r.mode, r.filter, r.path.trim()].join("|")));
+    const box = el("div", {class: "folders"});
+    const draw = () => {
+      box.replaceChildren(...rows.map((r, i) => {
+        const path = el("input", {type: "text", placeholder: "C:\\path\\to\\repositories", "aria-label": "Parent folder"});
+        path.value = r.path; path.addEventListener("input", e => { r.path = e.target.value; sync(); });
+        const mode = el("select", {"aria-label": "Highest permission mode", onchange: e => { r.mode = e.target.value; sync(); }},
+          ...modes.map(o => el("option", {value: o, text: LABELS[o] || o})));
+        mode.value = r.mode;
+        const filter = el("select", {"aria-label": "Which subfolders", onchange: e => { r.filter = e.target.value; sync(); }},
+          el("option", {value: "all", text: "All subfolders"}), el("option", {value: "git", text: "Only git repositories"}));
+        filter.value = r.filter;
+        const del = el("button", {type: "button", text: "Remove", onclick: () => { rows.splice(i, 1); sync(); draw(); }});
+        return el("div", {class: "checks", style: "gap:6px;margin-bottom:6px"}, path, mode, filter, del);
+      }), el("button", {type: "button", text: "+ Add group", onclick: () => { rows.push({mode: "read_only", filter: "all", path: ""}); draw(); }}));
     };
     draw();
     input = box;

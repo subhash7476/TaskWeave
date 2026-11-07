@@ -69,6 +69,12 @@ ENV_DEFAULT_FOLDER = "TASKWEAVE_DEFAULT_FOLDER"
 # or "explicit" (only the folder argument, the thread and the default). See folder_refs.py.
 ENV_FOLDER_ROUTING = "TASKWEAVE_FOLDER_ROUTING"
 FOLDER_ROUTINGS = ("prompt", "explicit")
+# Parent folders whose immediate subfolders each become a working folder named after the subfolder, all with
+# the group's highest mode: "mode|filter|path" entries (filter "all", or "git" for subfolders that hold .git),
+# separated like PATH. New subfolders appear without a settings change (folder_groups.py).
+ENV_FOLDER_GROUPS = "TASKWEAVE_FOLDER_GROUPS"
+MAX_FOLDER_GROUPS = 10
+GROUP_FILTERS = ("all", "git")
 # Optional per folder: other names a #tag or the folder argument may use, and a short description for clients.
 # Entries are "name|alias,alias|description" separated by ";".
 ENV_FOLDER_DETAILS = "TASKWEAVE_FOLDER_DETAILS"
@@ -84,7 +90,7 @@ ENV_SHOW_FOLDER_PATHS = "TASKWEAVE_SHOW_FOLDER_PATHS"
 # writes "profile", so its copies are a fallback and a change in Settings needs no new launcher.
 ENV_FOLDER_SETTINGS = "TASKWEAVE_FOLDER_SETTINGS"
 FOLDER_SETTINGS_SOURCES = ("environment", "profile")
-LIVE_FOLDER_ENVS = (ENV_FOLDERS, ENV_FOLDER_DETAILS, ENV_DEFAULT_FOLDER, ENV_DEFAULT_PERMISSION_MODE,
+LIVE_FOLDER_ENVS = (ENV_FOLDERS, ENV_FOLDER_GROUPS, ENV_FOLDER_DETAILS, ENV_DEFAULT_FOLDER, ENV_DEFAULT_PERMISSION_MODE,
                     ENV_FOLDER_ROUTING, ENV_SHOW_FOLDER_PATHS)
 LEGACY_ENV_MAX_PERMISSION_MODE = "CLAUDE_BRIDGE_MAX_PERMISSION_MODE"  # deprecated
 ENV_MODEL_CLI_MAX_PERMISSION_MODE = "MODEL_CLI_MAX_PERMISSION_MODE"  # deprecated
@@ -149,7 +155,7 @@ _CLAUDE_SETTING_NAMES = {
 # Names introduced with multi-provider support have no CLAUDE_BRIDGE_ alias.
 _NO_LEGACY_NAMES = {
     ENV_PROVIDERS, ENV_DATA_DIRS, ENV_FOLDERS, ENV_DEFAULT_PERMISSION_MODE, ENV_DEFAULT_FOLDER, ENV_FOLDER_ROUTING,
-    ENV_FOLDER_DETAILS, ENV_SHOW_FOLDER_PATHS, ENV_FOLDER_SETTINGS,
+    ENV_FOLDER_DETAILS, ENV_SHOW_FOLDER_PATHS, ENV_FOLDER_SETTINGS, ENV_FOLDER_GROUPS,
     ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY, ENV_STREAM_OUTPUT, ENV_OPEN_UPLOAD_PAGE, ENV_UPLOAD_WAIT_SECONDS,
     ENV_DAILY_BUDGET_USD, ENV_MONTHLY_BUDGET_USD, ENV_TOOL_NAMES,
     _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"],
@@ -220,6 +226,16 @@ class NamedFolder:
     name: str
     path: Path
     max_mode: str
+    group: Path | None = None  # the folder group it was found in; None for a folder listed by name
+
+
+@dataclass(frozen=True)
+class FolderGroup:
+    """A parent folder whose immediate subfolders are working folders (folder_groups.py)."""
+
+    path: Path
+    max_mode: str
+    git_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -244,6 +260,8 @@ class Config:
     default_folder: str = WORKSPACE_FOLDER  # used when a job asks for no folder
     folder_routing: str = "prompt"  # FOLDER_ROUTINGS: may a #name tag or a folder path in the prompt pick it
     folder_details: Mapping[str, FolderDetail] = field(default_factory=dict)  # by folder name, workspace included
+    folder_groups: tuple[FolderGroup, ...] = ()  # their subfolders are in `folders` too, with `group` set
+    folder_notes: tuple[str, ...] = ()  # what expanding the groups skipped and why, for Health
     show_folder_paths: bool = False  # job responses list folder paths, not only names
     allow_web: bool = False
     desktop_notify: bool = False
@@ -732,7 +750,12 @@ def folder_settings(env: Mapping[str, str], workspace: Path, jobs_dir: Path, max
     """The live folder settings (``LIVE_FOLDER_ENVS``) as Config fields, checked as at startup. A running
     server re-reads them from its profile before each job (settings.reload_folders); the permission cap
     (``max_mode``) stays the one it started with, so a live edit can never raise a job above it."""
-    folders = _folders(env, workspace, jobs_dir, problems, warnings)
+    named = _folders(env, workspace, jobs_dir, problems, warnings)
+    groups = _folder_groups(env, jobs_dir, problems, warnings)
+    from . import folder_groups  # here, not at the top: folder_groups imports this module
+
+    found, notes = folder_groups.expand(groups, named, jobs_dir)
+    folders = named + found
     details = _folder_details(env, folders, problems, warnings)
     default_mode, default_folder = _defaults(env, max_mode, folders, problems, warnings)
     used_routing, raw_routing = _setting(env, ENV_FOLDER_ROUTING, problems, warnings)
@@ -741,10 +764,53 @@ def folder_settings(env: Mapping[str, str], workspace: Path, jobs_dir: Path, max
         problems.append(f"{used_routing} must be one of {', '.join(FOLDER_ROUTINGS)}, got {raw_routing!r}.")
         folder_routing = FOLDER_ROUTINGS[0]
     return {
-        "folders": folders, "folder_details": details, "default_folder": default_folder,
+        "folders": folders, "folder_groups": groups, "folder_notes": notes,
+        "folder_details": details, "default_folder": default_folder,
         "default_permission_mode": default_mode, "folder_routing": folder_routing,
         "show_folder_paths": _bool(env, ENV_SHOW_FOLDER_PATHS, False, problems, warnings),
     }
+
+
+def _folder_groups(env: Mapping[str, str], jobs_dir: Path, problems: list[str],
+                   warnings: list[str]) -> tuple[FolderGroup, ...]:
+    """The folder groups: ``mode|filter|path`` entries. Each path must exist, be absolute and not be inside
+    the jobs folder (a jobs folder inside a group is skipped when the group is expanded)."""
+    name, raw = _setting(env, ENV_FOLDER_GROUPS, problems, warnings, sensitive=True)
+    if raw is None:
+        return ()
+    out: list[FolderGroup] = []
+    for entry in (e.strip() for e in raw.split(os.pathsep)):
+        if not entry:
+            continue
+        parts = [p.strip() for p in entry.split("|", 2)]
+        if len(parts) != 3:
+            problems.append(f"{name}: each entry must be mode|filter|path; got {entry!r}.")
+            continue
+        mode, kind, location = parts
+        if mode not in MODES:
+            problems.append(f"{name}: group {location!r} has mode {mode!r}; use one of {', '.join(MODES)}.")
+            continue
+        if kind not in GROUP_FILTERS:
+            problems.append(f"{name}: group {location!r} has filter {kind!r}; use one of {', '.join(GROUP_FILTERS)}.")
+            continue
+        path = Path(location).expanduser()
+        if not path.is_absolute():
+            problems.append(f"{name}: group {location!r} must be an absolute path.")
+            continue
+        if not path.is_dir():
+            problems.append(f"{name}: group {location!r} does not exist or is not a directory.")
+            continue
+        path = path.resolve()
+        if _is_within(path, jobs_dir):
+            problems.append(f"{name}: group {location!r} is inside {ENV_JOBS_DIR} ({jobs_dir}).")
+            continue
+        if any(g.path == path for g in out):
+            problems.append(f"{name}: group {location!r} is listed twice.")
+            continue
+        out.append(FolderGroup(path, mode, kind == "git"))
+    if len(out) > MAX_FOLDER_GROUPS:
+        problems.append(f"{name}: {len(out)} groups listed; at most {MAX_FOLDER_GROUPS} are allowed.")
+    return tuple(out)
 
 
 def _folders(env: Mapping[str, str], workspace: Path, jobs_dir: Path, problems: list[str],

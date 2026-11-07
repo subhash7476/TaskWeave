@@ -8,17 +8,20 @@ from __future__ import annotations
 import dataclasses
 import difflib
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from . import config as cfg
-from . import folder_refs, pathing, permissions, settings
+from . import folder_groups, folder_refs, pathing, permissions, settings
 from .config import EFFORTS
 from .job_common import (
     JobError,
     log,
 )
+
+GROUP_RESCAN_SECONDS = 2.0  # how often status polls and the queue look at the folder groups again
 
 
 class PolicyMixin:
@@ -90,6 +93,7 @@ class PolicyMixin:
         restart. A broken edit keeps the last good values (and is logged and reported in Health); the
         permission cap, workspace and jobs folder stay as the server started, so nothing here can widen a
         job beyond them. Does nothing for a server started without a profile."""
+        self._rescan_groups()
         if self.config.settings_path is None or not self.config.profile:
             return
         with self._folder_lock:
@@ -105,6 +109,22 @@ class PolicyMixin:
             elif values is not None:
                 self._folder_problem = None
                 self.config = dataclasses.replace(self.config, **values)
+
+    def _rescan_groups(self, force: bool = False) -> None:
+        """List the folder groups again, so a subfolder added or removed since the last look counts for the
+        next job without a settings change. At most every GROUP_RESCAN_SECONDS unless ``force`` (submit)."""
+        if not self.config.folder_groups:
+            return
+        now = time.monotonic()
+        with self._folder_lock:
+            if not force and now - getattr(self, "_groups_scanned", float("-inf")) < GROUP_RESCAN_SECONDS:
+                return
+            self._groups_scanned = now
+            config = self.config
+            named = tuple(f for f in config.folders if f.group is None)
+            found, notes = folder_groups.expand(config.folder_groups, named, config.jobs_dir)
+            if named + found != config.folders or notes != config.folder_notes:
+                self.config = dataclasses.replace(config, folders=named + found, folder_notes=notes)
 
     def _settings_report(self) -> dict[str, Any]:
         """For the heartbeat: which settings file this server reads, when that file was last changed as the

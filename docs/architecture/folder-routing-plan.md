@@ -2,9 +2,9 @@
 
 **Status:** approved by the owner on 2026-11-07, with one change: the folder tag is `#name`, not `@name`,
 because `@` in the ChatGPT composer calls an app or GPT. See "Decisions" at the end.
-PR 1 (folder visibility) is merged (#42). PR 2 (prompt routing, #43), PR 3 (one writing job per folder, #44)
-and PR 4 (live registry and control center, on `feature/folder-live-registry`) are implemented as stacked pull
-requests.
+PR 1 (folder visibility) is merged (#42). PR 2 (prompt routing, #43), PR 3 (one writing job per folder, #44),
+PR 4 (live registry and control center, #45) and PR 5 (folder groups, on `feature/folder-groups`) are
+implemented as stacked pull requests.
 
 ## Problem
 
@@ -136,6 +136,10 @@ appear without any settings change.
 - Names that collide with a named folder must be resolved: the named folder wins, and Health shows a
   warning.
 - Optional per-group filter: only subfolders that contain `.git`.
+- As built: entries are `mode|filter|path` (`TASKWEAVE_FOLDER_GROUPS`, separated like `PATH`). Links and
+  junctions inside a group are skipped too, since only the parent was approved. At most 10 groups and 200
+  subfolders per group. A group's subfolders are listed again before each job, so a new repository counts
+  at once.
 
 This is what makes "more than one repo" a one-time setup instead of a per-repo chore.
 
