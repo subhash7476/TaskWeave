@@ -2,7 +2,8 @@
 
 **Status:** approved by the owner on 2026-11-07, with one change: the folder tag is `#name`, not `@name`,
 because `@` in the ChatGPT composer calls an app or GPT. See "Decisions" at the end.
-PR 1 (folder visibility) is merged (#42). PR 2 (prompt routing) is implemented on `feature/folder-prompt-routing`.
+PR 1 (folder visibility) is merged (#42). PR 2 (prompt routing, #43) and PR 3 (one writing job per folder,
+on `feature/folder-writer-lock`) are implemented as stacked pull requests.
 
 ## Problem
 
@@ -160,7 +161,8 @@ This is what makes "more than one repo" a one-time setup instead of a per-repo c
 - New rule: at most one **writing** job (`read_write` or `full_repository`) per folder at a time.
   `read_only` jobs may run alongside it.
 - The queue starts the first queued job whose folder is free, so a busy folder never blocks the others.
-- `check_task` on a waiting job says why: "queued: folder alpha is in use by job …".
+- `check_task` on a waiting job says why, in `queued_reason`: which job holds the folder, or that every
+  job slot is in use. A folder nested in another counts as the same folder for this rule.
 - Optional later: a per-folder concurrency limit.
 
 ### 7. Control center

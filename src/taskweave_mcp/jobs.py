@@ -261,15 +261,29 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         """Slots in use, including jobs whose launch is in progress (call under _lock)."""
         return sum(1 for m in self._jobs.values() if m["status"] == RUNNING) + len(self._starting)
 
+    def _next_startable(self) -> str | None:
+        """The first queued job that may start now (call under _lock): in queue order, skipping a job that
+        would write in a folder another writing job is using, so a busy folder never holds up the others.
+        Entries that are no longer queued (cancelled meanwhile) are dropped on the way."""
+        for job_id in list(self._queue):
+            if self._jobs.get(job_id, {}).get("status") != QUEUED:
+                self._queue.remove(job_id)
+                continue
+            if self._writer_in_the_way(job_id) is None:
+                return job_id
+        return None
+
     def _dispatch(self) -> None:
-        """Start queued jobs up to the concurrency limit; slow launches run outside the lock."""
+        """Start queued jobs up to the concurrency limit, at most one writing job per folder; slow launches
+        run outside the lock."""
         while True:
             with self._lock:
                 if not self._queue or self._capacity_used() >= self.config.max_concurrent:
                     return
-                job_id = self._queue.popleft()
-                if self._jobs.get(job_id, {}).get("status") != QUEUED:
-                    continue
+                job_id = self._next_startable()
+                if job_id is None:
+                    return
+                self._queue.remove(job_id)
                 self._starting.add(job_id)
             try:
                 self._launch(job_id)
@@ -584,8 +598,10 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         with self._lock:
             meta = dict(self._meta(job_id))
             position = None
+            queued_reason = None
             if meta["status"] == QUEUED and job_id in self._queue:
                 position = list(self._queue).index(job_id) + 1
+                queued_reason = self._queued_reason(job_id)
         # File sizes are deliberately read without the lock: a status poll must stay fast
         # while a process tree is being terminated or a report is being written.
         stdout_bytes = self._size(self._file(job_id, "stdout.txt"))
@@ -595,6 +611,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             "error_code": meta.get("error_code", _public_error_code(meta.get("reason"))),
             "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
             "permission_mode": meta.get("permission_mode"), "queue_position": position,
+            **({"queued_reason": queued_reason} if queued_reason else {}),
             **self._folder_fields(meta), "folders_available": self.folders_available(),
             "provider": self._job_provider(meta), "model": self._job_model(meta),
             "effort": meta.get("effort"),
