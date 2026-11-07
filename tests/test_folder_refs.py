@@ -1,0 +1,111 @@
+"""Absolute paths a prompt names that its job cannot reach (folder_refs.py).
+
+Pure text checks: nothing here touches the disk, so Windows and POSIX forms are tested on every system
+by passing ``windows=`` explicitly. The example paths are made up.
+"""
+
+import pytest
+
+from taskweave_mcp.folder_refs import MAX_REFS, PathRef, normalise, unreachable_paths, warning_texts
+
+WS = r"E:\Work\TaskWeaveWorkspace"
+FOLDERS = [("workspace", WS), ("market", r"e:\Data\NSE"), ("alpha", r"E:\Repos\Alpha"),
+           ("spaced", r"E:\My Repo")]
+
+
+def win(prompt, reachable=(WS,), folders=FOLDERS):
+    return unreachable_paths(prompt, reachable=reachable, folders=folders, windows=True)
+
+
+def posix(prompt, reachable=("/home/me/ws",), folders=(("workspace", "/home/me/ws"), ("data", "/srv/data"))):
+    return unreachable_paths(prompt, reachable=reachable, folders=folders, windows=False)
+
+
+def test_a_path_in_another_working_folder_names_that_folder():
+    refs = win(r"Perform a read-only check of the exact Windows path E:\Data\NSE from this job.")
+    assert refs == [PathRef(r"E:\Data\NSE", "market")]
+
+
+def test_case_slashes_and_the_drive_letter_do_not_matter_on_windows():
+    assert win("look at e:/repos/alpha/src/x.py") == [PathRef("e:/repos/alpha/src/x.py", "alpha")]
+    assert win(r"look at E:\DATA\nse\a.csv") == [PathRef(r"E:\DATA\nse\a.csv", "market")]
+
+
+def test_paths_the_job_can_reach_are_not_reported():
+    assert win(rf"Read {WS}\notes.txt and {WS.lower()}\b.md") == []
+    assert win(r"Read E:\Data\NSE\x.csv", reachable=(WS, r"E:\Data\NSE")) == []  # a data folder
+
+
+def test_a_path_outside_every_folder_is_reported_without_a_folder():
+    assert win(r"open F:\Other\thing.txt please") == [PathRef(r"F:\Other\thing.txt", None)]
+
+
+def test_a_sibling_with_a_longer_name_is_not_inside_the_folder():
+    assert win(r"compare E:\Data\NSEX and E:\Data\NSE.txt") == [
+        PathRef(r"E:\Data\NSEX", None), PathRef(r"E:\Data\NSE.txt", None)]
+
+
+def test_sentence_punctuation_after_a_folder_path_still_counts():
+    assert win(r"Is it E:\Data\NSE? Or (E:\Repos\Alpha).") == [
+        PathRef(r"E:\Data\NSE", "market"), PathRef(r"E:\Repos\Alpha", "alpha")]
+
+
+def test_a_folder_path_with_spaces_is_matched_and_shown_whole():
+    assert win(r"list E:\My Repo\src now") == [PathRef(r"E:\My Repo\src", "spaced")]
+
+
+def test_the_same_path_twice_is_reported_once():
+    assert win(r"E:\Data\NSE and again e:\data\nse.") == [PathRef(r"E:\Data\NSE", "market")]
+
+
+def test_unc_paths_are_found():
+    assert win("read \\\\server\\share\\x.txt") == [PathRef("\\\\server\\share\\x.txt", None)]
+
+
+def test_urls_words_and_fractions_are_not_paths():
+    assert win("see https://example.com/a/b, file:///C:/x, and/or 1/2, C# or #42") == []
+    assert posix("see https://example.com/a/b and and/or 1/2") == []
+
+
+def test_posix_paths_on_posix():
+    assert posix("look in /srv/data/x.csv and /etc/hosts and /home/me/ws/a") == [
+        PathRef("/srv/data/x.csv", "data"), PathRef("/etc/hosts", None)]
+
+
+def test_posix_style_paths_are_ignored_on_windows():
+    assert win("look in /srv/data/x.csv") == []
+
+
+def test_nested_folders_name_the_innermost():
+    folders = [("outer", r"E:\Repos"), ("inner", r"E:\Repos\Alpha")]
+    assert win(r"E:\Repos\Alpha\x", folders=folders) == [PathRef(r"E:\Repos\Alpha\x", "inner")]
+
+
+def test_relative_folders_never_match():
+    assert win(r"E:\x", reachable=(".",), folders=[("workspace", ".")]) == [PathRef(r"E:\x", None)]
+
+
+def test_a_drive_root_folder_holds_everything_on_its_drive():
+    assert win(r"E:\anything", reachable=("E:\\",)) == []
+
+
+def test_at_most_a_few_refs_and_long_paths_are_shortened():
+    refs = win(" ".join(rf"F:\p{i}" for i in range(20)))
+    assert len(refs) == MAX_REFS
+    long = win("F:\\" + "a" * 500)[0].text
+    assert len(long) <= 160 and long.endswith("...")
+
+
+@pytest.mark.parametrize("windows, text, expected", [
+    (True, r"E:/Data\NSE", r"e:\data\nse"),
+    (False, "/Srv/Data", "/Srv/Data"),
+])
+def test_normalise(windows, text, expected):
+    assert normalise(text, windows=windows) == expected
+
+
+def test_warning_texts_say_what_to_do():
+    texts = warning_texts([PathRef(r"E:\Data\NSE", "market"), PathRef(r"F:\x", None)], "workspace")
+    assert "folder='market'" in texts[0] and "runs in 'workspace'" in texts[0]
+    assert "does not change the folder" in texts[0]
+    assert "control center" in texts[1] and "outside this job's folder 'workspace'" in texts[1]

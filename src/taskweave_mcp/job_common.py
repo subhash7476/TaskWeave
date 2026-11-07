@@ -53,6 +53,8 @@ ERROR_CODES = frozenset({
     "invalid_effort",
     "cost_cap_not_enforceable",
     "unknown_provider",
+    "unknown_folder",
+    "thread_folder_mismatch",
     "unsupported_provider_option",
     "unsupported_attachment",
     "invalid_artifact_id",

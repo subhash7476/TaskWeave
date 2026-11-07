@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config as cfg
-from . import permissions, settings
+from . import folder_refs, permissions, settings
 from .config import EFFORTS
 from .job_common import (
     JobError,
@@ -84,6 +84,64 @@ class PolicyMixin:
                 code="permission_mode_rejected",
             ) from None
         return found
+
+    @staticmethod
+    def _job_folder(meta: dict[str, Any]) -> str:
+        """The folder a job runs in. Jobs from before folders were always recorded ran in the workspace."""
+        value = meta.get("folder")
+        return value if isinstance(value, str) and value else cfg.WORKSPACE_FOLDER
+
+    def _choose_folder(self, folder: object, thread_id: str | None) -> tuple[object, str]:
+        """The folder a job runs in and why: ``(name, folder_source)``.
+
+        The ``folder`` argument wins (``argument``); a follow-up turn without one stays in its
+        thread's folder (``thread``); anything else gets the operator's default (``default``). A
+        follow-up that names a different folder than its thread is refused: a thread's turns share
+        one folder, so carried context and the review history never mix folders. Nothing is read
+        from the prompt. ``thread_id`` must already be a valid ID; an unknown or expired thread
+        raises thread_not_found or thread_expired.
+        """
+        thread_folder = None
+        if thread_id is not None:
+            with self._lock:
+                thread_folder = self._thread_folder(thread_id)
+        if folder is not None:
+            if thread_folder is not None and isinstance(folder, str) and folder != thread_folder:
+                raise JobError(
+                    f"This thread runs in folder {thread_folder!r}, so a follow-up cannot use {folder!r}. "
+                    f"Omit folder to continue in {thread_folder!r}, or omit thread_id to start a new thread "
+                    f"in {folder!r}.",
+                    code="thread_folder_mismatch",
+                )
+            return folder, "argument"
+        if thread_folder is not None:
+            return thread_folder, "thread"
+        return self.config.default_folder, "default"
+
+    def folders_available(self) -> list[dict[str, Any]]:
+        """Each folder a job may run in, by name, with the highest mode a job may use there (the
+        folder's own limit and the server's cap). Never a path."""
+        cap = self.config.max_permission_mode
+        return [
+            {"name": cfg.WORKSPACE_FOLDER, "max_permission_mode": cap},
+            *({"name": f.name, "max_permission_mode": min(f.max_mode, cap, key=permissions.mode_rank)}
+              for f in self.config.folders),
+        ]
+
+    def _folder_warnings(
+        self, prompt: str, named: cfg.NamedFolder | None, data_dirs: tuple[Path, ...]
+    ) -> list[str]:
+        """Warnings for absolute paths in the prompt that this job cannot reach (folder_refs.py).
+        The prompt is only read as text; no path in it is ever opened."""
+        folder = named.name if named else cfg.WORKSPACE_FOLDER
+        workdir = named.path if named else self.config.workspace
+        refs = folder_refs.unreachable_paths(
+            prompt,
+            reachable=(workdir, *data_dirs),
+            folders=((cfg.WORKSPACE_FOLDER, self.config.workspace),
+                     *((f.name, f.path) for f in self.config.folders)),
+        )
+        return folder_refs.warning_texts(refs, folder)
 
     def _data_dirs(self, mode: str, provider) -> tuple[Path, ...]:
         """The data folders a job gets: all of them for a read_only job on a provider that can

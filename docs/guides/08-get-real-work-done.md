@@ -30,7 +30,9 @@ Learn the habits that make a TaskWeave job useful: choosing a permission mode, w
 
 5. Start the job and note the job ID and thread ID. Ask the client to check the job until it is no longer `queued` or `running`. A job has a timeout; when it times out, the process tree is stopped and the partial output is kept.
 
-6. Use threads for follow-ups. Pass the same `thread_id` from the first job. Each job still starts a fresh Claude session, so repeat any context the follow-up needs. See [Threads](../../README.md#threads).
+6. Use threads for follow-ups. Pass the same `thread_id` from the first job. Each job still starts a fresh Claude session, so repeat any context the follow-up needs. A follow-up stays in its thread's folder; for another folder, start a new thread. See [Threads](../../README.md#threads).
+
+   To work in one of the operator's working folders, ask for it by name, for example: "Start a read-only TaskWeave task in folder `nifty`: list the files in this folder." Writing the folder's name or path inside the prompt does not move the job there. Every response says which `folder` the job runs in, and its `warnings` say when the prompt names a path the job cannot reach. See [Working folders](../../README.md#working-folders).
 
 7. Ask for files back when a report is not enough. A job can return a CSV, a patch or another small file as an artifact. TaskWeave saves them in the job's `reply-artifacts` folder, numbered in order (`01.csv`, `02.md`, ...); the listing keeps the name Claude gave each file. The control center and `list_task_artifacts` show them; `get_task_artifact` fetches the content. See [Artifacts and attachments](../../README.md#artifacts-and-attachments).
 
@@ -104,6 +106,8 @@ Learn the habits that make a TaskWeave job useful: choosing a permission mode, w
 | The job changes files in a read-only task | Stop and report it. `read_only` should not write to the workspace; the report is the only output. |
 | The job runs too long | Give a smaller prompt or a narrower folder; the timeout is a limit, not a target. |
 | A follow-up has no context | Repeat the context; each job starts a fresh Claude session. Pass the `thread_id` to group the turns. |
+| The report says a path is "outside" the working directory | The job ran in another folder (the response's `folder` says which). Ask for the working folder by name, not by path. If the client never sends a folder, refresh the connector so it sees the current tools, or make that folder the operator's *Default working folder*. |
+| `thread_folder_mismatch` | A thread stays in one folder. Start a new thread (leave out `thread_id`) for the other folder. |
 | An artifact is missing | Ask for a small file and name the format; very large files are refused or returned as a reference. |
 | The upload page does not open | Start `taskweave-control` yourself; every control center page shows a banner for each job waiting for files. TaskWeave does not open a page when one is already open, inside a container, in a Linux session without a display, or with `TASKWEAVE_OPEN_UPLOAD_PAGE=false`. |
 | The upload is refused | Check the file type and the limits shown in the dialog (10 files, 10 MiB each, 25 MiB in all by default). A job takes one upload; for more files, start a new task. |

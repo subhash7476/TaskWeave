@@ -26,6 +26,18 @@ def _watch_url(base: str | None, job_id: str) -> str | None:
     return f"{base.rstrip('/')}/#{job_id}"
 
 
+def folder_summary(manager: JobManager) -> str:
+    """This server's working folders for the start_task description, by name with the highest mode
+    each allows, for example ``"workspace" (up to read_only), "nifty" (up to read_only)``. Never a path.
+
+    Built when the server starts, like the folder list itself: a folder added later reaches the
+    description after a restart (and after the client reloads its tool list). Every job response
+    carries the current list in ``folders_available``."""
+    return ", ".join(
+        f'"{f["name"]}" (up to {f["max_permission_mode"]})' for f in manager.folders_available()
+    )
+
+
 def _respond(fn: Callable[[], Any]) -> str:
     try:
         return json.dumps(fn(), ensure_ascii=False)
@@ -71,12 +83,19 @@ read the operator's data folders, if any; the response's "data_folders" names th
 tracked files with git. The server operator sets the highest mode it will accept;
 a request above it is rejected before any job starts.
 
-folder names the working folder the job runs in. Omit it for the operator's default
-folder (usually the server's workspace; pass "workspace" to force that).
-list_providers shows each available folder under
-"job_choices" > "folders", with the highest permission_mode that folder allows;
-a mode above it is rejected before any job starts. You choose a folder by name; a
-path is never accepted. The response's "folder" says where the job runs.
+folder names the working folder the job runs in: {folders}.
+Pass the folder's name whenever the user's task is about one of these folders, even
+if the user only mentions it in passing: naming a folder or a path in the prompt
+does NOT change where the job runs, and a job cannot reach a path outside its
+folder. Omit folder for the operator's default ({default_folder}); a follow-up turn
+(with thread_id) stays in its thread's folder, and naming a different folder there
+is rejected with error_code thread_folder_mismatch, so start a new thread instead.
+You choose a folder by name; a path is never accepted. The response's "folder" and
+"folder_source" (argument, thread or default) say where the job runs and why,
+"folders_available" lists every folder with the highest permission_mode it allows
+(a mode above it is rejected before any job starts), and "warnings" flags an
+absolute path in the prompt that the job cannot reach, naming the folder that holds
+it when there is one.
 
 provider defaults to the configured provider (Claude in this release).
 model (for example "claude-sonnet-5-5" or "claude-opus-5-5") and effort ("low",
@@ -111,8 +130,8 @@ DESCRIPTIONS = {
     "get_task_artifact": "Return a small text or base64 artifact within the configured inline limit.\n\n"
                          "Larger artifacts return metadata and too_large=true instead of a binary blob.\n"
                          'encoding is "auto", "text", or "base64".',
-    "list_providers": "Discover configured providers, their capabilities, and the models and effort levels a job "
-                      "may choose.",
+    "list_providers": "Discover configured providers, their capabilities, and the models, effort levels and "
+                      "working folders a job may choose.",
 }
 OLDER_NAME_DESCRIPTION = (
     "Older name of {new}, kept so existing setups keep working. Same arguments and same result; "
@@ -210,7 +229,8 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
     }
     task_name_of = {older: task for task, older in tool_names.OLDER_NAME.items()}
     refs = {"check": name("check_task"), "get": name("get_task_result"),
-            "get_artifact": name("get_task_artifact")}
+            "get_artifact": name("get_task_artifact"),
+            "folders": folder_summary(manager), "default_folder": manager.config.default_folder}
     for registered in tool_names.names_for(choice):
         task_name = task_name_of.get(registered, registered)
         if registered == name(task_name):
