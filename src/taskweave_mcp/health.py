@@ -273,7 +273,12 @@ def _folders_check(problems: list[str], config: cfg.Config | None) -> dict[str, 
         items = f"{count} item{'s' if count != 1 else ''}"
         details.append(f"{folder.name}: {folder.path} (up to {folder.max_mode}, {items})")
     n = len(folders)
-    return _check("folders", title, OK, f"{n} folder{'s' if n != 1 else ''}, chosen by name per job.", details)
+    hint = None
+    if config is not None and config.max_concurrent < 2:
+        hint = ("Jobs at a time is 1, so a job in one folder waits for a job in another. Raise it to run jobs in "
+                "different folders side by side; two jobs that write never share a folder.")
+    return _check("folders", title, OK, f"{n} folder{'s' if n != 1 else ''}, chosen by name per job.", details,
+                  hint)
 
 
 def _jobs_dir_check(problems: list[str], jobs_dir: Path | None) -> dict[str, Any]:

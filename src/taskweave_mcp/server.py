@@ -147,7 +147,8 @@ as failed with reason upload_timeout.
 DESCRIPTIONS = {
     "start_task": START_DESCRIPTION,
     "check_task": "Report the status of a job: waiting_for_files, queued, running, completed, failed, timed_out "
-                  "or cancelled.",
+                  "or cancelled. A queued job's queued_reason says why it is waiting (for example, another job "
+                  "that can write is using its folder).",
     "get_task_result": "Return the report, stderr, return code and metadata of a job. Works after failure or timeout.",
     "cancel_task": "Cancel a waiting, queued or running job. A running job's whole process tree is terminated.",
     "list_tasks": "List known jobs (newest first) with their status, thread and timestamps.\n\n"

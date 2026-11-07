@@ -6,6 +6,7 @@ they did when they lived in that class, and nothing else creates this class."""
 from __future__ import annotations
 
 import difflib
+import os
 from pathlib import Path
 from typing import Any
 
@@ -215,6 +216,64 @@ class PolicyMixin:
                     f"folder {chosen!r}. Did you mean #{names[close[0]]}? Folders: {known}."
                 )
         return out
+
+    def _job_root(self, meta: dict[str, Any]) -> str | None:
+        """The folder a job runs in, as normalised path text for overlap checks, or None for a folder
+        this server no longer has (such a job fails when it launches)."""
+        name = self._job_folder(meta)
+        if name == cfg.WORKSPACE_FOLDER:
+            path = self.config.workspace
+        else:
+            found = next((f for f in self.config.folders if f.name == name), None)
+            if found is None:
+                return None
+            path = found.path
+        return os.path.normcase(os.path.normpath(str(path)))
+
+    @staticmethod
+    def _overlap(a: str, b: str) -> bool:
+        """Whether two normalised folders are the same or one holds the other."""
+        return a == b or a.startswith(b.rstrip(os.sep) + os.sep) or b.startswith(a.rstrip(os.sep) + os.sep)
+
+    def _writes(self, meta: dict[str, Any]) -> bool:
+        try:
+            return self._job_mode(meta) != permissions.READ_ONLY
+        except permissions.ModeError:
+            return False  # an unknown mode fails at launch and never runs
+
+    def _writer_in_the_way(self, job_id: str) -> str | None:
+        """Another running or starting job that can write in this queued job's folder, when this job can
+        write too (call under the lock). At most one writing job uses a folder at a time, a folder nested
+        in another counting as the same; read_only jobs never wait for a folder and never hold one."""
+        meta = self._jobs[job_id]
+        if not self._writes(meta):
+            return None
+        root = self._job_root(meta)
+        if root is None:
+            return None
+        for other_id in sorted({*self._running_ids(), *self._starting} - {job_id}):
+            other = self._jobs.get(other_id)
+            if other is None or not self._writes(other):
+                continue
+            other_root = self._job_root(other)
+            if other_root is not None and self._overlap(root, other_root):
+                return other_id
+        return None
+
+    def _queued_reason(self, job_id: str) -> str | None:
+        """Why a queued job has not started, in a sentence for check_task (call under the lock)."""
+        blocker = self._writer_in_the_way(job_id)
+        if blocker is not None:
+            mine, theirs = self._job_folder(self._jobs[job_id]), self._job_folder(self._jobs[blocker])
+            where = f"folder {mine!r}" if mine == theirs else f"folder {theirs!r}, which overlaps folder {mine!r}"
+            return (f"Job {blocker} can write in {where}, and only one job that writes may use a folder at a "
+                    "time. This job starts when that job finishes.")
+        if self._capacity_used() >= self.config.max_concurrent:
+            n = self.config.max_concurrent
+            if n == 1:
+                return "One job runs at a time here and one is running. This job starts when it finishes."
+            return f"All {n} job slots are in use. This job starts when one is free."
+        return None
 
     def folders_available(self) -> list[dict[str, Any]]:
         """Each folder a job may run in, by name, with the highest mode a job may use there (the
