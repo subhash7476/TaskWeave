@@ -336,6 +336,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         # What the client did not choose comes from the operator's settings (default mode and folder);
         # the folder may also come from a #name tag or a folder path in the prompt, and a follow-up turn
         # stays in its thread's folder (job_policy._choose_folder).
+        self._rescan_groups(force=True)  # a repository cloned into a folder group a moment ago counts
         self._refresh_folders()  # a folder added or changed in the profile applies to this job
         mode_chosen = permission_mode is not None
         if permission_mode is None:

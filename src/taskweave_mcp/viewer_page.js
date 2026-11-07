@@ -136,12 +136,15 @@ function chatgptInstructions(values) {
   for (const line of values.folder_details || []) { const [n, a, d] = line.split("|"); details[(n || "").trim().toLowerCase()] = {aliases: (a || "").trim(), description: (d || "").trim()}; }
   const folders = [["workspace", values.max_permission_mode || "read_only"],
     ...(values.folders || []).map(s => { const [n, m] = s.split("|"); return [n.trim(), modes[Math.min(modes.indexOf(m), cap)] || "read_only"]; })];
-  if (folders.length < 2) return "";
+  const groups = (values.folder_groups || []).length;
+  if (folders.length < 2 && !groups) return "";
+  const example = folders.length > 1 ? folders[1][0] : "name";
   const listed = folders.map(([n, m]) => { const d = details[n.toLowerCase()]; return `#${n} (${words[m]}${d && d.description ? ": " + d.description : ""})`; });
   const routing = values.folder_routing === "explicit"
-    ? "When you start a TaskWeave task about one of them, pass its name as the folder argument (for example folder=\"" + folders[1][0] + "\")."
-    : "When you start a TaskWeave task about one of them, put its #name at the start of the prompt (for example #" + folders[1][0] + ").";
-  return `TaskWeave folders: ${listed.join(", ")}. ${routing} Without one, tasks run in #${values.default_folder || "workspace"}. Start a new task, not a follow-up, to switch folders.`;
+    ? "When you start a TaskWeave task about one of them, pass its name as the folder argument (for example folder=\"" + example + "\")."
+    : "When you start a TaskWeave task about one of them, put its #name at the start of the prompt (for example #" + example + ").";
+  const grouped = groups ? " Every repository in my TaskWeave folder groups is a folder too, named after its folder." : "";
+  return `TaskWeave folders: ${listed.join(", ")}.${grouped} ${routing} Without one, tasks run in #${values.default_folder || "workspace"}. Start a new task, not a follow-up, to switch folders.`;
 }
 function textBody(key, text, placeholder) {
   if (!text) return el("div", {class:"body placeholder", text: placeholder});
@@ -444,7 +447,7 @@ function openUpload(job) {
 let settingsData = null, editing = null, draft = {}, fieldErrors = {}, notice = null, newName = "";
 const GROUPS = [
   ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "data_dirs", "jobs_dir", "claude_bin"]],
-  ["Working folders", "Applies to the next job when the server runs with this profile, as the Connect page's launcher does", ["folders", "folder_details", "default_folder", "default_permission_mode", "folder_routing", "show_folder_paths"]],
+  ["Working folders", "Applies to the next job when the server runs with this profile, as the Connect page's launcher does", ["folders", "folder_groups", "folder_details", "default_folder", "default_permission_mode", "folder_routing", "show_folder_paths"]],
   ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days"]],
   ["Providers", "Needs a restart of the tunnel client", ["providers", "provider"]],
   ["Claude Code: models and effort", "Applies to the next job, no restart", ["models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model"]],
@@ -524,6 +527,28 @@ function field(spec) {
         const del = el("button", {type: "button", text: "Remove", onclick: () => { rows.splice(i, 1); sync(); draw(); }});
         return el("div", {class: "checks", style: "gap:6px;margin-bottom:6px"}, name, mode, path, del);
       }), el("button", {type: "button", text: "+ Add folder", onclick: () => { rows.push({name: "", mode: "read_only", path: ""}); draw(); }}));
+    };
+    draw();
+    input = box;
+  } else if (spec.kind === "folder_groups") {
+    // One row per group: its highest mode, which subfolders count, and the parent folder. Stored as "mode|filter|path".
+    const rows = (value || []).map(s => { const [m, f, ...p] = s.split("|"); return {mode: m || "read_only", filter: f || "all", path: p.join("|")}; });
+    const modes = ["read_only", "read_write", "full_repository"];
+    const sync = () => set(rows.filter(r => r.path.trim()).map(r => [r.mode, r.filter, r.path.trim()].join("|")));
+    const box = el("div", {class: "folders"});
+    const draw = () => {
+      box.replaceChildren(...rows.map((r, i) => {
+        const path = el("input", {type: "text", placeholder: "C:\\path\\to\\repositories", "aria-label": "Parent folder"});
+        path.value = r.path; path.addEventListener("input", e => { r.path = e.target.value; sync(); });
+        const mode = el("select", {"aria-label": "Highest permission mode", onchange: e => { r.mode = e.target.value; sync(); }},
+          ...modes.map(o => el("option", {value: o, text: LABELS[o] || o})));
+        mode.value = r.mode;
+        const filter = el("select", {"aria-label": "Which subfolders", onchange: e => { r.filter = e.target.value; sync(); }},
+          el("option", {value: "all", text: "All subfolders"}), el("option", {value: "git", text: "Only git repositories"}));
+        filter.value = r.filter;
+        const del = el("button", {type: "button", text: "Remove", onclick: () => { rows.splice(i, 1); sync(); draw(); }});
+        return el("div", {class: "checks", style: "gap:6px;margin-bottom:6px"}, path, mode, filter, del);
+      }), el("button", {type: "button", text: "+ Add group", onclick: () => { rows.push({mode: "read_only", filter: "all", path: ""}); draw(); }}));
     };
     draw();
     input = box;
@@ -628,7 +653,7 @@ async function saveProfile(name) {
   const restart = data.restart_needed || [];
   const lines = [data.created ? `Profile ${name} created.` : `Profile ${name} saved.`];
   if (restart.length) lines.push(`Changed ${restart.join(", ")}: restart the tunnel client (or the server) to apply.`);
-  else if (!data.created) lines.push("Model and effort changes apply to the next job.");
+  else if (!data.created) lines.push("Model, effort and working-folder changes apply to the next job of a server started with this profile.");
   notice = {kind: restart.length ? "warn" : "ok", lines};
   renderSettings();
   $("#detail").scrollTop = 0;

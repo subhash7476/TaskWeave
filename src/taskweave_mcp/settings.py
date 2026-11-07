@@ -57,7 +57,7 @@ class SettingsError(Exception):
 class Field:
     key: str
     label: str
-    kind: str  # path | paths | folders | folder_details | text | int | number | bool | choice | list | choices
+    kind: str  # path | paths | folders | folder_groups | folder_details | text | int | number | bool | choice | ...
     env: str | None
     restart: bool  # True: the server must be restarted for a change to apply
     help: str
@@ -88,6 +88,11 @@ FIELDS: tuple[Field, ...] = (
           "Folders a job can be run in, chosen by name, each with the highest permission mode it allows. "
           "The workspace above is always available as \"workspace\". A job's mode is also limited by "
           "the permission cap. Must not overlap the jobs folder."),
+    Field("folder_groups", "Folder groups", "folder_groups", cfg.ENV_FOLDER_GROUPS, False,
+          "Parent folders, such as the folder that holds all your repositories. Each subfolder becomes a working "
+          "folder named after it, with the group's highest mode, and a new subfolder is usable at once. Hidden "
+          "folders and links are skipped; \"Only git repositories\" skips subfolders without .git. A folder "
+          "listed by name above wins over a subfolder with the same name."),
     Field("folder_details", "Folder aliases and descriptions", "folder_details", cfg.ENV_FOLDER_DETAILS, False,
           "Optional, one line per folder: its name, other names a #tag may use (comma-separated), and a short "
           "description clients see, for example: nifty | nse, market | NSE market data scripts."),
@@ -270,6 +275,21 @@ def _check_value(spec: Field, value: Any) -> tuple[Any, str | None]:
             if parts[1] not in MODES:
                 return None, f"mode must be one of {', '.join(MODES)}"
         return (list(dict.fromkeys(items)) or None), None
+    if spec.kind == "folder_groups":
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            return None, "must be a list of mode|filter|path entries"
+        items = [v.strip() for v in value if v.strip()]
+        for item in items:
+            parts = [p.strip() for p in item.split("|", 2)]
+            if len(parts) != 3 or not all(parts):
+                return None, "needs a mode, a filter and a path for every group"
+            if any(ord(ch) < 32 for ch in item) or os.pathsep in parts[2]:
+                return None, f"must not contain control characters or {os.pathsep!r} in a folder path"
+            if parts[0] not in MODES:
+                return None, f"mode must be one of {', '.join(MODES)}"
+            if parts[1] not in cfg.GROUP_FILTERS:
+                return None, f"filter must be one of {', '.join(cfg.GROUP_FILTERS)}"
+        return (list(dict.fromkeys(items)) or None), None
     if spec.kind == "folder_details":
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             return None, "must be a list of name|aliases|description entries"
@@ -356,6 +376,12 @@ def _resolve_folder_entry(entry: str, root: str | None) -> str:
     return f"{name}|{mode}|{_resolve(path, root)}"
 
 
+def _resolve_group_entry(entry: str, root: str | None) -> str:
+    """A ``mode|filter|path`` entry with its path resolved against the root."""
+    mode, kind, path = (p.strip() for p in entry.split("|", 2))
+    return f"{mode}|{kind}|{_resolve(path, root)}"
+
+
 def profile_env(values: Mapping[str, Any]) -> dict[str, str]:
     """The TASKWEAVE_* settings a profile stands for."""
     env: dict[str, str] = {}
@@ -372,6 +398,8 @@ def profile_env(values: Mapping[str, Any]) -> dict[str, str]:
             env[spec.env] = os.pathsep.join(_resolve_folder_entry(v, root) for v in value)
         elif spec.kind == "folder_details":
             env[spec.env] = ";".join(value)
+        elif spec.kind == "folder_groups":
+            env[spec.env] = os.pathsep.join(_resolve_group_entry(v, root) for v in value)
         elif spec.kind == "bool":
             env[spec.env] = "true" if value else "false"
         elif spec.kind in ("list", "choices"):

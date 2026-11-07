@@ -54,7 +54,7 @@ def _areas() -> dict[str, tuple[str, ...]]:
             areas[_cli_id(pid)] = (cfg.provider_setting(pid, "BIN"), f"{catalog.display_name(pid)} CLI")
     areas["workspace"] = (cfg.ENV_WORKSPACE, *cfg.legacy_names(cfg.ENV_WORKSPACE))
     areas["data_dirs"] = (cfg.ENV_DATA_DIRS,)
-    areas["folders"] = (cfg.ENV_FOLDERS,)
+    areas["folders"] = (cfg.ENV_FOLDERS, cfg.ENV_FOLDER_GROUPS, cfg.ENV_FOLDER_DETAILS)
     areas["jobs_dir"] = (cfg.ENV_JOBS_DIR, *cfg.legacy_names(cfg.ENV_JOBS_DIR))
     return areas
 
@@ -298,8 +298,13 @@ def _folders_check(problems: list[str], config: cfg.Config | None, jobs_dir: Pat
         return _check("folders", title, server_status, "The running server does not have these folder settings.",
                       server_details, server_hint)
     folders = config.folders if config is not None else ()
+    notes = list(config.folder_notes) if config is not None else []
+    groups = config.folder_groups if config is not None else ()
+    group_lines = [f"Group {g.path} (up to {g.max_mode}{', only git repositories' if g.git_only else ''}): "
+                   f"{sum(1 for f in folders if f.group == g.path)} folders." for g in groups]
     if not folders:
-        return _check("folders", title, OK, "None. Jobs run in the workspace.", server_details)
+        return _check("folders", title, WARN if notes else OK, "None. Jobs run in the workspace.",
+                      [*group_lines, *notes, *server_details])
     details = []
     for folder in folders:
         try:
@@ -314,12 +319,16 @@ def _folders_check(problems: list[str], config: cfg.Config | None, jobs_dir: Pat
                          f": {detail.description}" if detail and detail.description else ""])
         details.append(f"{folder.name}: {folder.path} (up to {folder.max_mode}, {items}{extra})")
     n = len(folders)
+    if notes:
+        return _check("folders", title, WARN, f"{n} folder{'s' if n != 1 else ''}; some subfolders of a folder "
+                      "group were skipped.", [*group_lines, *notes, *details, *server_details],
+                      "Rename the skipped folders, or list one by name under another name.")
     hint = None
     if config is not None and config.max_concurrent < 2:
         hint = ("Jobs at a time is 1, so a job in one folder waits for a job in another. Raise it to run jobs in "
                 "different folders side by side; two jobs that write never share a folder.")
     return _check("folders", title, OK, f"{n} folder{'s' if n != 1 else ''}, chosen by name per job.",
-                  [*details, *server_details], hint)
+                  [*group_lines, *details, *server_details], hint)
 
 
 def _jobs_dir_check(problems: list[str], jobs_dir: Path | None) -> dict[str, Any]:

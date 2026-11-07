@@ -8,17 +8,28 @@ from __future__ import annotations
 import dataclasses
 import difflib
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from . import config as cfg
-from . import folder_refs, pathing, permissions, settings
+from . import folder_groups, folder_refs, pathing, permissions, settings
 from .config import EFFORTS
 from .job_common import (
     JobError,
     log,
 )
+
+GROUP_RESCAN_SECONDS = 2.0  # how often status polls and the queue look at the folder groups again
+NAMES_IN_MESSAGES = 20  # folder names an error or warning lists before "and N more"; groups can hold hundreds
+
+
+def name_list(names, limit: int = NAMES_IN_MESSAGES) -> str:
+    """Folder names for a message, at most ``limit`` of them, then how many more there are."""
+    names = list(dict.fromkeys(names))
+    shown = ", ".join(names[:limit])
+    return shown if len(names) <= limit else f"{shown} and {len(names) - limit} more (see folders_available)"
 
 
 class PolicyMixin:
@@ -90,6 +101,7 @@ class PolicyMixin:
         restart. A broken edit keeps the last good values (and is logged and reported in Health); the
         permission cap, workspace and jobs folder stay as the server started, so nothing here can widen a
         job beyond them. Does nothing for a server started without a profile."""
+        self._rescan_groups()
         if self.config.settings_path is None or not self.config.profile:
             return
         with self._folder_lock:
@@ -105,6 +117,22 @@ class PolicyMixin:
             elif values is not None:
                 self._folder_problem = None
                 self.config = dataclasses.replace(self.config, **values)
+
+    def _rescan_groups(self, force: bool = False) -> None:
+        """List the folder groups again, so a subfolder added or removed since the last look counts for the
+        next job without a settings change. At most every GROUP_RESCAN_SECONDS unless ``force`` (submit)."""
+        if not self.config.folder_groups:
+            return
+        now = time.monotonic()
+        with self._folder_lock:
+            if not force and now - getattr(self, "_groups_scanned", float("-inf")) < GROUP_RESCAN_SECONDS:
+                return
+            self._groups_scanned = now
+            config = self.config
+            named = tuple(f for f in config.folders if f.group is None)
+            found, notes = folder_groups.expand(config.folder_groups, named, config.jobs_dir)
+            if named + found != config.folders or notes != config.folder_notes:
+                self.config = dataclasses.replace(config, folders=named + found, folder_notes=notes)
 
     def _settings_report(self) -> dict[str, Any]:
         """For the heartbeat: which settings file this server reads, when that file was last changed as the
@@ -134,7 +162,7 @@ class PolicyMixin:
             return None
         found = next((f for f in self.config.folders if isinstance(name, str) and f.name == name), None)
         if found is None:
-            known = ", ".join([cfg.WORKSPACE_FOLDER, *(f.name for f in self.config.folders)])
+            known = name_list([cfg.WORKSPACE_FOLDER, *(f.name for f in self.config.folders)])
             raise JobError(f"Unknown folder. Choose one of: {known}.", code="unknown_folder")
         try:
             permissions.check_allowed(mode, found.max_mode)
@@ -262,7 +290,7 @@ class PolicyMixin:
         """Warnings about tags that did not pick the folder: with explicit routing, a tag naming another
         folder; on a job left in the default folder, an unknown tag that looks like a folder name (a typo
         such as #nifyt). Other hashtags (#42, #todo) are ordinary text and stay quiet."""
-        known = ", ".join(dict.fromkeys(names.values()))
+        known = name_list(names.values())
         if self.config.folder_routing != "prompt":
             return [
                 f"The prompt has #{name}, but this server takes the folder only from the folder argument, so "
