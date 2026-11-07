@@ -260,22 +260,25 @@ def test_explicit_routing_still_takes_the_argument(manager):
 
 # ---------------------------------------------------------------- the setting
 
-def test_folder_routing_defaults_to_prompt(workspace, tmp_path):
-    config = load_config({cfg.ENV_WORKSPACE: str(workspace), cfg.ENV_JOBS_DIR: str(tmp_path / "jobs")})
-    assert config.folder_routing == "prompt"
+def base_env(workspace, tmp_path, fake_bin, **extra):
+    """The least a config needs; the stub CLI, because a CI machine has no claude on PATH."""
+    return {cfg.ENV_WORKSPACE: str(workspace), cfg.ENV_JOBS_DIR: str(tmp_path / "jobs"), cfg.ENV_CLAUDE_BIN: fake_bin,
+            **extra}
 
 
-def test_folder_routing_can_be_explicit(workspace, tmp_path):
-    config = load_config({cfg.ENV_WORKSPACE: str(workspace), cfg.ENV_JOBS_DIR: str(tmp_path / "jobs"),
-                          cfg.ENV_FOLDER_ROUTING: " Explicit "})
+def test_folder_routing_defaults_to_prompt(workspace, tmp_path, fake_bin):
+    assert load_config(base_env(workspace, tmp_path, fake_bin)).folder_routing == "prompt"
+
+
+def test_folder_routing_can_be_explicit(workspace, tmp_path, fake_bin):
+    config = load_config(base_env(workspace, tmp_path, fake_bin, **{cfg.ENV_FOLDER_ROUTING: " Explicit "}))
     assert config.folder_routing == "explicit"
 
 
-def test_an_unknown_folder_routing_value_is_a_clear_error(workspace, tmp_path):
+def test_an_unknown_folder_routing_value_is_a_clear_error(workspace, tmp_path, fake_bin):
     with pytest.raises(ConfigError) as exc:
-        load_config({cfg.ENV_WORKSPACE: str(workspace), cfg.ENV_JOBS_DIR: str(tmp_path / "jobs"),
-                     cfg.ENV_FOLDER_ROUTING: "guess"})
-    assert "TASKWEAVE_FOLDER_ROUTING must be one of prompt, explicit" in str(exc.value)
+        load_config(base_env(workspace, tmp_path, fake_bin, **{cfg.ENV_FOLDER_ROUTING: "guess"}))
+    assert exc.value.problems == ["TASKWEAVE_FOLDER_ROUTING must be one of prompt, explicit, got 'guess'."]
 
 
 # ---------------------------------------------------------------- the Connect page's launcher
