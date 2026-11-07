@@ -2,8 +2,9 @@
 
 **Status:** approved by the owner on 2026-11-07, with one change: the folder tag is `#name`, not `@name`,
 because `@` in the ChatGPT composer calls an app or GPT. See "Decisions" at the end.
-PR 1 (folder visibility) is merged (#42). PR 2 (prompt routing, #43) and PR 3 (one writing job per folder,
-on `feature/folder-writer-lock`) are implemented as stacked pull requests.
+PR 1 (folder visibility) is merged (#42). PR 2 (prompt routing, #43), PR 3 (one writing job per folder, #44)
+and PR 4 (live registry and control center, on `feature/folder-live-registry`) are implemented as stacked pull
+requests.
 
 ## Problem
 
@@ -142,17 +143,24 @@ This is what makes "more than one repo" a one-time setup instead of a per-repo c
 
 - The server reads working folders, groups, descriptions and the default folder from the settings
   profile when a job is submitted. It caches them by file modification time.
-- The tunnel launcher points at the profile (`--profile` / `TASKWEAVE_CONFIG`) for these values instead
-  of copying them. If `TASKWEAVE_FOLDERS` is set in the environment, it pins the list and live reload is
-  off for it: one clear rule.
+- The tunnel launcher points at the profile (`TASKWEAVE_CONFIG` and `TASKWEAVE_PROFILE`). If
+  `TASKWEAVE_FOLDERS` is set in the environment, it pins the list and live reload is off for it, with one
+  exception: as built, the Connect page's launcher still writes its copies of the folder settings and adds
+  `TASKWEAVE_FOLDER_SETTINGS=profile`, which makes the profile win and keeps the copies only as a fallback
+  while the settings file cannot be read. A tunnel client started from the Microsoft Store PowerShell
+  cannot see `%LOCALAPPDATA%`, where the settings file lives by default, and a launcher without copies
+  would stop the server there.
+- As built, the default permission mode is live too: it is checked against the default folder, and the
+  cap that bounds it stays restart-only.
 - A reload runs the same checks as startup (folder exists, does not overlap the jobs folder, mode valid).
   A broken edit keeps the last good list and shows the error in Health and the control center. It never
   widens access.
 - Restart-only, as today: workspace, jobs folder, permission cap, CLI paths, transport.
   The cap stays fixed, so a live edit can never raise a job above it.
 - Known trap: a process started from inside the Claude desktop MSIX package can read a stale private copy
-  of the settings file (Windows package virtualization). Health should show which settings file the
-  server actually read, and its modification time.
+  of the settings file (Windows package virtualization). Health shows which settings file the server
+  reads and its modification time as the server sees it (both carried in the server's heartbeat), and
+  warns when that differs from the file the control center edits.
 
 ### 6. Concurrency
 

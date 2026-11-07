@@ -57,7 +57,7 @@ class SettingsError(Exception):
 class Field:
     key: str
     label: str
-    kind: str  # path | paths | folders | text | int | number | bool | choice | list | choices
+    kind: str  # path | paths | folders | folder_details | text | int | number | bool | choice | list | choices
     env: str | None
     restart: bool  # True: the server must be restarted for a change to apply
     help: str
@@ -84,21 +84,27 @@ FIELDS: tuple[Field, ...] = (
     Field("data_dirs", "Read-only data folders", "paths", cfg.ENV_DATA_DIRS, True,
           "Folders that read-only jobs may also read, one per line. Never added to read_write or "
           "full_repository jobs. Must not overlap the jobs folder."),
-    Field("folders", "Working folders", "folders", cfg.ENV_FOLDERS, True,
+    Field("folders", "Working folders", "folders", cfg.ENV_FOLDERS, False,
           "Folders a job can be run in, chosen by name, each with the highest permission mode it allows. "
           "The workspace above is always available as \"workspace\". A job's mode is also limited by "
           "the permission cap. Must not overlap the jobs folder."),
+    Field("folder_details", "Folder aliases and descriptions", "folder_details", cfg.ENV_FOLDER_DETAILS, False,
+          "Optional, one line per folder: its name, other names a #tag may use (comma-separated), and a short "
+          "description clients see, for example: nifty | nse, market | NSE market data scripts."),
+    Field("show_folder_paths", "Show folder paths to clients", "bool", cfg.ENV_SHOW_FOLDER_PATHS, False,
+          "Off (default): clients see folder names only. On: job responses also list each working folder's "
+          "path."),
     Field("claude_bin", "Claude CLI", "path", cfg.ENV_CLAUDE_BIN, True,
           "Path to the claude executable. Empty: found on PATH."),
     Field("max_permission_mode", "Permission cap", "choice", cfg.ENV_MAX_PERMISSION_MODE, True,
           "The highest permission mode a job may ask for.", MODES),
-    Field("default_permission_mode", "Default permission mode", "choice", cfg.ENV_DEFAULT_PERMISSION_MODE, True,
+    Field("default_permission_mode", "Default permission mode", "choice", cfg.ENV_DEFAULT_PERMISSION_MODE, False,
           "What a job gets when the client (ChatGPT, Claude Desktop) does not ask for a mode. Read only is "
           "the safe choice; it can never be above the permission cap or the default folder's own mode.", MODES),
-    Field("default_folder", "Default working folder", "text", cfg.ENV_DEFAULT_FOLDER, True,
+    Field("default_folder", "Default working folder", "text", cfg.ENV_DEFAULT_FOLDER, False,
           "The name of a working folder above, or \"workspace\". A job runs there when the client does not "
           "name a folder. Empty: the workspace."),
-    Field("folder_routing", "Folder from the prompt", "choice", cfg.ENV_FOLDER_ROUTING, True,
+    Field("folder_routing", "Folder from the prompt", "choice", cfg.ENV_FOLDER_ROUTING, False,
           "Prompt (default): a job also runs in the folder its prompt names with a #name tag (for example "
           "#alpha) or by that folder's full path, so a client that sends only a prompt still reaches the "
           "right folder. Explicit: only the client's folder choice, the thread and the default folder count. "
@@ -264,6 +270,17 @@ def _check_value(spec: Field, value: Any) -> tuple[Any, str | None]:
             if parts[1] not in MODES:
                 return None, f"mode must be one of {', '.join(MODES)}"
         return (list(dict.fromkeys(items)) or None), None
+    if spec.kind == "folder_details":
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            return None, "must be a list of name|aliases|description entries"
+        items = [v.strip() for v in value if v.strip()]
+        for item in items:
+            parts = [p.strip() for p in item.split("|")]
+            if len(parts) != 3 or not parts[0]:
+                return None, "needs a folder name, then aliases, then a description, separated by |"
+            if any(ord(ch) < 32 for ch in item) or ";" in item:
+                return None, "must not contain control characters or ';'"
+        return (list(dict.fromkeys(items)) or None), None
     if spec.kind in ("list", "choices"):
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             return None, "must be a list of text values"
@@ -353,6 +370,8 @@ def profile_env(values: Mapping[str, Any]) -> dict[str, str]:
             env[spec.env] = os.pathsep.join(_resolve(v, root) for v in value)
         elif spec.kind == "folders":
             env[spec.env] = os.pathsep.join(_resolve_folder_entry(v, root) for v in value)
+        elif spec.kind == "folder_details":
+            env[spec.env] = ";".join(value)
         elif spec.kind == "bool":
             env[spec.env] = "true" if value else "false"
         elif spec.kind in ("list", "choices"):
@@ -365,12 +384,24 @@ def profile_env(values: Mapping[str, Any]) -> dict[str, str]:
 
 
 def environment_for(path: Path, profile: str, base_env: Mapping[str, str]) -> dict[str, str]:
-    """Profile settings with the real environment on top. Raises SettingsError."""
+    """Profile settings with the real environment on top. Raises SettingsError.
+
+    With ``TASKWEAVE_FOLDER_SETTINGS=profile`` in the environment, the profile decides the live folder
+    settings (``config.LIVE_FOLDER_ENVS``) instead: the environment's copies of them are dropped, so a value
+    the profile leaves unset is unset here too.
+    """
     profiles = read_profiles(path)
     if profile not in profiles:
         known = ", ".join(sorted(profiles)) or "none"
         raise SettingsError(f"Profile {profile!r} was not found in {path} (profiles: {known}).")
-    return {**profile_env(profiles[profile]), **dict(base_env)}
+    own = profile_env(profiles[profile])
+    merged = {**own, **dict(base_env)}
+    if (base_env.get(cfg.ENV_FOLDER_SETTINGS) or "").strip().lower() == "profile":
+        for name in cfg.LIVE_FOLDER_ENVS:
+            merged.pop(name, None)
+            if name in own:
+                merged[name] = own[name]
+    return merged
 
 
 def validate_profile(values: Mapping[str, Any]) -> dict[str, str]:
@@ -417,6 +448,31 @@ def reload_policy(config: cfg.Config, env: Mapping[str, str] | None = None,
         log.warning("keeping the startup model settings: %s", " ".join(problems))
         return None
     return policy
+
+
+def reload_folders(config: cfg.Config, env: Mapping[str, str] | None = None
+                   ) -> tuple[dict[str, Any] | None, str | None]:
+    """The live folder settings (``config.LIVE_FOLDER_ENVS``) from the server's profile as it is now.
+
+    Returns ``(values, problem)``: Config fields to apply, or None with the reason when the file is missing
+    or a value is wrong; ``(None, None)`` when the server has no profile. A broken edit never stops jobs:
+    the caller keeps the last good values. Checked as at startup, against the workspace, jobs folder and
+    permission cap the server started with. A setting in the real environment pins its value, because the
+    environment sits on top of the profile.
+    """
+    if config.settings_path is None or not config.profile:
+        return None, None
+    env = os.environ if env is None else env
+    try:
+        merged = environment_for(config.settings_path, config.profile, env)
+    except SettingsError as exc:
+        return None, str(exc)
+    problems: list[str] = []
+    values = cfg.folder_settings(merged, config.workspace, config.jobs_dir, config.max_permission_mode,
+                                 problems, [])
+    if problems:
+        return None, " ".join(problems)
+    return values, None
 
 
 def launch_command(profile: str, path: Path) -> str:

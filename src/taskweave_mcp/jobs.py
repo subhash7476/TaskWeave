@@ -126,6 +126,11 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         self._load_thread_tombstones()
         self._provider_capabilities: dict[str, list[str]] = {}
         self._provider_versions: dict[str, str | None] = {}
+        # The live folder registry (job_policy._refresh_folders): the settings file's stamp when the folder
+        # settings were last read, and why the last read was refused, if it was.
+        self._folder_lock = threading.Lock()
+        self._folder_stamp = self._settings_stamp()
+        self._folder_problem: str | None = None
         self._recover()
         try:
             self._dispatch()
@@ -233,7 +238,8 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             return
         self._last_heartbeat = time.monotonic()
         try:
-            cancel_requests.write_heartbeat(self.jobs_dir, started_at=self._started_at, version=__version__)
+            cancel_requests.write_heartbeat(self.jobs_dir, started_at=self._started_at, version=__version__,
+                                            extra=self._settings_report())
         except OSError:
             log.warning("could not write the server heartbeat")
 
@@ -276,6 +282,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
     def _dispatch(self) -> None:
         """Start queued jobs up to the concurrency limit, at most one writing job per folder; slow launches
         run outside the lock."""
+        self._refresh_folders()
         while True:
             with self._lock:
                 if not self._queue or self._capacity_used() >= self.config.max_concurrent:
@@ -329,6 +336,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         # What the client did not choose comes from the operator's settings (default mode and folder);
         # the folder may also come from a #name tag or a folder path in the prompt, and a follow-up turn
         # stays in its thread's folder (job_policy._choose_folder).
+        self._refresh_folders()  # a folder added or changed in the profile applies to this job
         mode_chosen = permission_mode is not None
         if permission_mode is None:
             permission_mode = self.config.default_permission_mode

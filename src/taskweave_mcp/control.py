@@ -246,7 +246,7 @@ def create_control_app(
             return _json({"error": "not found"}, 404)
         report = await run_in_threadpool(
             health.run_checks, settings.profile_env(profiles[name]), kind="profile",
-            jobs_dir=jobs_dir_for(request))
+            jobs_dir=jobs_dir_for(request), settings_file=settings_file)
         return _json({"target": {"kind": "profile", "name": name}, **with_support(report, f"profile {name}")})
 
     async def cancel_job(request: Request) -> Response:
@@ -585,6 +585,11 @@ def create_control_app(
         if local and jobs and tunnel_setup.is_inside(jobs, local):
             warnings.append("The jobs folder is under %LOCALAPPDATA%. A tunnel client started from the Microsoft "
                             "Store version of PowerShell cannot see files there; choose another folder.")
+        if local and tunnel_setup.is_inside(str(settings_file), local) and payload.get("variant") != "profile":
+            warnings.append("The settings file is under %LOCALAPPDATA%. A tunnel client started from the Microsoft "
+                            "Store version of PowerShell cannot see it; the launcher then uses its own copies of the "
+                            "folder settings, so write it again after changing folders. Health shows which settings "
+                            "file the running server reads.")
         try:
             command = tunnel_setup.tunnel_command(str(path))
         except tunnel_setup.LauncherError as exc:

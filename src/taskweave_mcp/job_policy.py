@@ -5,8 +5,10 @@ they did when they lived in that class, and nothing else creates this class."""
 
 from __future__ import annotations
 
+import dataclasses
 import difflib
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,7 @@ from . import folder_refs, pathing, permissions, settings
 from .config import EFFORTS
 from .job_common import (
     JobError,
+    log,
 )
 
 
@@ -68,10 +71,65 @@ class PolicyMixin:
             return permissions.parse_mode(meta["permission_mode"])
         return permissions.READ_WRITE if meta.get("mode") == "read_write" else permissions.READ_ONLY
 
+    # ------------------------------------------------------------------ the live folder registry
+
+    def _settings_stamp(self) -> tuple[int, int] | None:
+        """The settings file's modification time and size, or None (no profile, or the file is gone)."""
+        path = self.config.settings_path
+        if path is None or not self.config.profile:
+            return None
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        return stat.st_mtime_ns, stat.st_size
+
+    def _refresh_folders(self) -> None:
+        """Re-read the folder settings from the server's profile when the file has changed since the last
+        read, so a working folder added or changed in the control center applies to the next job without a
+        restart. A broken edit keeps the last good values (and is logged and reported in Health); the
+        permission cap, workspace and jobs folder stay as the server started, so nothing here can widen a
+        job beyond them. Does nothing for a server started without a profile."""
+        if self.config.settings_path is None or not self.config.profile:
+            return
+        with self._folder_lock:
+            stamp = self._settings_stamp()
+            if stamp == self._folder_stamp:
+                return
+            self._folder_stamp = stamp
+            values, problem = settings.reload_folders(self.config)
+            if problem:
+                if problem != self._folder_problem:
+                    log.warning("keeping the last good folder settings: %s", problem)
+                self._folder_problem = problem
+            elif values is not None:
+                self._folder_problem = None
+                self.config = dataclasses.replace(self.config, **values)
+
+    def _settings_report(self) -> dict[str, Any]:
+        """For the heartbeat: which settings file this server reads, when that file was last changed as the
+        server sees it, and why its folder settings were last refused. Health compares this with the file
+        the control center edits, which catches a server reading another copy of it (a tunnel client started
+        from a packaged Windows app sees a private copy of %LOCALAPPDATA%). Empty without a profile."""
+        path = self.config.settings_path
+        if path is None or not self.config.profile:
+            return {}
+        stamp = self._settings_stamp()
+        modified = datetime.fromtimestamp(stamp[0] / 1e9, timezone.utc).isoformat() if stamp else None
+        return {"settings_file": str(path), "profile": self.config.profile, "settings_modified": modified,
+                "folder_problem": self._folder_problem}
+
+    def _canonical_folder(self, name: object) -> object:
+        """A folder name or alias, in any case, as the folder's configured name; anything else unchanged."""
+        if not isinstance(name, str):
+            return name
+        return self._folder_names().get(name.casefold(), name)
+
     def _named_folder(self, name: object, mode: str) -> cfg.NamedFolder | None:
-        """The working folder a job asked for, or None for the workspace. The name must be one the
-        operator listed and the mode must not exceed that folder's own highest mode; a prompt can
+        """The working folder a job asked for, or None for the workspace. The name (or an alias) must be
+        one the operator listed and the mode must not exceed that folder's own highest mode; a prompt can
         never supply a path."""
+        name = self._canonical_folder(name)
         if name is None or name == cfg.WORKSPACE_FOLDER:
             return None
         found = next((f for f in self.config.folders if isinstance(name, str) and f.name == name), None)
@@ -99,8 +157,13 @@ class PolicyMixin:
         return found.max_mode if found else None
 
     def _folder_names(self) -> dict[str, str]:
-        """Every folder name a job may use (the workspace included), keyed by its case-folded form."""
-        return {n.casefold(): n for n in (cfg.WORKSPACE_FOLDER, *(f.name for f in self.config.folders))}
+        """Every folder name and alias a job may use (the workspace included), keyed by its case-folded
+        form, each mapped to the folder's configured name."""
+        names = {n.casefold(): n for n in (cfg.WORKSPACE_FOLDER, *(f.name for f in self.config.folders))}
+        for folder, detail in self.config.folder_details.items():
+            if folder.casefold() in names:
+                names.update({alias.casefold(): folder for alias in detail.aliases})
+        return names
 
     def _folder_roots(self) -> list[tuple[str, str]]:
         """Every folder by name, once for each way its path may be written (long and 8.3 short forms)."""
@@ -133,6 +196,7 @@ class PolicyMixin:
         if thread_id is not None:
             with self._lock:
                 thread_folder = self._thread_folder(thread_id)
+        folder = self._canonical_folder(folder)  # an alias or another case names the same folder
         text = prompt if isinstance(prompt, str) else ""
         names = self._folder_names()
         tagged: list[str] = []  # folders the prompt tags, by their configured name
@@ -198,7 +262,7 @@ class PolicyMixin:
         """Warnings about tags that did not pick the folder: with explicit routing, a tag naming another
         folder; on a job left in the default folder, an unknown tag that looks like a folder name (a typo
         such as #nifyt). Other hashtags (#42, #todo) are ordinary text and stay quiet."""
-        known = ", ".join(names.values())
+        known = ", ".join(dict.fromkeys(names.values()))
         if self.config.folder_routing != "prompt":
             return [
                 f"The prompt has #{name}, but this server takes the folder only from the folder argument, so "
@@ -276,14 +340,26 @@ class PolicyMixin:
         return None
 
     def folders_available(self) -> list[dict[str, Any]]:
-        """Each folder a job may run in, by name, with the highest mode a job may use there (the
-        folder's own limit and the server's cap). Never a path."""
-        cap = self.config.max_permission_mode
-        return [
-            {"name": cfg.WORKSPACE_FOLDER, "max_permission_mode": cap},
-            *({"name": f.name, "max_permission_mode": min(f.max_mode, cap, key=permissions.mode_rank)}
-              for f in self.config.folders),
-        ]
+        """Each folder a job may run in, by name, with the highest mode a job may use there (the folder's
+        own limit and the server's cap), plus its aliases and description when the operator gave them. A
+        path only when the operator turned on show_folder_paths."""
+        self._refresh_folders()
+        config = self.config
+        cap = config.max_permission_mode
+        out = []
+        for name, path, mode in ((cfg.WORKSPACE_FOLDER, config.workspace, cap),
+                                 *((f.name, f.path, min(f.max_mode, cap, key=permissions.mode_rank))
+                                   for f in config.folders)):
+            entry: dict[str, Any] = {"name": name, "max_permission_mode": mode}
+            detail = config.folder_details.get(name)
+            if detail and detail.aliases:
+                entry["aliases"] = list(detail.aliases)
+            if detail and detail.description:
+                entry["description"] = detail.description
+            if config.show_folder_paths:
+                entry["path"] = str(path)
+            out.append(entry)
+        return out
 
     def _folder_warnings(
         self, prompt: str, named: cfg.NamedFolder | None, data_dirs: tuple[Path, ...]

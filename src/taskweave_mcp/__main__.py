@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 from . import __version__, health, httpapp, onboarding, redaction, settings
-from .config import ENV_PROFILE, Config, ConfigError, jobs_dir_override, load_config
+from .config import ENV_FOLDER_SETTINGS, ENV_PROFILE, Config, ConfigError, jobs_dir_override, load_config
 from .jobs import JobManager
 from .server import create_server
 
@@ -135,7 +135,12 @@ def load(args: argparse.Namespace) -> Config:
     try:
         env = settings.environment_for(path, profile, os.environ)
     except settings.SettingsError as exc:
-        raise ConfigError([str(exc)]) from None
+        if (os.environ.get(ENV_FOLDER_SETTINGS) or "").strip().lower() != "profile":
+            raise ConfigError([str(exc)]) from None
+        # A launcher from the Connect page carries every setting as a fallback; start with those and keep
+        # trying the profile before each job (the live folder registry reports the problem in Health).
+        print(f"TaskWeave: {exc} Using the launcher's copies of the settings for now.", file=sys.stderr)
+        env = dict(os.environ)
     return dataclasses.replace(load_config(env), settings_path=path, profile=profile)
 
 
