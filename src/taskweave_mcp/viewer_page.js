@@ -650,7 +650,7 @@ async function saveProfile(name) {
   const restart = data.restart_needed || [];
   const lines = [data.created ? `Profile ${name} created.` : `Profile ${name} saved.`];
   if (restart.length) lines.push(`Changed ${restart.join(", ")}: restart the tunnel client (or the server) to apply.`);
-  else if (!data.created) lines.push("Model and effort changes apply to the next job.");
+  else if (!data.created) lines.push("Model, effort and working-folder changes apply to the next job of a server started with this profile.");
   notice = {kind: restart.length ? "warn" : "ok", lines};
   renderSettings();
   $("#detail").scrollTop = 0;
