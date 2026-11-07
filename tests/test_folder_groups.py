@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from conftest import FAKE
 
 from taskweave_mcp import config as cfg
 from taskweave_mcp import folder_groups, health, job_policy, settings, tunnel_setup
@@ -103,7 +104,8 @@ def test_a_group_that_cannot_be_listed_adds_a_note(tmp_path):
 # ---------------------------------------------------------------- the setting
 
 def env_for(workspace, tmp_path, groups, **extra):
-    return {cfg.ENV_WORKSPACE: str(workspace), cfg.ENV_JOBS_DIR: str(tmp_path / "jobs"),
+    """A config's settings with the stub CLI, because a CI machine has no claude on PATH."""
+    return {cfg.ENV_WORKSPACE: str(workspace), cfg.ENV_JOBS_DIR: str(tmp_path / "jobs"), cfg.ENV_CLAUDE_BIN: str(FAKE),
             cfg.ENV_FOLDER_GROUPS: groups, **extra}
 
 
@@ -126,7 +128,8 @@ def test_bad_groups_are_clear_errors(repos, workspace, tmp_path, entry, message)
     text = entry.format(repos=repos, sep=os.sep, pathsep=os.pathsep)
     with pytest.raises(cfg.ConfigError) as exc:
         cfg.load_config(env_for(workspace, tmp_path, text))
-    assert message in str(exc.value)
+    [problem] = exc.value.problems  # the group's problem, and nothing else
+    assert message in problem
 
 
 def test_a_group_inside_the_jobs_folder_is_refused(workspace, tmp_path):
@@ -134,7 +137,8 @@ def test_a_group_inside_the_jobs_folder_is_refused(workspace, tmp_path):
     inside.mkdir(parents=True)
     with pytest.raises(cfg.ConfigError) as exc:
         cfg.load_config(env_for(workspace, tmp_path, f"read_only|all|{inside}"))
-    assert "is inside TASKWEAVE_JOBS_DIR" in str(exc.value)
+    [problem] = exc.value.problems
+    assert "is inside TASKWEAVE_JOBS_DIR" in problem
 
 
 def test_groups_round_trip_through_a_profile(repos):
