@@ -134,15 +134,16 @@ def test_a_launcher_marked_as_fallback_lets_the_profile_win(setup, monkeypatch):
     assert m.config.default_folder == "workspace"  # the profile leaves it unset, so the stale copy is dropped
 
 
-def test_an_unknown_folder_settings_source_is_a_clear_error(setup, workspace, tmp_path):
+def test_an_unknown_folder_settings_source_is_a_clear_error(setup, workspace, tmp_path, fake_bin):
     with pytest.raises(cfg.ConfigError) as exc:
         cfg.load_config({cfg.ENV_WORKSPACE: str(workspace), cfg.ENV_JOBS_DIR: str(tmp_path / "jobs"),
-                         cfg.ENV_FOLDER_SETTINGS: "both"})
-    assert "TASKWEAVE_FOLDER_SETTINGS must be one of environment, profile" in str(exc.value)
+                         cfg.ENV_CLAUDE_BIN: fake_bin, cfg.ENV_FOLDER_SETTINGS: "both"})
+    assert exc.value.problems == ["TASKWEAVE_FOLDER_SETTINGS must be one of environment, profile, got 'both'."]
 
 
 def test_the_server_starts_from_the_launchers_copies_when_the_profile_is_unreadable(setup, monkeypatch, capsys,
-                                                                                    workspace, tmp_path):
+                                                                                    workspace, tmp_path, fake_bin):
+    monkeypatch.setenv(cfg.ENV_CLAUDE_BIN, fake_bin)  # a CI machine has no claude on PATH
     monkeypatch.setenv(cfg.ENV_WORKSPACE, str(workspace))
     monkeypatch.setenv(cfg.ENV_JOBS_DIR, str(tmp_path / "jobs"))
     monkeypatch.setenv(cfg.ENV_FOLDERS, f"alpha|read_only|{setup.dirs['alpha']}")
@@ -184,12 +185,13 @@ def test_an_alias_and_its_folders_tag_together_are_one_folder(setup):
     ("alpha|x|;workspace|x|", "already a folder name or another alias"),
     ("alpha|x", "each entry must be name|aliases|description"),
 ])
-def test_bad_folder_details_are_clear_errors(setup, workspace, tmp_path, details, message):
-    env = {cfg.ENV_WORKSPACE: str(workspace), cfg.ENV_JOBS_DIR: str(tmp_path / "jobs"),
+def test_bad_folder_details_are_clear_errors(setup, workspace, tmp_path, fake_bin, details, message):
+    env = {cfg.ENV_WORKSPACE: str(workspace), cfg.ENV_JOBS_DIR: str(tmp_path / "jobs"), cfg.ENV_CLAUDE_BIN: fake_bin,
            cfg.ENV_FOLDERS: f"alpha|read_only|{setup.dirs['alpha']}", cfg.ENV_FOLDER_DETAILS: details}
     with pytest.raises(cfg.ConfigError) as exc:
         cfg.load_config(env)
-    assert message in str(exc.value)
+    [problem] = exc.value.problems  # the folder details problem, and nothing else
+    assert message in problem
 
 
 def test_folder_details_round_trip_through_a_profile(setup):
