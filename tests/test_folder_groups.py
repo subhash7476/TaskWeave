@@ -226,3 +226,19 @@ def test_the_chatgpt_instructions_mention_folder_groups():
     text = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30, check=True).stdout
     assert "Every repository in my TaskWeave folder groups is a folder too, named after its folder." in text
     assert "(for example #name)" in text and "secret" not in text
+
+
+def test_messages_name_at_most_a_few_folders_when_groups_are_large(manager, repos):
+    from taskweave_mcp.jobs import JobError
+    from taskweave_mcp.server import SUMMARY_FOLDERS, folder_summary
+
+    for i in range(40):
+        (repos / f"repo{i:02d}").mkdir()
+    m = manager()
+    m._rescan_groups(force=True)
+    with pytest.raises(JobError) as exc:
+        m.submit("list", folder="nope")
+    assert str(exc.value).endswith("more (see folders_available).") and str(exc.value).count(",") < 25
+    summary = folder_summary(m)
+    assert summary.count("(up to") == SUMMARY_FOLDERS and summary.endswith("more listed in folders_available")
+    assert len(m.folders_available()) == 1 + 3 + 40  # the full list is still in every response
