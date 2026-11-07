@@ -5,7 +5,11 @@ group's highest mode, and a new subfolder is usable for the next job without a s
 folders, links, bad names, the jobs folder and taken names are skipped; a folder listed by name wins.
 """
 
+import json
 import os
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -210,3 +214,15 @@ def test_the_launcher_carries_folder_groups():
     saved = {"TASKWEAVE_WORKSPACE": "E:/ws", "TASKWEAVE_FOLDER_GROUPS": "read_only|all|E:/repos"}
     assert tunnel_setup.launcher_drift(text, saved) == [
         "the folder groups: the launcher has read_write|git|E:/repos, the saved settings have read_only|all|E:/repos"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_chatgpt_instructions_mention_folder_groups():
+    script = Path(health.__file__).with_name("viewer_page.js").read_text(encoding="utf-8")
+    start = script.index("function chatgptInstructions")
+    end = script.index("\nfunction ", start + 1)
+    values = {"folder_groups": ["read_write|git|E:/secret/repos"]}
+    code = script[start:end] + f"\nconsole.log(chatgptInstructions({json.dumps(values)}));"
+    text = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30, check=True).stdout
+    assert "Every repository in my TaskWeave folder groups is a folder too, named after its folder." in text
+    assert "(for example #name)" in text and "secret" not in text

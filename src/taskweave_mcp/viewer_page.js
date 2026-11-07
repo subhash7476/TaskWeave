@@ -136,12 +136,15 @@ function chatgptInstructions(values) {
   for (const line of values.folder_details || []) { const [n, a, d] = line.split("|"); details[(n || "").trim().toLowerCase()] = {aliases: (a || "").trim(), description: (d || "").trim()}; }
   const folders = [["workspace", values.max_permission_mode || "read_only"],
     ...(values.folders || []).map(s => { const [n, m] = s.split("|"); return [n.trim(), modes[Math.min(modes.indexOf(m), cap)] || "read_only"]; })];
-  if (folders.length < 2) return "";
+  const groups = (values.folder_groups || []).length;
+  if (folders.length < 2 && !groups) return "";
+  const example = folders.length > 1 ? folders[1][0] : "name";
   const listed = folders.map(([n, m]) => { const d = details[n.toLowerCase()]; return `#${n} (${words[m]}${d && d.description ? ": " + d.description : ""})`; });
   const routing = values.folder_routing === "explicit"
-    ? "When you start a TaskWeave task about one of them, pass its name as the folder argument (for example folder=\"" + folders[1][0] + "\")."
-    : "When you start a TaskWeave task about one of them, put its #name at the start of the prompt (for example #" + folders[1][0] + ").";
-  return `TaskWeave folders: ${listed.join(", ")}. ${routing} Without one, tasks run in #${values.default_folder || "workspace"}. Start a new task, not a follow-up, to switch folders.`;
+    ? "When you start a TaskWeave task about one of them, pass its name as the folder argument (for example folder=\"" + example + "\")."
+    : "When you start a TaskWeave task about one of them, put its #name at the start of the prompt (for example #" + example + ").";
+  const grouped = groups ? " Every repository in my TaskWeave folder groups is a folder too, named after its folder." : "";
+  return `TaskWeave folders: ${listed.join(", ")}.${grouped} ${routing} Without one, tasks run in #${values.default_folder || "workspace"}. Start a new task, not a follow-up, to switch folders.`;
 }
 function textBody(key, text, placeholder) {
   if (!text) return el("div", {class:"body placeholder", text: placeholder});
