@@ -99,6 +99,8 @@ ENV_ALLOW_EDITS = "CLAUDE_BRIDGE_ALLOW_EDITS"  # deprecated boolean alias, see l
 ENV_ALLOW_WEB = "TASKWEAVE_ALLOW_WEB"
 # Optional desktop notification when a job finishes. Off by default.
 ENV_DESKTOP_NOTIFY = "TASKWEAVE_DESKTOP_NOTIFY"
+# Diagnostic: record which _meta keys a client sends with start_task, as salted hashes (request_probe.py).
+ENV_DEBUG_REQUEST_META = "TASKWEAVE_DEBUG_REQUEST_META"
 # Claude jobs stream their events to stdout.txt so a running job can be followed. Off by default.
 ENV_STREAM_OUTPUT = "TASKWEAVE_STREAM_OUTPUT"
 # Jobs that wait for files the person uploads in the control center (uploads.py): open the control
@@ -157,7 +159,7 @@ _NO_LEGACY_NAMES = {
     ENV_PROVIDERS, ENV_DATA_DIRS, ENV_FOLDERS, ENV_DEFAULT_PERMISSION_MODE, ENV_DEFAULT_FOLDER, ENV_FOLDER_ROUTING,
     ENV_FOLDER_DETAILS, ENV_SHOW_FOLDER_PATHS, ENV_FOLDER_SETTINGS, ENV_FOLDER_GROUPS,
     ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY, ENV_STREAM_OUTPUT, ENV_OPEN_UPLOAD_PAGE, ENV_UPLOAD_WAIT_SECONDS,
-    ENV_DAILY_BUDGET_USD, ENV_MONTHLY_BUDGET_USD, ENV_TOOL_NAMES,
+    ENV_DEBUG_REQUEST_META, ENV_DAILY_BUDGET_USD, ENV_MONTHLY_BUDGET_USD, ENV_TOOL_NAMES,
     _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"],
 }
 
@@ -266,6 +268,7 @@ class Config:
     allow_web: bool = False
     desktop_notify: bool = False
     stream_output: bool = False
+    debug_request_meta: bool = False  # diagnostic probe of start_task's _meta (request_probe.py)
     # False here so a Config built in code (tests) never opens a browser; load_config defaults to True.
     open_upload_page: bool = False
     upload_wait_seconds: int = 1800
@@ -1088,6 +1091,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     allow_web = _bool(env, ENV_ALLOW_WEB, False, problems, warnings, sensitive=True)
     desktop_notify = _bool(env, ENV_DESKTOP_NOTIFY, False, problems, warnings)
     stream_output = _bool(env, ENV_STREAM_OUTPUT, False, problems, warnings)
+    debug_request_meta = _bool(env, ENV_DEBUG_REQUEST_META, False, problems, warnings)
     open_upload_page = _bool(env, ENV_OPEN_UPLOAD_PAGE, True, problems, warnings)
     upload_wait = _int(env, ENV_UPLOAD_WAIT_SECONDS, 1800, 60, problems, warnings)
     used_names, raw_names = _setting(env, ENV_TOOL_NAMES, problems, warnings)
@@ -1164,6 +1168,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         allow_web=allow_web,
         desktop_notify=desktop_notify,
         stream_output=stream_output,
+        debug_request_meta=debug_request_meta,
         open_upload_page=open_upload_page,
         upload_wait_seconds=upload_wait,
         tool_names=names_choice,

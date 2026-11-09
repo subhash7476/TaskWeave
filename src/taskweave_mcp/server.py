@@ -7,10 +7,10 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 
-from . import __version__, tool_names
-from .jobs import JobError, JobManager
+from . import __version__, request_probe, tool_names
+from .jobs import JobError, JobManager, valid_job_id
 
 log = logging.getLogger("taskweave_mcp.server")
 
@@ -96,16 +96,51 @@ def _respond(fn: Callable[[], Any]) -> str:
         })
 
 
+def follow_up(job: dict[str, Any]) -> str | None:
+    """The hint every start, check and result reply carries: the thread to pass on the next turn of the same
+    conversation (docs/architecture/thread-linking-plan.md, P0.1). Written from the job's own thread, never
+    from client input; None for a job from before threads existed."""
+    thread_id = job.get("thread_id")
+    if not valid_job_id(thread_id):
+        return None
+    turn = job.get("turn")
+    where = f"thread {thread_id}, turn {turn}" if isinstance(turn, int) else f"thread {thread_id}"
+    return f'This work is {where}. For a follow-up in this same conversation, pass thread_id="{thread_id}".'
+
+
+def _with_follow_up(job: dict[str, Any]) -> dict[str, Any]:
+    hint = follow_up(job)
+    if hint:
+        job["follow_up"] = hint
+    return job
+
+
+def request_meta(ctx: Context | None) -> tuple[dict[str, Any] | None, dict[str, str] | None]:
+    """The tool call's ``_meta`` and the client's name and version from the handshake, for the request
+    metadata probe (request_probe.py). ``(None, None)`` outside a real MCP request."""
+    if ctx is None:
+        return None, None
+    try:
+        request = ctx.request_context
+    except (LookupError, ValueError):
+        return None, None
+    meta = request.meta.model_dump(exclude_unset=True) if request.meta is not None else None
+    info = getattr(getattr(request.session, "client_params", None), "clientInfo", None)
+    client = {"name": str(info.name), "version": str(info.version)} if info is not None else None
+    return meta, client
+
+
 START_DESCRIPTION = """Start a long-running task in the background.
 
 Returns a job_id immediately (it never waits for the provider). Then poll
 {check}(job_id) and fetch the report with {get}(job_id).
 
-Every job belongs to a thread, which groups the turns of one conversation for
-review. Omit thread_id to start a new thread; to add a follow-up turn, pass the
-thread_id returned by an earlier job in the same conversation. A thread is for
-grouping only: each job starts a fresh provider session that does not remember
-earlier turns, so include any context the follow-up needs in the prompt. Set
+Every job belongs to a thread: the turns of one conversation, which the
+operator reviews together as one session. For every follow-up in the same
+conversation, pass the thread_id of the earlier job; each reply's "follow_up"
+says which. Omit thread_id only to start a new, unrelated conversation. Each
+job still starts a fresh provider session that does not remember earlier
+turns, so include any context the follow-up needs in the prompt. Set
 carry_context=true (off by default) to prepend a capped, redacted and clearly
 fenced tail of the previous completed turn's report from the same thread; a
 missing, running or failed previous turn is rejected with error_code
@@ -200,7 +235,10 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         carry_context: bool = False,
         folder: str | None = None,
         wait_for_files: bool = False,
+        ctx: Context | None = None,  # injected by FastMCP, never part of the tool's input schema
     ) -> str:
+        started: dict[str, str] = {}
+
         def run() -> dict[str, Any]:
             job = manager.submit(
                 prompt, permission_mode,
@@ -209,10 +247,8 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                 thread_id=thread_id, effort=effort, carry_context=carry_context,
                 folder=folder, wait_for_files=wait_for_files,
             )
-            job["next"] = (
-                f"Poll {name('check_task')}(job_id), then call {name('get_task_result')}(job_id). "
-                "Pass this thread_id with follow-up jobs in the same conversation."
-            )
+            started["job_id"] = job["job_id"]
+            job["next"] = f"Poll {name('check_task')}(job_id), then call {name('get_task_result')}(job_id)."
             if job.get("status") == "waiting_for_files":
                 job["next"] = (
                     "The job is waiting for the user's files. Tell the user to upload them in the TaskWeave "
@@ -224,12 +260,17 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
             if watch_url:
                 job["watch_url"] = watch_url
                 job["next"] += f" Open {watch_url} to follow this turn in the viewer."
-            return job
+            return _with_follow_up(job)
 
-        return _respond(run)
+        reply = _respond(run)
+        if manager.config.debug_request_meta:
+            meta, client = request_meta(ctx)
+            request_probe.record(manager.jobs_dir, tool="start_task", job_id=started.get("job_id"),
+                                 meta=meta, client=client)
+        return reply
 
     def check_task(job_id: str) -> str:
-        return _respond(lambda: manager.get_status(job_id))
+        return _respond(lambda: _with_follow_up(manager.get_status(job_id)))
 
     def get_task_result(job_id: str) -> str:
         def run() -> dict[str, Any]:
@@ -240,7 +281,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                     f"{len(files)} file(s) were returned as artifacts. Fetch each with "
                     f"{name('get_task_artifact')}(job_id, artifact_id)."
                 )
-            return result
+            return _with_follow_up(result)
 
         return _respond(run)
 

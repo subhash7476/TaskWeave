@@ -121,6 +121,11 @@ FIELDS: tuple[Field, ...] = (
     Field("stream_output", "Follow running jobs", "bool", cfg.ENV_STREAM_OUTPUT, True,
           "Claude jobs write their events as they happen, so the control center can show a live tail. "
           "Larger output files; the report is unchanged. Off keeps one result document at the end."),
+    Field("debug_request_meta", "Record request metadata (diagnostic)", "bool", cfg.ENV_DEBUG_REQUEST_META, True,
+          "For a short test only. Each start_task call adds a line to request-meta-probe.jsonl in the jobs "
+          "folder: the client's name and, for each key it sent in the call's _meta, a short salted hash of "
+          "the value, never the value. Shows whether the client sends a key that tells conversations apart. "
+          "Turn it off after the test."),
     Field("tool_names", "Tool names", "choice", cfg.ENV_TOOL_NAMES, True,
           "Which names the MCP tools have. Both (default): start_task, check_task and the rest, plus the "
           "older start_research_job names so existing setups keep working. Task or Research: one set only. "
