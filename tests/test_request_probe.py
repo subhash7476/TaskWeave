@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import sys
 
@@ -133,13 +134,43 @@ def test_on_a_call_without_a_request_records_no_meta(server):
     finished(m, started["job_id"])
     [line] = probe_lines(m.jobs_dir)
     assert line["job_id"] == started["job_id"] and line["meta"] is None and line["client"] is None
+    assert line["error_code"] is None
 
 
 def test_a_refused_start_is_still_recorded_without_a_job(server):
     m, mcp = server(debug_request_meta=True)
     assert call(mcp, "start_task", prompt=" ")["error_code"] == "invalid_prompt"
     [line] = probe_lines(m.jobs_dir)
-    assert line["job_id"] is None
+    assert line["job_id"] is None and line["error_code"] == "invalid_prompt"
+
+
+def server_log(caplog):
+    return [r.getMessage() for r in caplog.records if r.name == "taskweave_mcp.server"]
+
+
+def test_a_refused_start_logs_its_code_and_thread_never_the_prompt(server, caplog):
+    # In a ChatGPT test, six calls were refused and the log could not say why (thread-linking plan, v5.2).
+    m, mcp = server()
+    caplog.set_level(logging.INFO, logger="taskweave_mcp.server")
+    thread = "b" * 32
+    reply = call(mcp, "start_task", prompt="PROMPT-TEXT", permission_mode="bogus", thread_id=thread)
+    assert server_log(caplog) == [f"start_task refused for thread {thread}: {reply['error_code']}"]
+    assert "PROMPT-TEXT" not in caplog.text and reply["error"] not in caplog.text
+
+
+def test_a_refusal_never_logs_a_thread_id_that_is_not_one(server, caplog):
+    m, mcp = server()
+    caplog.set_level(logging.INFO, logger="taskweave_mcp.server")
+    reply = call(mcp, "start_task", prompt="x", thread_id="../not-an-id")
+    assert reply["error_code"] == "invalid_thread_id"
+    assert server_log(caplog) == ["start_task refused: invalid_thread_id"]
+
+
+def test_an_accepted_start_logs_no_refusal(server, caplog):
+    m, mcp = server()
+    caplog.set_level(logging.INFO, logger="taskweave_mcp.server")
+    finished(m, call(mcp, "start_task", prompt="x")["job_id"])
+    assert server_log(caplog) == []
 
 
 def test_request_meta_outside_a_request_is_empty():

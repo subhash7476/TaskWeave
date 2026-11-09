@@ -210,8 +210,10 @@ def unreachable_paths(
 
 
 def warning_texts(refs: Sequence[PathRef], job_folder: str, routing: str = "prompt") -> list[str]:
-    """One plain sentence per ref, telling the caller what to do instead. ``routing`` is the server's folder
-    routing setting: with ``explicit`` a tag or path in the prompt never picks the folder."""
+    """A short note per ref. The prompt may only quote the path (a pasted document, say) and the job runs
+    anyway, so each note says what to do if the job needs the path, not that something failed. ``routing``
+    is the server's folder routing setting: with ``explicit`` a tag or path in the prompt never picks the
+    folder."""
     out = []
     for ref in refs:
         if ref.folder is not None:
@@ -219,13 +221,13 @@ def warning_texts(refs: Sequence[PathRef], job_folder: str, routing: str = "prom
                    "thread's folder)" if routing == "prompt" else
                    f"folder={ref.folder!r}; this server does not take the folder from the prompt")
             out.append(
-                f"The prompt names {ref.text}, which is in the working folder {ref.folder!r}, but this job "
-                f"runs in {job_folder!r} and cannot reach it. To work there, start a new job with {how}."
+                f"The prompt mentions {ref.text}, in the working folder {ref.folder!r}; this job runs in "
+                f"{job_folder!r} and cannot reach it. If the job needs it, start a new job with {how}."
             )
         else:
             out.append(
-                f"The prompt names {ref.text}, which is outside this job's folder {job_folder!r} and every "
-                "working folder on this server, so the job cannot reach it. The operator can add it as a "
-                "working folder in the TaskWeave control center."
+                f"The prompt mentions {ref.text}, which this job cannot reach: it is outside the job's folder "
+                f"{job_folder!r} and every working folder on this server. If the job needs it, the operator "
+                "can add it as a working folder in the TaskWeave control center."
             )
     return out

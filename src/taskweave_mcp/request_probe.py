@@ -1,11 +1,11 @@
 """Diagnostic: what a client sends in a tool call's ``_meta`` (docs/architecture/thread-linking-plan.md, P0.2).
 
 Off by default (``TASKWEAVE_DEBUG_REQUEST_META``). When on, each ``start_task`` call appends one JSON line to
-``request-meta-probe.jsonl`` in the jobs folder: the time, the tool, the job ID, the client's name and
-version from the MCP handshake, and for each ``_meta`` key its JSON type and a short salted hash of its
-value. Never the value itself: equal hashes mean equal values, so two calls from one chat can be compared
-with a call from another chat without recording what was sent. The question it answers is whether the client
-sends a key that is the same for every call in one conversation and different in another.
+``request-meta-probe.jsonl`` in the jobs folder: the time, the tool, the job ID (or the error code of a refused
+call), the client's name and version from the MCP handshake, and for each ``_meta`` key its JSON type and a
+short salted hash of its value. Never the value itself: equal hashes mean equal values, so two calls from one
+chat can be compared with a call from another chat without recording what was sent. The question it answers is
+whether the client sends a key that is the same for every call in one conversation and different in another.
 
 The salt is random, kept in ``request-meta-probe.salt`` next to the probe file so hashes stay comparable
 across server restarts, and never logged. Recording never raises: a diagnostic must not affect the call.
@@ -86,8 +86,8 @@ def describe(meta: Mapping[str, Any] | None, key: bytes) -> dict[str, Any] | Non
 
 
 def record(jobs_dir: Path, *, tool: str, job_id: str | None, meta: Mapping[str, Any] | None,
-           client: Mapping[str, Any] | None) -> None:
-    """Append one probe line for a call. Never raises."""
+           client: Mapping[str, Any] | None, error_code: str | None = None) -> None:
+    """Append one probe line for a call; ``error_code`` is set when the call was refused. Never raises."""
     try:
         path = jobs_dir / PROBE_FILE
         if path.exists() and path.stat().st_size >= MAX_PROBE_BYTES:
@@ -99,6 +99,7 @@ def record(jobs_dir: Path, *, tool: str, job_id: str | None, meta: Mapping[str, 
             "at": datetime.now(timezone.utc).isoformat(),
             "tool": tool,
             "job_id": job_id,
+            "error_code": error_code,
             "client": {k: _name(v) for k, v in client.items()} if client else None,
             "meta": described,
         }

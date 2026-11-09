@@ -117,7 +117,15 @@ def test_warning_texts_say_what_to_do():
     texts = warning_texts([PathRef(r"E:\Data\NSE", "market"), PathRef(r"F:\x", None)], "workspace")
     assert "folder='market'" in texts[0] and "runs in 'workspace'" in texts[0]
     assert "#market in the prompt" in texts[0] and "stays in its thread's folder" in texts[0]
-    assert "control center" in texts[1] and "outside this job's folder 'workspace'" in texts[1]
+    assert "control center" in texts[1] and "outside the job's folder 'workspace'" in texts[1]
+
+
+def test_warning_texts_read_as_a_note_not_an_error():
+    # The prompt may only quote a path: in a ChatGPT test, a pasted document named a drive this server does
+    # not have, and the job ran fine. Each note says what to do if the job needs the path.
+    texts = warning_texts([PathRef(r"E:\Data\NSE", "market"), PathRef(r"F:\x", None)], "workspace")
+    for text in texts:
+        assert text.startswith("The prompt mentions ") and "If the job needs it" in text
 
 
 def test_warning_texts_with_explicit_routing_do_not_offer_a_tag():
