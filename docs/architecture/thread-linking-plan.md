@@ -1,7 +1,8 @@
 # Thread linking plan: one conversation, one session view
 
-**Status:** draft v5 (2026-11-09), not yet approved. Nothing is built. The plan went through four review
-rounds (see "Review history" at the end); the decisions it proposes are listed under "Decisions proposed".
+**Status:** draft v5.1 (2026-11-09). Nothing is built. The owner decided to keep the folder lock on
+2026-11-09; the other decisions await approval (see "Decisions"). The plan went through four review rounds
+(see "Review history" at the end).
 It changes one decision of the [thread carry-over design](thread-carryover-design.md) (R10): carrying
 context into a follow-up turn becomes automatic instead of opt-in.
 
@@ -46,10 +47,10 @@ guesswork.
 ## Rules
 
 - **One thread is one chat in one folder.** A chat that touches two folders becomes two threads. The
-  folder lock stays (`thread_folder_mismatch`, `job_policy.py:255-268`): a thread's folder bounds its
-  permission ceiling and what it can read, so a follow-up must never gain a new folder through the
-  model's choice. Had ChatGPT sent `thread_id`, the 2026-11-07 chat would have become two readable threads
-  (workspace, then the working folder) instead of 8.
+  folder lock stays (owner decision, 2026-11-09; `thread_folder_mismatch`, `job_policy.py:255-268`): a
+  thread's folder bounds its permission ceiling and what it can read, so a follow-up must never gain a
+  new folder through the model's choice. Had ChatGPT sent `thread_id`, the 2026-11-07 chat would have
+  become two readable threads (workspace, then the working folder) instead of 8.
 - **Prefer fragmentation over a wrong merge.** Fragmentation costs one click to fix. A wrong merge feeds
   one chat's report into another chat's job, and context that was already sent cannot be recalled.
 
@@ -170,9 +171,9 @@ Each item ships its own README, CLAUDE.md and CHANGELOG changes in the same pull
   `thread_conversation_mismatch`.
 - A live setting controls it. Ship it off in its first release and change the default after real use.
 
-**P0.5: suggestions (optional, owner's call)**
+**P0.5: suggestions (optional, decided after the P0.1 test)**
 
-- The cautious suggestions described in Safeguards item 10.
+- See "How suggestions would work" below, including the proposed rule for when to build them.
 
 ### Phase 1: carry engine
 
@@ -230,6 +231,52 @@ Each item ships its own README, CLAUDE.md and CHANGELOG changes in the same pull
 - A "Thread memory" fold in the viewer's turn view, read through `TEXT_FILES` (`viewer.py:43`).
 - The suggestions UI, if P0.5 is chosen.
 
+## How suggestions would work (P0.5)
+
+Suggestions are a tidy-up aid in the control center. Each one pre-fills the Group action for jobs that
+look like one chat; nothing is linked until the operator clicks.
+
+**What they can and cannot do.** A job that arrives with no thread signal starts at once in a new thread,
+with no carried context; the server never waits for the operator, so a suggestion can only appear after
+the job has started. Accepting it fixes the session view, and later follow-ups that do carry that thread's
+ID continue the joined thread. It gives no memory to that job, or to the next job that arrives without a
+signal: that one opens a new thread again. Automatic context for ChatGPT comes only from P0.1
+(`thread_id`) or P0.4 (the conversation key).
+
+**Walkthrough.** The 2026-11-07 chat, replayed as if neither P0.1 nor P0.4 worked:
+
+1. 13:51: ChatGPT starts job 1 in the working folder. It becomes thread A. No suggestion: nothing came
+   before it in that folder.
+2. 13:53: job 2 arrives without `thread_id` and becomes thread B. Once it finishes, its row in the thread
+   list gets a small "Same chat?" mark. Opening it shows a banner: possibly a follow-up to thread A, same
+   folder, started 1 minute after A finished, with the first line of each request side by side and two
+   buttons, **Add to that thread** and **Not the same chat**.
+3. **Add to that thread**: the job becomes turn 2 of thread A at once, and a short notice offers Undo
+   (Split out).
+4. **Not the same chat**: the mark goes away, and that pair is never suggested again.
+5. Coming back later to several pending suggestions: one "Tidy up" card under the folder heading, "5 jobs
+   look like follow-ups in one chat", listing each job's first line, with **Group all** and a **Not this
+   one** per job. For 2026-11-07 that is one card for the 6 jobs in the working folder; the 2 workspace
+   jobs (7 minutes apart) get their own card.
+
+**What makes a suggestion.** All of: the same folder; the job carried no thread signal; it started within
+N minutes (proposed: 60) of the previous job in that folder finishing; no other signal-less job in that
+folder overlapped it in time (overlap suggests two chats running in parallel); the pair was never
+dismissed; the job has finished. Suggestions show only in the control center, never as desktop
+notifications.
+
+**How mistakes are caught.** The first line of each request is shown side by side before the click; a
+wrong click is one Undo away; and a grouping changes context only for later follow-ups that carry that
+thread's ID, never for jobs that already ran.
+
+**How often they would appear.** With P0.1 working: rarely, only when ChatGPT forgets `thread_id`. With
+P0.4: never. With neither: about once per follow-up; the 2026-11-07 chat would have produced 5 in the
+working folder and 1 in the workspace.
+
+**When to build them (proposed).** Build P0.1, P0.2 and P0.3 first. Build suggestions only if, after the
+P0.1 test, all three hold: ChatGPT still forgets `thread_id`; the probe finds no per-conversation key; and
+grouping by hand with P0.3 feels like a chore in real use. Otherwise P0.3 alone is enough.
+
 ## Costs and accepted risks
 
 - Fixed cost per follow-up: at most 4,000 characters of tail plus 2,000 of digest, about 1.5k tokens. It
@@ -281,14 +328,22 @@ Each item ships its own README, CLAUDE.md and CHANGELOG changes in the same pull
   writer change without changing readers.
 - **Moving the composed prompt out of `prompt.txt`.** Rejected: the launcher and restart recovery read it.
 
-## Decisions proposed (awaiting the owner)
+## Decisions
 
-1. Keep the folder lock; a chat across folders becomes one thread per folder.
+Decided by the owner (2026-11-09):
+
+1. Keep the folder lock; a chat across folders becomes one thread per folder. If the split into one
+   thread per folder proves annoying in real use, the answer is an operator action in the control center
+   (with the same guards as Group), not a looser automatic rule.
+
+Proposed, awaiting the owner:
+
 2. Build P0.1 and P0.2 first and test them in a real chat before anything larger.
 3. `thread_context` defaults to `tail`.
 4. Conversation linking ships off in its first release.
 
-Open: whether to build suggestions (P0.5), and the value of N if so.
+Open: suggestions (P0.5). The owner asked how they would work and feel before deciding; see "How
+suggestions would work", which also proposes when to decide.
 
 ## Review history (2026-11-09)
 
@@ -305,3 +360,5 @@ Open: whether to build suggestions (P0.5), and the value of N if so.
   per-chat key from a per-user one; Group and Split out through a server-applied request file, with
   aliases; the setting and docs ship with Phase 1 and the setting is registered as live; the digest header
   carries the thread ID; strict mode plus digest defined.
+- **v5.1:** the owner decided to keep the folder lock; added a walkthrough of how suggestions would work
+  and a rule for when to build them.
