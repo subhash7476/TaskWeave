@@ -2,6 +2,18 @@
 
 All notable changes to TaskWeave. Releases are published on the public TaskWeave releases page (https://github.com/subhash7476/taskweave-releases/releases); TaskWeave is not published to PyPI.
 
+## Unreleased
+
+The design is in `docs/architecture/thread-linking-plan.md`. In a real ChatGPT chat on 0.3.0rc2, eight jobs each opened a new thread: ChatGPT passed `folder` every time but never `thread_id`, although its tool list has it.
+
+### Added
+
+- **Replies name the thread to continue.** `start_task`, `check_task` and `get_task_result` (and their older names) return `follow_up`: one sentence naming the job's thread and turn and the `thread_id` to pass on the next turn of the same conversation. It is written from the job's own thread, and jobs from before threads existed get none. Each job still starts a fresh session, and `carry_context` is unchanged.
+
+### Changed
+
+- The `start_task` description no longer calls a thread "for grouping only". It presents a thread as the conversation the operator reviews as one session, asks for `thread_id` on every follow-up and points to `follow_up`. The `next` hint after starting a job no longer repeats the thread advice. Refresh the connector in ChatGPT to see the new description.
+
 ## 0.3.0rc2 (2026-11-07)
 
 Second release candidate for 0.3.0. It adds folder routing to `0.3.0rc1`: a prompt can pick its working folder with a `#name` tag or the folder's full path, every response says where a job runs, two jobs that write never share a folder, folder changes in the control center apply to the next job, and folder groups make every repository in a parent folder a working folder. Install it with `-Tag v0.3.0rc2` (`--tag v0.3.0rc2` on macOS and Linux), and refresh the TaskWeave connector in ChatGPT afterwards, because ChatGPT keeps the tool list it saw last.

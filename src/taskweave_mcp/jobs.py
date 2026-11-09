@@ -513,8 +513,8 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
                         "Too many retained jobs; none can be removed yet. Try again later.",
                         code="too_many_jobs",
                     )
-                # A thread groups the turns of one client conversation. It is bookkeeping only:
-                # each job still runs in a fresh provider session.
+                # A thread is the turns of one client conversation, reviewed as one session; replies name
+                # it in follow_up (server.py). Each job still runs in a fresh provider session.
                 if thread_id is None:
                     thread_id, turn = uuid.uuid4().hex, 1
                 else:
