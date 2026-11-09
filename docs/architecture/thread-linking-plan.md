@@ -8,6 +8,9 @@ context into a follow-up turn becomes automatic instead of opt-in.
 
 Line numbers refer to `main` at d04ff57.
 
+**v5.2 (2026-11-09):** P0.1 and P0.2 passed a real ChatGPT test (see "Test of P0.1 and P0.2"). This
+version records the results and proposes changes to P0.4, P0.5 and Phase 1 (see "Decisions").
+
 ## Problem
 
 Every job belongs to a thread, and the control center already shows a thread as one conversation, turns in
@@ -33,6 +36,36 @@ From the owner's installed 0.3.0rc2 jobs folder, counted from metadata only (no 
   likely reason is the tool description, which calls a thread "for grouping only" and says a job does not
   remember earlier turns.
 - The first 2 jobs ran on an older build that day and have no folder recorded; they ran in the workspace.
+
+## Test of P0.1 and P0.2 (2026-11-09)
+
+The owner installed a dev build of `main` at 73a93db (labelled `0.3.0rc3.dev1`, installed with the
+installer's `--wheel`) and turned the probe on. Whether the ChatGPT connector was refreshed first was not
+recorded. 14 jobs in two chats, all `read_only`, $0.49 in total.
+
+- **Follow-ups pass.** In chat A, one prompt started three independent tasks within 7 seconds, each turn 1
+  of its own thread in the same working folder. That is parallel work, so no `thread_id` was expected.
+  Then 9 follow-ups in chat A (three per thread, turns 2 to 4) and 1 in chat B all passed `thread_id` and
+  joined the right thread: 10 of 10, against 0 of 8 on 2026-11-07. ChatGPT passed `carry_context=true`
+  every time.
+- **Strict carry refuses a follow-up while its predecessor runs.** 6 calls sent while the thread's
+  previous turn was still running were refused with `carry_context_unavailable`; ChatGPT then sent the
+  follow-ups one at a time. The server log does not record why a call was refused, so the code was
+  inferred from timing and from ChatGPT's own summary.
+- **Carry passes the report, not the files.** Three turn-2 jobs came out incomplete because the work they
+  built on was in the previous turn's returned files (Markdown, CSV), and the carried report only named
+  them. One could not be done at all. ChatGPT then pasted the material into its later prompts.
+- **The path warning fires on quoted text.** A document names a path on another drive. When ChatGPT
+  pasted that text into three prompts, each job got a warning that the path is outside every working
+  folder. The warning is computed from the client's text only, before carry (`jobs.py:418`, `:435`), so
+  it works as designed, but it reads as an error.
+- **The probe passes.** The client is `openai-mcp` 1.0.0 and sends eight `_meta` keys: `openai/session`,
+  `openai/subject`, `openai/organization`, `openai/locale`, `openai/userAgent`, `openai/userLocation`,
+  `timezone` and `timezone_offset_minutes`. `openai/session` was the same on all 18 calls in chat A
+  (17 minutes), different in chat B, and unchanged in chat B across a page reload. `openai/subject` and
+  `openai/organization` were the same in both chats: they identify the user and the organization and must
+  never link jobs.
+- Not tested yet: a chat resumed days later, a tunnel restart or connector refresh, the mobile app.
 
 ## Goals
 
@@ -62,7 +95,7 @@ link jobs automatically.
 | Signal | Who asserts it | Trusted when |
 |---|---|---|
 | `thread_id` argument | The client's model | It is well formed (`valid_job_id`), names a known thread or alias, and the job's folder matches the thread's |
-| Conversation key in the request's `_meta` | The platform, not the model | Only after the probe (P0.2) proves it is per conversation: the same value within one chat, a different value in another chat, and stable across a reconnect |
+| Conversation key in the request's `_meta` (`openai/session` for ChatGPT) | The platform, not the model | The probe passed on 2026-11-09: the same value within one chat and across a reload, a different value in another chat. Stability over days and reconnects is still to be seen, so P0.4 ships off |
 | Operator action (Group, Split out, accepting a suggestion) | The operator, in the control center | Always, within the guards below |
 
 Inferred, so never linked automatically: time proximity, same folder, similar prompt text, the MCP
@@ -85,6 +118,9 @@ folder.
    - the job names another folder: continue the chat's thread for that folder, or open a new sibling
      thread there, linked by the same key. This is not an error, because a chat may span folders. No
      context crosses between folders.
+
+   The 2026-11-09 test led to a proposal to replace this step: the key groups threads into a
+   conversation and never continues a thread by itself (see P0.4).
 3. **No signal:** a new thread.
 4. **Operator actions** change membership afterwards.
 
@@ -154,6 +190,7 @@ Each item ships its own README, CLAUDE.md and CHANGELOG changes in the same pull
   in chat B, then one in chat A after a reload. It passes when A matches A, A differs from B, and A
   survives the reload. This tests the whole path, tunnel client included. Steps: the README's "Checking
   what the client sends".
+- **Result (2026-11-09): both passed.** See "Test of P0.1 and P0.2".
 
 **P0.3: Group and Split out**
 
@@ -168,15 +205,40 @@ Each item ships its own README, CLAUDE.md and CHANGELOG changes in the same pull
   flat list sorted by last activity (`viewer.py:329`) and does not show the folder (`viewer_page.js:93-99`).
 - The control center shows these actions only behind its page token, as it does for cancel.
 
-**P0.4: conversation linking (only if the probe passes)**
+**P0.4: conversation linking (the probe passed on 2026-11-09)**
 
-- `conversation_ref` (salted HMAC), the folder rules from "Resolution order" step 2, and
-  `thread_conversation_mismatch`.
+- The key is `_meta["openai/session"]` from the client `openai-mcp`. Read only that key, and only from
+  that client; another client gets its own probe first. Never `openai/subject` or `openai/organization`.
+- `conversation_ref` (salted HMAC) on every job, and `thread_conversation_mismatch` when a `thread_id`
+  belongs to another conversation.
+- **Proposed after the test: the key groups threads; it never merges them.** Chat A ran three independent
+  tasks in parallel in one folder, and ChatGPT kept each in its own thread with `thread_id`. Under
+  "Resolution order" step 2 as written, the second and third tasks would have continued the first task's
+  thread, and automatic carry would then feed one task's report into another task's turn. Instead:
+  - a job with the key and no `thread_id` opens a new thread recorded under that conversation, in any
+    folder;
+  - the control center shows a conversation's threads together under one heading, oldest first;
+  - only `thread_id` continues a thread, and carry stays inside one thread.
+
+  The cost: a follow-up that arrives without `thread_id` gets no carried context, only the grouped view.
+  ChatGPT sent `thread_id` on every follow-up in the test, so this should be the rare case. If accepted,
+  Goal 1 and the first rule read: one ChatGPT chat shows as one conversation, with one thread per line of
+  work in one folder.
 - A live setting controls it. Ship it off in its first release and change the default after real use.
 
-**P0.5: suggestions (optional, decided after the P0.1 test)**
+**P0.5: suggestions (not needed after the 2026-11-09 test)**
 
-- See "How suggestions would work" below, including the proposed rule for when to build them.
+- The rule in "When to build them" does not hold: ChatGPT now sends `thread_id`, and the probe found a
+  per-chat key. Proposed: do not build them. "How suggestions would work" stays below for the record.
+
+**Small fixes found in the test (any time)**
+
+- Log the error code of every refused `start_task` call (never the prompt) and add it to the probe line,
+  so a refusal can be explained without the client's chat.
+- Reword the unreachable-path warning so quoted text does not read as an error, for example: "The prompt
+  mentions `X:\other`, which this job cannot reach. If the job needs it, add it as a working folder in the
+  control center."
+- The Settings page did not show the probe setting, with six others. Fixed in PR #50.
 
 ### Phase 1: carry engine
 
@@ -210,6 +272,17 @@ Each item ships its own README, CLAUDE.md and CHANGELOG changes in the same pull
   is deleting, is skipped with a reason in metadata and a warning in the response. When the client's
   prompt leaves no room, the context shrinks or is skipped; `prompt_too_long` stays strict-only.
 - Fencing and redaction stay as in `_with_carry_context` (`job_threads.py:148-175`).
+- **The previous turn's files (proposed after the test).** Carry also attaches the predecessor's returned
+  text files (Markdown, CSV, JSON, Mermaid, plain text) through the read-only attachment path that the
+  client's own attachments use (`attachments.py`), capped by count and total size, and the carried block
+  names them. A file over the cap is listed by name, not attached. The mode guard applies to the files as
+  it does to the report. A `read_only` job writes nothing into its folder, so for those jobs the returned
+  files are the only record of the work.
+- **A follow-up waits for a running predecessor (proposed after the test).** Today a follow-up sent while
+  the previous turn is queued or running is refused (6 refusals in the test). Carrying an older completed
+  turn instead would feed stale context. The new job is queued behind its predecessor and starts when that
+  turn finishes. If the predecessor fails or is cancelled, automatic mode carries the latest completed
+  turn with a warning, and strict mode fails the job with `carry_context_unavailable`.
 
 ### Phase 2: digest
 
@@ -287,6 +360,7 @@ grouping by hand with P0.3 feels like a chore in real use. Otherwise P0.3 alone 
 - The injection surface widens to every automatically carried turn. Mitigated by fencing, redaction and
   the permission-mode guard.
 - The deterministic digest loses detail; the thread's working folder is the real memory. The docs say so.
+- Attaching the previous turn's files costs more when they are large; the caps bound it.
 - With no conversation key, a wrong `thread_id` from the model is accepted (see Safeguards).
 
 ## Tests
@@ -302,16 +376,20 @@ grouping by hand with P0.3 feels like a chore in real use. Otherwise P0.3 alone 
 - Phase 1: `client_prompt.txt` across launch, restart and a job queued before the upgrade; automatic
   carry (the skip-and-reason matrix) against strict (today's errors unchanged); the mode guard; latest
   completed predecessor; live reload of `thread_context`; restart needed without a profile; the config
-  validation message; `off` restores today's behavior exactly.
+  validation message; `off` restores today's behavior exactly; the predecessor's files attached under the
+  caps and the mode guard; a follow-up queued behind a running predecessor, including a predecessor that
+  fails or is cancelled.
 - Phase 2: the write trigger (`report_persisted`, final status); cap and oldest-first compaction; the
   reader's entry dropping and mode filtering; a digest from another thread is ignored.
 
 ## Build order
 
-1. P0.1 and P0.2 in one pull request, then one real ChatGPT chat to test both.
-2. P0.3 while the results come in.
-3. P0.4 if the probe passes.
-4. Phase 1, then Phase 2, then Phase 3.
+1. P0.1 and P0.2 in one pull request, then one real ChatGPT chat to test both. Done: both passed on
+   2026-11-09.
+2. P0.3 while the results come in. Built on `feature/thread-group-split`; not merged yet.
+3. P0.4, now that the probe passed, with the grouping change if the owner accepts it.
+4. Phase 1 with the two additions from the test, then Phase 2, then Phase 3.
+5. The small fixes from the test whenever convenient. P0.5 is not built unless the owner decides otherwise.
 
 ## Alternatives considered
 
@@ -339,14 +417,18 @@ Decided by the owner (2026-11-09):
    thread per folder proves annoying in real use, the answer is an operator action in the control center
    (with the same guards as Group), not a looser automatic rule.
 
+Done:
+
+2. P0.1 and P0.2 were built first and passed a real chat test on 2026-11-09.
+
 Proposed, awaiting the owner:
 
-2. Build P0.1 and P0.2 first and test them in a real chat before anything larger.
 3. `thread_context` defaults to `tail`.
 4. Conversation linking ships off in its first release.
-
-Open: suggestions (P0.5). The owner asked how they would work and feel before deciding; see "How
-suggestions would work", which also proposes when to decide.
+5. The conversation key groups threads into a conversation and never merges them into one thread (P0.4).
+6. Suggestions (P0.5) are not built: the test met none of the conditions for building them.
+7. Carry attaches the previous turn's text files, within caps (Phase 1).
+8. A follow-up sent while its predecessor runs waits for it instead of being refused (Phase 1).
 
 ## Review history (2026-11-09)
 
@@ -365,3 +447,6 @@ suggestions would work", which also proposes when to decide.
   carries the thread ID; strict mode plus digest defined.
 - **v5.1:** the owner decided to keep the folder lock; added a walkthrough of how suggestions would work
   and a rule for when to build them.
+- **v5.2:** results of the first real ChatGPT test: P0.1 and P0.2 passed. Proposed: group threads by
+  conversation instead of merging them, drop suggestions, carry the previous turn's files, and queue a
+  follow-up behind a running turn. Two small fixes listed.
