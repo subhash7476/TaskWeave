@@ -448,9 +448,12 @@ let settingsData = null, editing = null, draft = {}, fieldErrors = {}, notice = 
 const GROUPS = [
   ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "data_dirs", "jobs_dir", "claude_bin"]],
   ["Working folders", "Applies to the next job when the server runs with this profile, as the Connect page's launcher does", ["folders", "folder_groups", "folder_details", "default_folder", "default_permission_mode", "folder_routing", "show_folder_paths"]],
-  ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days"]],
+  ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days",
+    "daily_budget_usd", "monthly_budget_usd"]],
+  ["Server behavior", "Needs a restart of the tunnel client", ["tool_names", "viewer_url", "stream_output", "desktop_notify"]],
   ["Providers", "Needs a restart of the tunnel client", ["providers", "provider"]],
   ["Claude Code: models and effort", "Applies to the next job, no restart", ["models", "default_model", "efforts", "default_effort", "max_cost_usd", "fallback_model"]],
+  ["Diagnostics", "Needs a restart of the tunnel client; turn it off after the test", ["debug_request_meta"]],
 ];
 const LABELS = {read_only: "Read only", read_write: "Read and write", full_repository: "Full repository",
                 low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max",

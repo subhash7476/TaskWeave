@@ -15,6 +15,11 @@ The design is in `docs/architecture/thread-linking-plan.md`. In a real ChatGPT c
 
 - The `start_task` description no longer calls a thread "for grouping only". It presents a thread as the conversation the operator reviews as one session, asks for `thread_id` on every follow-up and points to `follow_up`. The `next` hint after starting a job no longer repeats the thread advice. Refresh the connector in ChatGPT to see the new description.
 
+### Fixed
+
+- **Every setting is on the control center's Settings page.** The page showed only the settings in its own list, so seven could be set only in the settings file or the environment: the daily and monthly budgets (now under *Server limits*), *Tool names*, *Viewer URL*, *Follow running jobs* and *Desktop notification* (a new *Server behavior* group), and *Record request metadata (diagnostic)* (a new *Diagnostics* group). A test now fails when a setting has no place on the page.
+- **The budgets say they need a restart.** The server reads the daily and monthly budgets when it starts, but saving a change in Settings did not say a restart was needed. It now does. A test checks that every setting marked as applying to the next job is really re-read before each job.
+
 ## 0.3.0rc2 (2026-11-07)
 
 Second release candidate for 0.3.0. It adds folder routing to `0.3.0rc1`: a prompt can pick its working folder with a `#name` tag or the folder's full path, every response says where a job runs, two jobs that write never share a folder, folder changes in the control center apply to the next job, and folder groups make every repository in a parent folder a working folder. Install it with `-Tag v0.3.0rc2` (`--tag v0.3.0rc2` on macOS and Linux), and refresh the TaskWeave connector in ChatGPT afterwards, because ChatGPT keeps the tool list it saw last.

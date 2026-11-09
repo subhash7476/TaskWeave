@@ -189,3 +189,15 @@ def test_policy_changes_apply_to_the_next_job_without_restart(setup, managers, m
     assert job["effort"] == "high" and job["model"] == "claude-opus-5-5"
     path.write_text("broken = [", encoding="utf-8")  # a broken file keeps the startup values
     assert m.submit("z")["effort"] == "medium"
+
+
+def test_a_setting_that_needs_no_restart_is_really_re_read_before_each_job():
+    """restart=False promises the next job sees a change. Only two things re-read a profile: the live folder
+    settings and the model policy. The budgets claimed it too, but jobs.py reads them from the startup config.
+    """
+    from taskweave_mcp import config as cfg
+
+    live = set(cfg.LIVE_FOLDER_ENVS)
+    policy = set(settings.CLAUDE_FIELD_KEYS) - {"claude_bin"}
+    wrong = [f.key for f in settings.FIELDS if not f.restart and f.env not in live and f.key not in policy]
+    assert wrong == []

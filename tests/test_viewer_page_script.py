@@ -53,3 +53,40 @@ def test_the_connect_step_uses_the_server_supplied_claude_desktop_entry():
     start = html.index("function wizSnippet")
     end = html.index("async function wizClaudeLoad")
     assert "sug.taskweave_command" not in html[start:end], "the page must display the server entry, not build its own"
+
+
+def settings_groups() -> list[tuple[str, str, list[str]]]:
+    """GROUPS from the page script: (title, subtitle, setting keys), in page order."""
+    script = inline_script()
+    start = script.index("const GROUPS = [")
+    block = script[start:script.index("];", start)]
+    rows = re.finditer(r'\[\s*"([^"]+)",\s*"([^"]*)",\s*\[([^\]]*)\]\s*\]', block)
+    return [(row.group(1), row.group(2), re.findall(r'"([a-z_]+)"', row.group(3))) for row in rows]
+
+
+def test_every_setting_has_a_place_on_the_settings_page():
+    """The Settings page shows only the keys GROUPS lists, so a setting left out can never be set there.
+
+    Seven were missing before this test existed, among them the request metadata probe the README tells
+    people to turn on in Settings. A provider's own settings get their own group and are not listed.
+    """
+    from taskweave_mcp import settings
+
+    groups = settings_groups()
+    titles = [title for title, _, _ in groups]
+    assert "Folders" in titles and "Claude Code: models and effort" in titles, "GROUPS no longer parses"
+    listed = [key for _, _, keys in groups for key in keys]
+    fields = {field.key: field for field in settings.fields()}
+    assert len(listed) == len(set(listed)), "a setting is listed in two groups"
+    assert sorted(key for key, field in fields.items() if field.provider is None and key not in listed) == []
+    assert sorted(set(listed) - set(fields)) == [], "GROUPS lists a setting that does not exist"
+
+
+def test_each_settings_group_says_truthfully_whether_a_restart_is_needed():
+    from taskweave_mcp import settings
+
+    fields = {field.key: field for field in settings.fields()}
+    for title, subtitle, keys in settings_groups():
+        restart = "needs a restart" in subtitle.lower()
+        assert restart or "applies to the next job" in subtitle.lower(), title
+        assert [key for key in keys if fields[key].restart != restart] == [], title
