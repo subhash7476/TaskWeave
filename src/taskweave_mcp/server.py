@@ -7,9 +7,9 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 
-from . import __version__, tool_names
+from . import __version__, request_probe, tool_names
 from .jobs import JobError, JobManager, valid_job_id
 
 log = logging.getLogger("taskweave_mcp.server")
@@ -113,6 +113,21 @@ def _with_follow_up(job: dict[str, Any]) -> dict[str, Any]:
     if hint:
         job["follow_up"] = hint
     return job
+
+
+def request_meta(ctx: Context | None) -> tuple[dict[str, Any] | None, dict[str, str] | None]:
+    """The tool call's ``_meta`` and the client's name and version from the handshake, for the request
+    metadata probe (request_probe.py). ``(None, None)`` outside a real MCP request."""
+    if ctx is None:
+        return None, None
+    try:
+        request = ctx.request_context
+    except (LookupError, ValueError):
+        return None, None
+    meta = request.meta.model_dump(exclude_unset=True) if request.meta is not None else None
+    info = getattr(getattr(request.session, "client_params", None), "clientInfo", None)
+    client = {"name": str(info.name), "version": str(info.version)} if info is not None else None
+    return meta, client
 
 
 START_DESCRIPTION = """Start a long-running task in the background.
@@ -220,7 +235,10 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         carry_context: bool = False,
         folder: str | None = None,
         wait_for_files: bool = False,
+        ctx: Context | None = None,  # injected by FastMCP, never part of the tool's input schema
     ) -> str:
+        started: dict[str, str] = {}
+
         def run() -> dict[str, Any]:
             job = manager.submit(
                 prompt, permission_mode,
@@ -229,6 +247,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                 thread_id=thread_id, effort=effort, carry_context=carry_context,
                 folder=folder, wait_for_files=wait_for_files,
             )
+            started["job_id"] = job["job_id"]
             job["next"] = f"Poll {name('check_task')}(job_id), then call {name('get_task_result')}(job_id)."
             if job.get("status") == "waiting_for_files":
                 job["next"] = (
@@ -243,7 +262,12 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                 job["next"] += f" Open {watch_url} to follow this turn in the viewer."
             return _with_follow_up(job)
 
-        return _respond(run)
+        reply = _respond(run)
+        if manager.config.debug_request_meta:
+            meta, client = request_meta(ctx)
+            request_probe.record(manager.jobs_dir, tool="start_task", job_id=started.get("job_id"),
+                                 meta=meta, client=client)
+        return reply
 
     def check_task(job_id: str) -> str:
         return _respond(lambda: _with_follow_up(manager.get_status(job_id)))

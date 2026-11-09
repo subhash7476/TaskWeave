@@ -146,11 +146,14 @@ Each item ships its own README, CLAUDE.md and CHANGELOG changes in the same pull
   it on the next result. Record whether the connector was refreshed when judging the test.
 - Pass mark: `thread_id` sent on 3 of 3 follow-ups in a real multi-turn chat. Anything less means Group
   (and suggestions) carry the load.
-- Probe, behind a debug setting that is off by default: on `start_task`, log the `_meta` key names plus a
-  short salted hash of each value, never the value itself. The pinned SDK exposes `_meta` on every tool
+- Probe, behind a debug setting that is off by default (`TASKWEAVE_DEBUG_REQUEST_META`): each `start_task`
+  call appends a line to `request-meta-probe.jsonl` in the jobs folder with the client's name and version
+  and, for each `_meta` key, its type and a short salted hash of its value, never the value itself. The salt
+  is kept next to the file, so hashes compare across restarts. The pinned SDK exposes `_meta` on every tool
   call (`RequestContext.meta`, reachable through FastMCP's `Context`). Test with two calls in chat A, one
   in chat B, then one in chat A after a reload. It passes when A matches A, A differs from B, and A
-  survives the reload. This tests the whole path, tunnel client included.
+  survives the reload. This tests the whole path, tunnel client included. Steps: the README's "Checking
+  what the client sends".
 
 **P0.3: Group and Split out**
 

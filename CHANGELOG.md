@@ -9,6 +9,7 @@ The design is in `docs/architecture/thread-linking-plan.md`. In a real ChatGPT c
 ### Added
 
 - **Replies name the thread to continue.** `start_task`, `check_task` and `get_task_result` (and their older names) return `follow_up`: one sentence naming the job's thread and turn and the `thread_id` to pass on the next turn of the same conversation. It is written from the job's own thread, and jobs from before threads existed get none. Each job still starts a fresh session, and `carry_context` is unchanged.
+- **Request metadata probe** (diagnostic, off by default). With `TASKWEAVE_DEBUG_REQUEST_META=true` (*Record request metadata (diagnostic)* in the control center), each `start_task` call adds a line to `request-meta-probe.jsonl` in the jobs folder: the client's name and version, and for each key in the call's `_meta` its type and a salted hash of its value, never the value. It shows whether a client such as ChatGPT sends a key that tells conversations apart; the README's "Checking what the client sends" has the test. The tool's input schema is unchanged.
 
 ### Changed
 
