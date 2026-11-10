@@ -24,7 +24,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import cancel_requests, stream_output
+from . import cancel_requests, stream_output, thread_moves
 from .config import ENV_JOBS_DIR, ConfigError, jobs_dir_override, resolve_default_jobs_dir
 from .pathing import (
     LEGACY_REPLY_ARTIFACTS_DIR,
@@ -236,11 +236,18 @@ def summarize(job_dir: Path) -> dict[str, Any]:
         except OSError:
             created = None
     turn = meta.get("turn")
+    source = meta.get("thread_source")
     return {
         "job_id": job_dir.name,
         "thread_id": _thread_id(meta) or job_dir.name,
         "grouped": _thread_id(meta) is not None,
         "turn": turn if isinstance(turn, int) else None,
+        # How the job joined its thread (new, argument, alias, operator), so a wrong link stands out.
+        "thread_source": source if isinstance(source, str) and len(source) <= 32 else None,
+        "former_thread_ids": thread_moves.former_threads(meta),
+        # Jobs from older versions record no folder; they ran in the workspace.
+        "folder": thread_moves.job_folder(meta),
+        "folder_recorded": thread_moves.folder_recorded(meta),
         "status": meta.get("status") or "unknown",
         "reason": meta.get("reason"),
         "created_at": created,
@@ -306,7 +313,9 @@ def job_detail_data(job_dir: Path) -> dict[str, Any]:
 
 
 def group_threads(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Fold job summaries into thread summaries, newest activity first."""
+    """Fold job summaries into thread summaries, newest activity first.
+
+    A thread's folder is its latest turn's, as for a follow-up (``_thread_folder``)."""
     by_thread: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         by_thread.setdefault(row["thread_id"], []).append(row)
@@ -317,6 +326,8 @@ def group_threads(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         threads.append({
             "thread_id": thread_id,
             "grouped": turns[0]["grouped"],
+            "folder": turns[-1]["folder"],
+            "folder_recorded": all(t["folder_recorded"] for t in turns),
             "turns": len(turns),
             "title": turns[0]["preview"],
             "latest_preview": turns[-1]["preview"],
@@ -328,6 +339,15 @@ def group_threads(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         })
     threads.sort(key=lambda t: t["updated_at"] or "", reverse=True)
     return threads
+
+
+def folder_sections(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The thread list under folder headings: the folder with the newest activity first, and in each
+    folder its threads newest activity first (``threads`` comes sorted that way)."""
+    sections: dict[str, list[str]] = {}
+    for thread in threads:
+        sections.setdefault(thread["folder"], []).append(thread["thread_id"])
+    return [{"folder": name, "thread_ids": ids} for name, ids in sections.items()]
 
 
 def _turn_order(row: dict[str, Any]) -> tuple[int, str]:
@@ -434,12 +454,14 @@ def create_viewer_app(
             hits = {r["job_id"] for r in rows if _matches(dirs[r["job_id"]], r, q)}
             threads = [t for t in threads if hits.intersection(t["job_ids"])]
         return JSONResponse(
-            {"threads": threads, "count": len(threads), "jobs_dir": str(jobs_dir)},
+            {"threads": threads, "count": len(threads), "folders": folder_sections(threads),
+             "jobs_dir": str(jobs_dir)},
             headers=_headers(),
         )
 
     async def thread_detail(request: Request) -> Response:
-        """Accepts a thread id, or a job id (resolved to that job's thread)."""
+        """Accepts a thread id, a job id (resolved to that job's thread), or an old thread id that Group or
+        Split out left behind when its jobs now sit in one thread."""
         if (bad := guard(request)) is not None:
             return bad
         jobs_dir = folder(request)
@@ -453,10 +475,14 @@ def create_viewer_app(
         members = [r for r in rows if r["thread_id"] == ref]
         if not members:
             job = next((r for r in rows if r["job_id"] == ref), None)
-            if job is None:
-                return JSONResponse({"error": "not found"}, status_code=404)
-            focus = job["job_id"]
-            members = [r for r in rows if r["thread_id"] == job["thread_id"]]
+            if job is not None:
+                focus = job["job_id"]
+                members = [r for r in rows if r["thread_id"] == job["thread_id"]]
+            else:
+                now_in = {r["thread_id"] for r in rows if ref in r["former_thread_ids"]}
+                if len(now_in) != 1:
+                    return JSONResponse({"error": "not found"}, status_code=404)
+                members = [r for r in rows if r["thread_id"] in now_in]
         thread = group_threads(members)[0]
         turns = [job_detail_data(jobs_dir / r["job_id"]) for r in sorted(members, key=_turn_order)]
         return JSONResponse({

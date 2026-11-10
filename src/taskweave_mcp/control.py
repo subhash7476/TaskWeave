@@ -41,6 +41,7 @@ from . import (
     onboarding,
     settings,
     stream_output,
+    thread_moves,
     tunnel_checks,
     tunnel_setup,
     uploads,
@@ -270,6 +271,99 @@ def create_control_app(
         if not written:
             return _json({"error": "not found"}, 404)
         return _json({"requested": True, "server_running": cancel_requests.server_running(jobs_dir)})
+
+    # ---- Group and Split out (see thread_moves.py) ----
+    # The page previews a move from the metadata on disk, then asks for it; the running server checks it
+    # again against its own state and applies it, like a cancel. Nothing here writes metadata.json.
+
+    def move_selection(jobs: dict[str, dict[str, Any]], payload: dict[str, Any]
+                       ) -> tuple[str, list[tuple[str, str | None]]] | Response:
+        action = payload.get("action")
+        try:
+            if action == thread_moves.GROUP:
+                ids = payload.get("thread_ids")
+                if (not isinstance(ids, list) or not 2 <= len(ids) <= thread_moves.MAX_JOBS
+                        or not all(isinstance(i, str) and JOB_ID_RE.fullmatch(i) for i in ids)):
+                    return _json({"error": "Pick at least two threads."}, 400)
+                return action, thread_moves.select_threads(jobs, ids)
+            if action == thread_moves.SPLIT:
+                job_id = payload.get("job_id")
+                if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
+                    return _json({"error": "invalid job id"}, 400)
+                return action, thread_moves.select_job(jobs, job_id)
+        except KeyError:
+            return _json({"error": "A picked thread or job no longer exists, or comes from the original prototype "
+                                   "layout (job.json), which no server loads, so it cannot move."}, 404)
+        return _json({"error": "unknown action"}, 400)
+
+    def move_preview(jobs_dir: Path, plan: thread_moves.Plan) -> dict[str, Any]:
+        body = plan.public()
+        for thread in body["threads"]:
+            if thread["new"]:
+                thread["thread_id"] = None  # the server picks the new thread's ID when it applies the move
+            for turn in thread["turns"]:
+                turn["preview"] = prompt_preview(_read(jobs_dir / turn["job_id"] / "prompt.txt")[0])
+        body["server_running"] = cancel_requests.server_running(jobs_dir)
+        return body
+
+    async def planned_move(request: Request) -> tuple[Path, dict[str, Any], str, list, thread_moves.Plan] | Response:
+        if (bad := write_guard(request)) is not None:
+            return bad
+        payload = await json_body(request)
+        if isinstance(payload, Response):
+            return payload
+        jobs_dir = jobs_dir_for(request)
+        if jobs_dir is None or not jobs_dir.is_dir():
+            return _json({"error": "no jobs folder"}, 404)
+        jobs = await run_in_threadpool(thread_moves.read_jobs, jobs_dir)
+        chosen = move_selection(jobs, payload)
+        if isinstance(chosen, Response):
+            return chosen
+        action, selection = chosen
+        return jobs_dir, payload, action, selection, thread_moves.plan(action, selection, jobs)
+
+    async def thread_move_preview(request: Request) -> Response:
+        """What Group or Split out would make of the picked threads or job; nothing is written."""
+        planned = await planned_move(request)
+        if isinstance(planned, Response):
+            return planned
+        jobs_dir, _, _, _, plan = planned
+        return _json(move_preview(jobs_dir, plan))
+
+    async def thread_move_apply(request: Request) -> Response:
+        """Ask the server to apply the move the page previewed. Refused when the threads changed since."""
+        planned = await planned_move(request)
+        if isinstance(planned, Response):
+            return planned
+        jobs_dir, payload, action, selection, plan = planned
+        sent = payload.get("selection")
+        if not isinstance(sent, list) or not all(isinstance(i, dict) for i in sent):
+            return _json({"error": "missing the previewed selection"}, 400)
+        if {(i.get("job_id"), i.get("thread_id")) for i in sent} != set(selection) or len(sent) != len(selection):
+            return _json({"error": "The threads changed since the preview. Check the new preview.",
+                          "preview": move_preview(jobs_dir, plan)}, 409)
+        if plan.problems:
+            return _json({"error": plan.problems[0], "preview": move_preview(jobs_dir, plan)}, 409)
+        try:
+            request_id = await run_in_threadpool(thread_moves.write_request, jobs_dir, action, selection)
+        except OSError as exc:
+            return _json({"error": f"Could not record the request ({type(exc).__name__})."}, 500)
+        if request_id is None:
+            return _json({"error": "The jobs folder's thread-requests folder is not a plain folder."}, 500)
+        return _json({"requested": True, "request_id": request_id,
+                      "server_running": cancel_requests.server_running(jobs_dir)})
+
+    async def thread_move_state(request: Request) -> Response:
+        if (bad := token_guard(request)) is not None:
+            return bad
+        request_id = request.path_params["request_id"]
+        if not JOB_ID_RE.fullmatch(request_id):
+            return _json({"error": "invalid request id"}, 400)
+        jobs_dir = jobs_dir_for(request)
+        if jobs_dir is None:
+            return _json({"error": "no jobs folder"}, 404)
+        state = await run_in_threadpool(thread_moves.request_state, jobs_dir, request_id)
+        return _json({**state, "server_running": cancel_requests.server_running(jobs_dir)})
 
     # ---- jobs that wait for files (see uploads.py) ----
     upload_lock = threading.Lock()
@@ -972,6 +1066,9 @@ def create_control_app(
         Route("/api/onboarding/test", onboarding_start_test, methods=["POST"]),
         Route("/api/onboarding/test", onboarding_test_state, methods=["GET"]),
         Route("/api/jobs/{job_id}/cancel", cancel_job, methods=["POST"]),
+        Route("/api/thread-moves/preview", thread_move_preview, methods=["POST"]),
+        Route("/api/thread-moves", thread_move_apply, methods=["POST"]),
+        Route("/api/thread-moves/{request_id}", thread_move_state, methods=["GET"]),
         Route("/api/jobs/{job_id}/files", upload_files, methods=["POST"]),
         Route("/api/uploads", list_uploads, methods=["GET"]),
         Route("/api/presence", presence, methods=["GET"]),

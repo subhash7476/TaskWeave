@@ -87,22 +87,148 @@ async function loadList() {
   listData = r.ok ? await r.json() : {count: 0, threads: [], jobs_dir: "(this jobs folder is not available)"};
   if (view === "jobs") renderList();
 }
+/* The list sits under folder headings (the server's "folders": the folder with the newest activity first,
+   and its threads newest first). In the control center each thread has a tick box for Group. */
+const picked = new Set();   // thread ids ticked for Group (control center only)
 function renderList() {
   const box = $("#list"), n = listData.count;
-  box.replaceChildren(el("div", {class:"count", text: `${n} thread${n===1?"":"s"} — ${listData.jobs_dir}`}));
-  for (const t of listData.threads) {
-    const isSel = selected && (t.thread_id === selected || t.job_ids.includes(selected));
-    const meta = [t.turns + (t.turns === 1 ? " turn" : " turns"), fmtCost(t.cost_usd)].filter(Boolean).join(" · ");
-    box.append(el("div", {class: "thread" + (isSel ? " sel" : ""), onclick: () => select(t.thread_id)},
-      el("div", {class:"top"}, el("span", {class:"badge " + t.status, text: t.status}), el("span", {text: fmtTime(t.updated_at)})),
-      el("div", {class:"pv", text: t.title || "(no prompt)"}),
-      el("div", {class:"bot"}, el("span", {text: meta}), el("span", {class:"id", text: t.thread_id.slice(0, 8)}))));
+  const head = el("div", {class:"count"}, el("div", {text: `${n} thread${n===1?"":"s"} — ${listData.jobs_dir}`}));
+  if (CONTROL && picked.size) {
+    const group = el("button", {text: "Group…", title: "Preview joining the ticked threads into one thread per folder",
+      onclick: () => previewMove({action: "group", thread_ids: [...picked]})});
+    group.disabled = picked.size < 2;
+    head.append(el("div", {class:"movebar"}, el("span", {text: `${picked.size} ticked`}), group,
+      el("button", {text: "Clear", onclick: () => { picked.clear(); renderList(); }})));
+  }
+  box.replaceChildren(head);
+  const byId = new Map(listData.threads.map(t => [t.thread_id, t]));
+  const sections = listData.folders || [{folder: "", thread_ids: listData.threads.map(t => t.thread_id)}];
+  for (const sec of sections) {
+    const rows = sec.thread_ids.map(id => byId.get(id)).filter(Boolean);
+    if (!rows.length) continue;
+    if (sec.folder) box.append(el("div", {class:"fhead"}, el("span", {text: sec.folder}),
+      el("small", {text: rows.length + (rows.length === 1 ? " thread" : " threads")})));
+    for (const t of rows) box.append(threadRow(t));
   }
   if (!listData.threads.length) box.append(el("div", {class:"empty", text:"No matching threads."}));
+}
+function threadRow(t) {
+  const isSel = selected && (t.thread_id === selected || t.job_ids.includes(selected));
+  const meta = [t.turns + (t.turns === 1 ? " turn" : " turns"), fmtCost(t.cost_usd)].filter(Boolean).join(" · ");
+  const status = el("span", {class:"badge " + t.status, text: t.status});
+  const lead = CONTROL ? el("span", {}, pickBox(t.thread_id), status) : status;
+  return el("div", {class: "thread" + (isSel ? " sel" : "") + (picked.has(t.thread_id) ? " picked" : ""), onclick: () => select(t.thread_id)},
+    el("div", {class:"top"}, lead, el("span", {text: fmtTime(t.updated_at)})),
+    el("div", {class:"pv", text: t.title || "(no prompt)"}),
+    el("div", {class:"bot"}, el("span", {text: meta}), el("span", {class:"id", text: t.thread_id.slice(0, 8)})));
+}
+
+function pickBox(threadId) {
+  const tick = el("input", {type: "checkbox", class: "pick", title: "Tick to group with other threads", "aria-label": "Tick for Group"});
+  tick.checked = picked.has(threadId);
+  tick.addEventListener("click", e => {
+    e.stopPropagation();
+    if (tick.checked) picked.add(threadId); else picked.delete(threadId);
+    renderList();
+  });
+  return tick;
+}
+
+/* ---- Group and Split out (control center only) ----
+   The control center previews the move from the job files; the running TaskWeave server checks it again and
+   applies it, all or nothing, the way a cancel works. Old thread IDs keep working for clients. */
+let movePreview = null;   // {body, data, busy, done, message} while a preview is shown
+async function previewMove(body) {
+  let r, data = {};
+  try { r = await fetch(api("/api/thread-moves/preview"), {method: "POST", headers: authHeaders(), body: JSON.stringify(body)}); data = await r.json(); } catch {}
+  if (!r || !r.ok) { alert(data.error || "Could not preview this change."); return; }
+  movePreview = {body, data, busy: false, done: false, message: null};
+  renderMovePreview();
+}
+function renderMovePreview() {
+  const mv = movePreview, d = mv.data, group = mv.body.action === "group";
+  const form = el("div", {class:"form"}, el("h2", {text: group ? "Group threads" : "Split out a turn"}),
+    el("div", {class:"help", style:"color:var(--muted)", text: group
+      ? "Each folder's jobs become one thread, turns numbered in the order the jobs started. The newest job's thread ID is kept; the other thread IDs keep working, so a client that passes one continues the grouped thread. Only finished jobs move."
+      : "The turn becomes turn 1 of a new thread of its own, and the turns left behind are numbered again. Only a finished job moves."}));
+  for (const note of d.notes || []) form.append(el("div", {class:"banner warn", text: note}));
+  for (const problem of d.problems || []) form.append(el("div", {class:"banner bad", text: problem}));
+  for (const th of d.threads || []) {
+    const g = el("div", {class:"group"});
+    g.append(el("div", {class:"gh"}, el("span", {text: (th.new ? "New thread" : "Thread " + th.thread_id.slice(0, 8)) + " · folder " + th.folder}),
+      el("small", {text: th.turns.length + (th.turns.length === 1 ? " turn" : " turns")})));
+    for (const turn of th.turns) {
+      const renumbered = !turn.moves && turn.from_turn && turn.from_turn !== turn.turn ? ", was turn " + turn.from_turn : "";
+      const where = turn.moves ? (turn.from_thread ? "moves from thread " + turn.from_thread.slice(0, 8) : "joins (had no thread)") : "stays" + renumbered;
+      const noFolder = turn.folder_recorded ? "" : " · no folder recorded, counted as the workspace";
+      g.append(el("div", {class:"ajob"}, el("b", {text: "Turn " + turn.turn}), el("span", {class:"badge " + turn.status, text: turn.status}),
+        el("span", {class:"pv", text: turn.preview || "(no prompt)"}), el("span", {class:"id", text: where + noFolder})));
+    }
+    form.append(g);
+  }
+  if (d.server_running === false && !mv.done) form.append(el("div", {class:"banner warn",
+    text: "TaskWeave does not look like it is running. The change is recorded now and applied, after the same checks, when it next starts."}));
+  if (mv.message) form.append(el("div", {class:"banner " + mv.message.kind, text: mv.message.text}));
+  const apply = el("button", {class:"primary", text: group ? "Group" : "Split out", onclick: applyMove});
+  apply.disabled = mv.busy || mv.done || !!(d.problems && d.problems.length);
+  form.append(el("div", {class:"actions"}, apply, el("button", {text: mv.done ? "Close" : "Cancel", onclick: closeMovePreview})));
+  $("#detail").replaceChildren(form);
+}
+function closeMovePreview() {
+  movePreview = null;
+  if (selected) loadThread(false); else $("#detail").replaceChildren(el("div", {class:"empty", text:"Select a thread on the left."}));
+}
+async function applyMove() {
+  const mv = movePreview;
+  mv.busy = true; mv.message = null; renderMovePreview();
+  let r, data = {};
+  try { r = await fetch(api("/api/thread-moves"), {method: "POST", headers: authHeaders(), body: JSON.stringify(Object.assign({}, mv.body, {selection: mv.data.selection}))}); data = await r.json(); } catch {}
+  if (movePreview !== mv) return;
+  if (!r || !r.ok) {
+    mv.busy = false;
+    if (data.preview) mv.data = data.preview;
+    mv.message = {kind: "bad", text: data.error || "Could not record the request."};
+    renderMovePreview();
+    return;
+  }
+  if (!data.server_running) {
+    picked.clear(); mv.busy = false; mv.done = true;
+    mv.message = {kind: "ok", text: "Recorded. TaskWeave is not running, so the change applies when it next starts."};
+    renderMovePreview(); renderList();
+    return;
+  }
+  mv.message = {kind: "ok", text: "Requested. Waiting for TaskWeave to apply it…"};
+  renderMovePreview();
+  pollMove(mv, data.request_id, 0);
+}
+async function pollMove(mv, requestId, tries) {
+  let st = {};
+  try { const r = await fetch(api("/api/thread-moves/" + requestId), {headers: authHeaders()}); if (r.ok) st = await r.json(); } catch {}
+  if (movePreview !== mv) return;
+  if (st.state === "applied") {
+    picked.clear(); movePreview = null;
+    await loadList();
+    if (st.threads && st.threads.length) select(st.threads[0]); else closeMovePreview();
+    return;
+  }
+  if (st.state === "rejected") {
+    mv.busy = false;
+    mv.message = {kind: "bad", text: "TaskWeave did not apply it: " + (st.error || "a check failed.") + " Nothing was moved."};
+    renderMovePreview();
+    return;
+  }
+  if (tries >= 20) {
+    mv.busy = false; mv.done = true;
+    mv.message = {kind: "warn", text: "TaskWeave has not applied it yet. It will on its next check; refresh in a moment."};
+    renderMovePreview();
+    return;
+  }
+  setTimeout(() => pollMove(mv, requestId, tries + 1), 500);
 }
 
 /* ---- thread detail ---- */
 async function select(id) {
+  movePreview = null;
   selected = id; focusJob = null; location.hash = id; renderList();
   $("#detail").scrollTop = 0;
   await loadThread(true);
@@ -112,10 +238,13 @@ async function loadThread(scrollToFocus) {
   const want = selected;
   const r = await fetch(api("/api/threads/" + want));
   const data = r.ok ? await r.json() : null;
-  if (want !== selected || view !== "jobs") return;  // a slower response for something no longer shown
+  if (want !== selected || view !== "jobs" || movePreview) return;  // something else is shown now
   if (!data) { thread = null; $("#detail").replaceChildren(el("div", {class:"empty", text:"Thread not found."})); return; }
   thread = data;
   if (thread.focus_job) focusJob = thread.focus_job;
+  else if (thread.thread.thread_id !== selected) {   // an old thread ID that Group or Split out left behind
+    selected = thread.thread.thread_id; history.replaceState(null, "", "#" + selected); renderList();
+  }
   const main = $("#detail"), keep = main.scrollTop;
   renderThread();
   const target = focusJob && document.getElementById("job-" + focusJob);
@@ -251,7 +380,7 @@ function renderTurn(t, index) {
   const gptKey = id + ":gpt", ask = t.user_task || "";
   const gpt = el("div", {class:"msg gpt" + (focusJob === id ? " focus" : "")},
     el("div", {class:"mh"}, el("span", {class:"who", text:"ChatGPT → " + agent}),
-      el("span", {class:"chips"}, chip("mode", s.mode)),
+      el("span", {class:"chips"}, chip("mode", s.mode), threadSourceChip(s.thread_source)),
       el("span", {class:"tools"}, rawToggle(gptKey, ask), ask ? copyBtn(() => ask) : null)),
     textBody(gptKey, ask, "(no prompt recorded)"));
   if (t.files["prompt.txt"]?.truncated) gpt.append(el("div", {class:"trunc", text:`Showing the first part only (prompt is ${fmtBytes(t.files["prompt.txt"].size)}).`}));
@@ -274,6 +403,8 @@ function renderTurn(t, index) {
         s.reason && !busy ? chip("reason", s.reason) : null),
       el("span", {class:"tools"}, CONTROL && waiting ? uploadControl(id) : null,
         CONTROL && busy ? cancelControl(id, t.cancel_requested) : null,
+        CONTROL && !busy && s.layout === "metadata.json" && thread && thread.turns.length > 1
+          ? el("button", {text:"Split out", title:"Move this turn into a new thread of its own", onclick: () => previewMove({action: "split", job_id: id})}) : null,
         rawToggle(claudeKey, report), report ? copyBtn(() => report) : null)),
     textBody(claudeKey, report, placeholder));
   if (!t.envelope_ok && report && !busy) claude.append(el("div", {class:"trunc", text:"Shown from raw output: the provider's result envelope was missing or unreadable."}));
@@ -290,14 +421,21 @@ function renderTurn(t, index) {
   wrap.append(claude);
   return wrap;
 }
+/* How a turn joined its thread, so a wrong link stands out. */
+const THREAD_SOURCES = {argument: "thread_id", alias: "an older thread_id", operator: "you (Group or Split out)"};
+function threadSourceChip(source) {
+  if (source === "new") return chip("", "new thread");
+  return source in THREAD_SOURCES ? chip("joined by", THREAD_SOURCES[source]) : null;
+}
 function renderThread() {
   const th = thread.thread, root = $("#detail");
   root.replaceChildren();
   const head = el("div", {class:"thead"},
     el("h2", {text: th.title || "(no prompt)"}),
-    el("div", {class:"chips"}, chip("thread", th.thread_id.slice(0, 8)), chip("turns", th.turns),
+    el("div", {class:"chips"}, chip("thread", th.thread_id.slice(0, 8)), chip("folder", th.folder), chip("turns", th.turns),
       chip("started", fmtTime(th.created_at)), chip("last turn", fmtTime(th.updated_at)), chip("total cost", fmtCost(th.cost_usd))));
   if (!th.grouped) head.append(el("div", {class:"note", text:"Single job with no thread_id (started before threads existed, or by an older client)."}));
+  if (th.folder_recorded === false) head.append(el("div", {class:"note", text:"Some turns have no recorded folder (an older version): they ran in the workspace, so they can be grouped only with workspace threads."}));
   root.append(head);
   const tl = el("div", {class:"timeline"});
   thread.turns.forEach((t, i) => tl.append(renderTurn(t, i)));

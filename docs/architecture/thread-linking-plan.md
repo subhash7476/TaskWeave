@@ -1,8 +1,10 @@
 # Thread linking plan: one conversation, one session view
 
-**Status:** draft v5.1 (2026-11-09). Nothing is built. The owner decided to keep the folder lock on
-2026-11-09; the other decisions await approval (see "Decisions"). The plan went through four review rounds
-(see "Review history" at the end).
+**Status:** draft v5.1 (2026-11-09). P0.1 and P0.2 are built (PR #49). P0.3 is built in
+`thread_moves.py` and `job_threads.py`; it names the split-old-ID error `thread_ambiguous` and records
+`thread_source` (`new`, `argument`, `alias`, `operator`) on every job ahead of P0.4. The owner decided to
+keep the folder lock on 2026-11-09; the other decisions await approval (see "Decisions"). The plan went
+through four review rounds (see "Review history" at the end).
 It changes one decision of the [thread carry-over design](thread-carryover-design.md) (R10): carrying
 context into a follow-up turn becomes automatic instead of opt-in.
 
@@ -386,7 +388,7 @@ grouping by hand with P0.3 feels like a chore in real use. Otherwise P0.3 alone 
 
 1. P0.1 and P0.2 in one pull request, then one real ChatGPT chat to test both. Done: both passed on
    2026-11-09.
-2. P0.3 while the results come in. Built on `feature/thread-group-split`; not merged yet.
+2. P0.3 while the results come in. Built on `feature/thread-group-split` and in review; not merged yet.
 3. P0.4, now that the probe passed, with the grouping change if the owner accepts it.
 4. Phase 1 with the two additions from the test, then Phase 2, then Phase 3.
 5. The small fixes from the test whenever convenient. P0.5 is not built unless the owner decides otherwise.
