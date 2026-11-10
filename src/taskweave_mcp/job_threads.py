@@ -1,5 +1,6 @@
-"""Threads: turn numbering, expired-thread hints, opt-in carry-over of the previous turn, and the
-operator's Group and Split out (``thread_moves.py``) with the aliases they leave behind.
+"""Threads: turn numbering, expired-thread hints, opt-in carry-over of the previous turn, the
+operator's Group and Split out (``thread_moves.py``) with the aliases they leave behind, and the chat a
+job came from (``conversations.py``).
 
 A mixin of ``JobManager`` (``jobs.py``): the methods use the manager's state and lock exactly as
 they did when they lived in that class, and nothing else creates this class."""
@@ -11,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import permissions, runner, thread_moves
+from . import conversations, permissions, runner, thread_moves
 from .job_common import (
     CARRY_CONTEXT_BYTES,
     CARRY_CONTEXT_MARKER,
@@ -224,6 +225,39 @@ class ThreadsMixin:
             )
         self._next_turn(thread_id)  # raises thread_expired or thread_not_found
         raise AssertionError("unreachable")
+
+    def _conversation_ref(self, key: str | None) -> str | None:
+        """The chat a job came from, as ``conversation_ref`` (conversations.py): set when the operator
+        turned on conversation linking and the client sent a chat key, else None. A salt that cannot be
+        read or created gives None, so the job is simply not grouped by chat, never grouped by guesswork."""
+        if key is None or not self.config.conversation_linking:
+            return None
+        try:
+            return conversations.ref(self.jobs_dir, key)
+        except (OSError, ValueError):
+            log.warning("could not read or create %s; this job is not grouped by chat", conversations.SALT_FILE)
+            return None
+
+    def _check_thread_conversation(self, thread_id: str, conversation_ref: str | None) -> None:
+        """Refuse continuing a thread that belongs to another chat (call under the lock).
+
+        A thread belongs to the chats its jobs recorded; after the operator's Group it can hold several,
+        and any of them may continue it. A thread with none (older, from another client, or started while
+        linking was off) is accepted, as is a job that carries no chat key. Two explicit signals that
+        disagree are refused, as folder_conflict is, because carry would feed one chat's report into
+        another chat's job."""
+        if conversation_ref is None:
+            return
+        chats = {
+            meta.get("conversation_ref") for meta in self._jobs.values()
+            if meta.get("thread_id") == thread_id and conversations.valid_ref(meta.get("conversation_ref"))
+        }
+        if chats and conversation_ref not in chats:
+            raise JobError(
+                "This thread belongs to another conversation, so it cannot be continued from this one. Omit "
+                "thread_id to start a new thread.",
+                code="thread_conversation_mismatch",
+            )
 
     def _check_thread_requests(self) -> None:
         """Apply the control center's Group and Split out requests (thread_moves.py).

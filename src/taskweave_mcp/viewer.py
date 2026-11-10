@@ -24,7 +24,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import cancel_requests, stream_output, thread_moves
+from . import cancel_requests, conversations, stream_output, thread_moves
 from .config import ENV_JOBS_DIR, ConfigError, jobs_dir_override, resolve_default_jobs_dir
 from .pathing import (
     LEGACY_REPLY_ARTIFACTS_DIR,
@@ -245,6 +245,9 @@ def summarize(job_dir: Path) -> dict[str, Any]:
         # How the job joined its thread (new, argument, alias, operator), so a wrong link stands out.
         "thread_source": source if isinstance(source, str) and len(source) <= 32 else None,
         "former_thread_ids": thread_moves.former_threads(meta),
+        # The chat the job came from (conversations.py), so a chat's threads can be shown together.
+        "conversation_ref": meta["conversation_ref"] if conversations.valid_ref(meta.get("conversation_ref"))
+        else None,
         # Jobs from older versions record no folder; they ran in the workspace.
         "folder": thread_moves.job_folder(meta),
         "folder_recorded": thread_moves.folder_recorded(meta),
@@ -323,9 +326,12 @@ def group_threads(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for thread_id, turns in by_thread.items():
         turns.sort(key=_turn_order)
         costs = [t["cost_usd"] for t in turns if t["cost_usd"] is not None]
+        chats = [t["conversation_ref"] for t in turns if t["conversation_ref"]]
         threads.append({
             "thread_id": thread_id,
             "grouped": turns[0]["grouped"],
+            # Its earliest recorded chat; a thread the operator grouped from two chats shows under the first.
+            "conversation_ref": chats[0] if chats else None,
             "folder": turns[-1]["folder"],
             "folder_recorded": all(t["folder_recorded"] for t in turns),
             "turns": len(turns),
@@ -348,6 +354,35 @@ def folder_sections(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for thread in threads:
         sections.setdefault(thread["folder"], []).append(thread["thread_id"])
     return [{"folder": name, "thread_ids": ids} for name, ids in sections.items()]
+
+
+def list_sections(threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The thread list's headings: one per chat (conversation linking, conversations.py) and one per folder
+    for threads from no known chat, the heading with the newest activity first (``threads`` comes sorted
+    newest first). A chat's threads are listed oldest first, in the order the chat started them, and may
+    span folders; a folder's threads newest first, as in :func:`folder_sections`."""
+    sections: dict[tuple[str, str], dict[str, Any]] = {}
+    for thread in threads:
+        chat = thread.get("conversation_ref")
+        key = ("conversation", chat) if chat else ("folder", thread["folder"])
+        section = sections.get(key)
+        if section is None:
+            section = sections[key] = (
+                {"kind": "conversation", "conversation_ref": chat, "thread_ids": [], "folders": []} if chat
+                else {"kind": "folder", "folder": thread["folder"], "thread_ids": []})
+        section["thread_ids"].append(thread["thread_id"])
+        if chat:
+            if thread["folder"] not in section["folders"]:
+                section["folders"].append(thread["folder"])
+            started = thread["created_at"] or ""
+            if not section.get("started_at") or (started and started < section["started_at"]):
+                section["started_at"] = thread["created_at"]
+    by_id = {t["thread_id"]: t for t in threads}
+    for section in sections.values():
+        if section["kind"] == "conversation":
+            section["thread_ids"].sort(key=lambda i: by_id[i]["created_at"] or "")
+            section["folders"].sort()
+    return list(sections.values())
 
 
 def _turn_order(row: dict[str, Any]) -> tuple[int, str]:
@@ -455,7 +490,7 @@ def create_viewer_app(
             threads = [t for t in threads if hits.intersection(t["job_ids"])]
         return JSONResponse(
             {"threads": threads, "count": len(threads), "folders": folder_sections(threads),
-             "jobs_dir": str(jobs_dir)},
+             "sections": list_sections(threads), "jobs_dir": str(jobs_dir)},
             headers=_headers(),
         )
 

@@ -335,18 +335,22 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         max_cost_usd: float | None = None,
         folder: str | None = None,
         wait_for_files: bool = False,
+        conversation_key: str | None = None,
     ) -> dict[str, Any]:
         """Queue a job. ``tool_free`` and ``max_cost_usd`` are for the first-run test task only
         (see onboarding); the MCP tools never pass them. ``max_cost_usd`` replaces the profile's cap.
         ``folder`` names one of the operator's working folders (``Config.folders``); None or
         ``workspace`` means the configured workspace. With ``wait_for_files`` the job is created in the
         ``waiting_for_files`` state instead of being queued, and starts once the person uploads its
-        files in the control center (job_uploads.py)."""
+        files in the control center (job_uploads.py). ``conversation_key`` is the client's chat key
+        (conversations.py); with conversation linking on, the job records its chat, which groups threads
+        and never continues one."""
         # What the client did not choose comes from the operator's settings (default mode and folder);
         # the folder may also come from a #name tag or a folder path in the prompt, and a follow-up turn
         # stays in its thread's folder (job_policy._choose_folder).
         self._rescan_groups(force=True)  # a repository cloned into a folder group a moment ago counts
         self._refresh_folders()  # a folder added or changed in the profile applies to this job
+        conversation_ref = self._conversation_ref(conversation_key)  # after the refresh: a live setting
         mode_chosen = permission_mode is not None
         if permission_mode is None:
             permission_mode = self.config.default_permission_mode
@@ -358,6 +362,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         if requested_thread is not None:
             with self._lock:
                 thread_id, thread_source = self._resolve_thread(requested_thread)
+                self._check_thread_conversation(thread_id, conversation_ref)
         folder, folder_source, routing_warnings = self._choose_folder(folder, thread_id, prompt)
         try:  # validated before anything is created or launched
             mode = permissions.parse_mode(permission_mode)
@@ -536,11 +541,15 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
                     # Resolved again: the operator may have grouped the thread in the meantime. A move never
                     # changes a job's folder, and Group joins threads of one folder only.
                     thread_id, thread_source = self._resolve_thread(requested_thread)
+                    self._check_thread_conversation(thread_id, conversation_ref)
                     turn = self._next_turn(thread_id)
                 self._jobs[job_id] = {
                     "job_id": job_id, "status": WAITING_FOR_FILES if wait_for_files else QUEUED,
                     "created_at": _now(),
                     "thread_id": thread_id, "turn": turn, "thread_source": thread_source,
+                    # The chat the job came from, a salted HMAC (conversations.py); groups threads in the
+                    # control center and never continues one.
+                    **({"conversation_ref": conversation_ref} if conversation_ref else {}),
                     "permission_mode": mode,
                     "prompt_chars": len(prompt), "return_code": None,
                     "timeout_seconds": self.config.job_timeout_seconds,
@@ -695,6 +704,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         this machine.
         """
         public = dict(meta)
+        public.pop("conversation_ref", None)  # for the operator's view; a client has no use for it
         folders = public.pop("data_dirs", None)
         if isinstance(folders, list):
             public["data_folders"] = [

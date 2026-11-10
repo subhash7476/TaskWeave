@@ -2,8 +2,9 @@
 
 **Status:** draft v5.1 (2026-11-09). P0.1 and P0.2 are built (PR #49). P0.3 is built (PR #53) in
 `thread_moves.py` and `job_threads.py`; it names the split-old-ID error `thread_ambiguous` and records
-`thread_source` (`new`, `argument`, `alias`, `operator`) on every job ahead of P0.4. The owner decided to
-keep the folder lock on 2026-11-09; the other decisions await approval (see "Decisions"). The plan went
+`thread_source` (`new`, `argument`, `alias`, `operator`) on every job ahead of P0.4. P0.4 is built with
+grouping in `conversations.py` and ships off. The owner decided to keep the folder lock on 2026-11-09 and to
+group rather than merge on 2026-11-10; the other decisions await approval (see "Decisions"). The plan went
 through four review rounds (see "Review history" at the end).
 It changes one decision of the [thread carry-over design](thread-carryover-design.md) (R10): carrying
 context into a follow-up turn becomes automatic instead of opt-in.
@@ -71,7 +72,8 @@ recorded. 14 jobs in two chats, all `read_only`, $0.49 in total.
 
 ## Goals
 
-1. One ChatGPT chat in one folder shows as one thread in the control center, turns in order.
+1. One ChatGPT chat shows as one conversation in the control center, with one thread per line of work in
+   one folder, turns in order.
 2. Follow-up turns get bounded memory of their thread automatically, at a fixed cost per turn.
 3. A wrong grouping never feeds one conversation's output into another conversation's job.
 4. The operator can join threads that are already fragmented, and undo it.
@@ -81,7 +83,8 @@ guesswork.
 
 ## Rules
 
-- **One thread is one chat in one folder.** A chat that touches two folders becomes two threads. The
+- **One thread is one line of work in one chat and one folder.** A chat that touches two folders becomes
+  at least two threads. The
   folder lock stays (owner decision, 2026-11-09; `thread_folder_mismatch`, `job_policy.py:255-268`): a
   thread's folder bounds its permission ceiling and what it can read, so a follow-up must never gain a
   new folder through the model's choice. Had ChatGPT sent `thread_id`, the 2026-11-07 chat would have
@@ -113,21 +116,16 @@ folder.
    conversation, reject with a new error code, `thread_conversation_mismatch`: two explicit signals that
    disagree are rejected, as `folder_conflict` is. A thread with no conversation key (older, or from
    another client) is accepted.
-2. **Conversation key only** (only once P0.4 is built and switched on). The key names the chat, not the
-   thread:
-   - the job names no folder: continue the chat's most recent thread, in that thread's folder;
-   - the job names that thread's folder: continue it;
-   - the job names another folder: continue the chat's thread for that folder, or open a new sibling
-     thread there, linked by the same key. This is not an error, because a chat may span folders. No
-     context crosses between folders.
-
-   The 2026-11-09 test led to a proposal to replace this step: the key groups threads into a
-   conversation and never continues a thread by itself (see P0.4).
+2. **Conversation key only** (P0.4, when switched on). The key names the chat, not the thread: the job
+   starts a new thread recorded under that chat, in whatever folder the folder rules choose. The key never
+   continues a thread by itself (owner decision 5, 2026-11-10), because one chat often runs several
+   unrelated tasks at once; carry stays inside one thread.
 3. **No signal:** a new thread.
 4. **Operator actions** change membership afterwards.
 
-Every job records `thread_source` (`new`, `argument`, `alias`, `conversation` or `operator`), and the
-`start_task` response returns it, as `folder_source` is returned today.
+Every job records `thread_source` (`new`, `argument`, `alias` or `operator`), and the `start_task` response
+returns it, as `folder_source` is returned today. A key never continues a thread, so there is no
+`conversation` source.
 
 ## Safeguards against grouping mistakes
 
@@ -207,13 +205,13 @@ Each item ships its own README, CLAUDE.md and CHANGELOG changes in the same pull
   flat list sorted by last activity (`viewer.py:329`) and does not show the folder (`viewer_page.js:93-99`).
 - The control center shows these actions only behind its page token, as it does for cancel.
 
-**P0.4: conversation linking (the probe passed on 2026-11-09)**
+**P0.4: conversation linking (built 2026-11-10, with grouping)**
 
 - The key is `_meta["openai/session"]` from the client `openai-mcp`. Read only that key, and only from
   that client; another client gets its own probe first. Never `openai/subject` or `openai/organization`.
 - `conversation_ref` (salted HMAC) on every job, and `thread_conversation_mismatch` when a `thread_id`
   belongs to another conversation.
-- **Proposed after the test: the key groups threads; it never merges them.** Chat A ran three independent
+- **The key groups threads; it never merges them (owner decision, 2026-11-10).** Chat A ran three independent
   tasks in parallel in one folder, and ChatGPT kept each in its own thread with `thread_id`. Under
   "Resolution order" step 2 as written, the second and third tasks would have continued the first task's
   thread, and automatic carry would then feed one task's report into another task's turn. Instead:
@@ -223,10 +221,16 @@ Each item ships its own README, CLAUDE.md and CHANGELOG changes in the same pull
   - only `thread_id` continues a thread, and carry stays inside one thread.
 
   The cost: a follow-up that arrives without `thread_id` gets no carried context, only the grouped view.
-  ChatGPT sent `thread_id` on every follow-up in the test, so this should be the rare case. If accepted,
-  Goal 1 and the first rule read: one ChatGPT chat shows as one conversation, with one thread per line of
-  work in one folder.
+  ChatGPT sent `thread_id` on every follow-up in the test, so this should be the rare case. Goal 1 and the
+  first rule now read: one ChatGPT chat shows as one conversation, with one thread per line of work in one
+  folder.
 - A live setting controls it. Ship it off in its first release and change the default after real use.
+- Built: `TASKWEAVE_CONVERSATION_LINKING` (Settings, *Threads*), in `LIVE_FOLDER_ENVS`. A thread belongs to
+  the chats its jobs recorded; a thread with none, or a call with no key, never triggers
+  `thread_conversation_mismatch`, and after Group either chat may continue the result. An unreadable salt
+  records no chat. The Jobs list puts a chat's threads under a "Chat started" heading and the thread view
+  shows a `chat` chip. Not tested yet: the key over days, after a tunnel restart or a connector refresh; if
+  it changes, follow-ups are refused and the chat shows under two headings.
 
 **P0.5: suggestions (not needed after the 2026-11-09 test)**
 
@@ -389,7 +393,7 @@ grouping by hand with P0.3 feels like a chore in real use. Otherwise P0.3 alone 
 1. P0.1 and P0.2 in one pull request, then one real ChatGPT chat to test both. Done: both passed on
    2026-11-09.
 2. P0.3 while the results come in. Done: merged in PR #53 on 2026-11-10.
-3. P0.4, now that the probe passed, with the grouping change if the owner accepts it.
+3. P0.4 with grouping. Built on `feature/conversation-grouping`; not merged yet.
 4. Phase 1 with the two additions from the test, then Phase 2, then Phase 3.
 5. The small fixes from the test whenever convenient. P0.5 is not built unless the owner decides otherwise.
 
@@ -413,11 +417,13 @@ grouping by hand with P0.3 feels like a chore in real use. Otherwise P0.3 alone 
 
 ## Decisions
 
-Decided by the owner (2026-11-09):
+Decided by the owner:
 
-1. Keep the folder lock; a chat across folders becomes one thread per folder. If the split into one
-   thread per folder proves annoying in real use, the answer is an operator action in the control center
-   (with the same guards as Group), not a looser automatic rule.
+1. (2026-11-09) Keep the folder lock; a chat across folders becomes one thread per folder. If the split
+   into one thread per folder proves annoying in real use, the answer is an operator action in the control
+   center (with the same guards as Group), not a looser automatic rule.
+5. (2026-11-10) The conversation key groups threads into a conversation and never merges them into one
+   thread (P0.4).
 
 Done:
 
@@ -426,8 +432,7 @@ Done:
 Proposed, awaiting the owner:
 
 3. `thread_context` defaults to `tail`.
-4. Conversation linking ships off in its first release.
-5. The conversation key groups threads into a conversation and never merges them into one thread (P0.4).
+4. Conversation linking ships off in its first release (built that way).
 6. Suggestions (P0.5) are not built: the test met none of the conditions for building them.
 7. Carry attaches the previous turn's text files, within caps (Phase 1).
 8. A follow-up sent while its predecessor runs waits for it instead of being refused (Phase 1).
@@ -452,3 +457,5 @@ Proposed, awaiting the owner:
 - **v5.2:** results of the first real ChatGPT test: P0.1 and P0.2 passed. Proposed: group threads by
   conversation instead of merging them, drop suggestions, carry the previous turn's files, and queue a
   follow-up behind a running turn. Two small fixes listed.
+- **v5.3 (2026-11-10):** the owner chose grouping (decision 5). P0.4 built with it; resolution order step 2,
+  Goal 1 and the first rule rewritten to match.
