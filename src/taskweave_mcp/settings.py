@@ -99,6 +99,12 @@ FIELDS: tuple[Field, ...] = (
     Field("show_folder_paths", "Show folder paths to clients", "bool", cfg.ENV_SHOW_FOLDER_PATHS, False,
           "Off (default): clients see folder names only. On: job responses also list each working folder's "
           "path."),
+    Field("conversation_linking", "Group each ChatGPT chat's threads", "bool", cfg.ENV_CONVERSATION_LINKING,
+          False,
+          "Off (default). On: each task from ChatGPT records which chat it came from, and the Jobs list shows a "
+          "chat's threads together under one heading. A task sent without a thread ID still starts a thread of "
+          "its own, so nothing carries over between a chat's separate tasks, and a thread ID from another chat "
+          "is refused. Only a salted hash of ChatGPT's chat key is kept."),
     Field("claude_bin", "Claude CLI", "path", cfg.ENV_CLAUDE_BIN, True,
           "Path to the claude executable. Empty: found on PATH."),
     Field("max_permission_mode", "Permission cap", "choice", cfg.ENV_MAX_PERMISSION_MODE, True,

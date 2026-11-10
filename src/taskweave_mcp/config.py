@@ -82,6 +82,8 @@ MAX_FOLDER_DESCRIPTION_CHARS = 120
 MAX_FOLDER_ALIASES = 5
 # Whether job responses include each working folder's path (off: names only).
 ENV_SHOW_FOLDER_PATHS = "TASKWEAVE_SHOW_FOLDER_PATHS"
+# Group a ChatGPT chat's threads by its openai/session key (conversations.py, thread-linking plan P0.4). Off.
+ENV_CONVERSATION_LINKING = "TASKWEAVE_CONVERSATION_LINKING"
 # Settings a running server re-reads from its profile before each job (the live folder registry); the
 # workspace, jobs folder, permission cap, CLI paths and transport need a restart.
 # Where a server with a profile takes the live folder settings from when the environment also sets them:
@@ -91,7 +93,7 @@ ENV_SHOW_FOLDER_PATHS = "TASKWEAVE_SHOW_FOLDER_PATHS"
 ENV_FOLDER_SETTINGS = "TASKWEAVE_FOLDER_SETTINGS"
 FOLDER_SETTINGS_SOURCES = ("environment", "profile")
 LIVE_FOLDER_ENVS = (ENV_FOLDERS, ENV_FOLDER_GROUPS, ENV_FOLDER_DETAILS, ENV_DEFAULT_FOLDER, ENV_DEFAULT_PERMISSION_MODE,
-                    ENV_FOLDER_ROUTING, ENV_SHOW_FOLDER_PATHS)
+                    ENV_FOLDER_ROUTING, ENV_SHOW_FOLDER_PATHS, ENV_CONVERSATION_LINKING)
 LEGACY_ENV_MAX_PERMISSION_MODE = "CLAUDE_BRIDGE_MAX_PERMISSION_MODE"  # deprecated
 ENV_MODEL_CLI_MAX_PERMISSION_MODE = "MODEL_CLI_MAX_PERMISSION_MODE"  # deprecated
 ENV_MODEL_CLI_ALLOW_EDITS = "MODEL_CLI_ALLOW_EDITS"  # deprecated boolean alias
@@ -157,7 +159,7 @@ _CLAUDE_SETTING_NAMES = {
 # Names introduced with multi-provider support have no CLAUDE_BRIDGE_ alias.
 _NO_LEGACY_NAMES = {
     ENV_PROVIDERS, ENV_DATA_DIRS, ENV_FOLDERS, ENV_DEFAULT_PERMISSION_MODE, ENV_DEFAULT_FOLDER, ENV_FOLDER_ROUTING,
-    ENV_FOLDER_DETAILS, ENV_SHOW_FOLDER_PATHS, ENV_FOLDER_SETTINGS, ENV_FOLDER_GROUPS,
+    ENV_FOLDER_DETAILS, ENV_SHOW_FOLDER_PATHS, ENV_FOLDER_SETTINGS, ENV_FOLDER_GROUPS, ENV_CONVERSATION_LINKING,
     ENV_VIEWER_URL, ENV_DESKTOP_NOTIFY, ENV_STREAM_OUTPUT, ENV_OPEN_UPLOAD_PAGE, ENV_UPLOAD_WAIT_SECONDS,
     ENV_DEBUG_REQUEST_META, ENV_DAILY_BUDGET_USD, ENV_MONTHLY_BUDGET_USD, ENV_TOOL_NAMES,
     _CLAUDE_SETTING_NAMES["ALLOW_UNCAPPED"],
@@ -265,6 +267,7 @@ class Config:
     folder_groups: tuple[FolderGroup, ...] = ()  # their subfolders are in `folders` too, with `group` set
     folder_notes: tuple[str, ...] = ()  # what expanding the groups skipped and why, for Health
     show_folder_paths: bool = False  # job responses list folder paths, not only names
+    conversation_linking: bool = False  # record each job's chat (conversation_ref); groups threads, never merges
     allow_web: bool = False
     desktop_notify: bool = False
     stream_output: bool = False
@@ -771,6 +774,7 @@ def folder_settings(env: Mapping[str, str], workspace: Path, jobs_dir: Path, max
         "folder_details": details, "default_folder": default_folder,
         "default_permission_mode": default_mode, "folder_routing": folder_routing,
         "show_folder_paths": _bool(env, ENV_SHOW_FOLDER_PATHS, False, problems, warnings),
+        "conversation_linking": _bool(env, ENV_CONVERSATION_LINKING, False, problems, warnings),
     }
 
 

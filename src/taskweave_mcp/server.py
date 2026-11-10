@@ -9,7 +9,7 @@ from typing import Any
 
 from mcp.server.fastmcp import Context, FastMCP
 
-from . import __version__, request_probe, tool_names
+from . import __version__, conversations, request_probe, tool_names
 from .jobs import JobError, JobManager, valid_job_id
 
 log = logging.getLogger("taskweave_mcp.server")
@@ -238,6 +238,9 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         ctx: Context | None = None,  # injected by FastMCP, never part of the tool's input schema
     ) -> str:
         started: dict[str, str] = {}
+        # The call's _meta and client: the chat key (conversations.py, used only with conversation linking
+        # on) and the diagnostic probe (request_probe.py). Neither is ever part of the tool's input schema.
+        meta, client = request_meta(ctx)
 
         def run() -> dict[str, Any]:
             try:
@@ -247,6 +250,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                     provider_options=provider_options, attachments=attachments,
                     thread_id=thread_id, effort=effort, carry_context=carry_context,
                     folder=folder, wait_for_files=wait_for_files,
+                    conversation_key=conversations.key_from_request(meta, client),
                 )
             except JobError as exc:
                 started["error_code"] = exc.code
@@ -273,7 +277,6 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
             thread = f" for thread {thread_id}" if valid_job_id(thread_id) else ""
             log.info("start_task refused%s: %s", thread, started["error_code"])
         if manager.config.debug_request_meta:
-            meta, client = request_meta(ctx)
             request_probe.record(manager.jobs_dir, tool="start_task", job_id=started.get("job_id"),
                                  meta=meta, client=client, error_code=started.get("error_code"))
         return reply

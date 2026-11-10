@@ -87,8 +87,10 @@ async function loadList() {
   listData = r.ok ? await r.json() : {count: 0, threads: [], jobs_dir: "(this jobs folder is not available)"};
   if (view === "jobs") renderList();
 }
-/* The list sits under folder headings (the server's "folders": the folder with the newest activity first,
-   and its threads newest first). In the control center each thread has a tick box for Group. */
+/* The list sits under headings (the server's "sections", newest activity first): one per ChatGPT chat when
+   conversation linking is on, its threads oldest first and possibly in several folders, and one per folder
+   for threads from no known chat, newest first. A server without "sections" sends folder headings only.
+   In the control center each thread has a tick box for Group. */
 const picked = new Set();   // thread ids ticked for Group (control center only)
 function renderList() {
   const box = $("#list"), n = listData.count;
@@ -102,12 +104,14 @@ function renderList() {
   }
   box.replaceChildren(head);
   const byId = new Map(listData.threads.map(t => [t.thread_id, t]));
-  const sections = listData.folders || [{folder: "", thread_ids: listData.threads.map(t => t.thread_id)}];
+  const sections = listData.sections || listData.folders || [{folder: "", thread_ids: listData.threads.map(t => t.thread_id)}];
   for (const sec of sections) {
     const rows = sec.thread_ids.map(id => byId.get(id)).filter(Boolean);
     if (!rows.length) continue;
-    if (sec.folder) box.append(el("div", {class:"fhead"}, el("span", {text: sec.folder}),
-      el("small", {text: rows.length + (rows.length === 1 ? " thread" : " threads")})));
+    const count = rows.length + (rows.length === 1 ? " thread" : " threads");
+    if (sec.kind === "conversation") box.append(el("div", {class:"fhead chat", title: "Threads from one ChatGPT chat, in the order the chat started them"},
+      el("span", {text: "Chat started " + fmtTime(sec.started_at)}), el("small", {text: [count, ...(sec.folders || [])].join(" · ")})));
+    else if (sec.folder) box.append(el("div", {class:"fhead"}, el("span", {text: sec.folder}), el("small", {text: count})));
     for (const t of rows) box.append(threadRow(t));
   }
   if (!listData.threads.length) box.append(el("div", {class:"empty", text:"No matching threads."}));
@@ -432,7 +436,8 @@ function renderThread() {
   root.replaceChildren();
   const head = el("div", {class:"thead"},
     el("h2", {text: th.title || "(no prompt)"}),
-    el("div", {class:"chips"}, chip("thread", th.thread_id.slice(0, 8)), chip("folder", th.folder), chip("turns", th.turns),
+    el("div", {class:"chips"}, chip("thread", th.thread_id.slice(0, 8)), th.conversation_ref ? chip("chat", th.conversation_ref.slice(0, 8)) : null,
+      chip("folder", th.folder), chip("turns", th.turns),
       chip("started", fmtTime(th.created_at)), chip("last turn", fmtTime(th.updated_at)), chip("total cost", fmtCost(th.cost_usd))));
   if (!th.grouped) head.append(el("div", {class:"note", text:"Single job with no thread_id (started before threads existed, or by an older client)."}));
   if (th.folder_recorded === false) head.append(el("div", {class:"note", text:"Some turns have no recorded folder (an older version): they ran in the workspace, so they can be grouped only with workspace threads."}));
@@ -586,6 +591,7 @@ let settingsData = null, editing = null, draft = {}, fieldErrors = {}, notice = 
 const GROUPS = [
   ["Folders", "Needs a restart of the tunnel client", ["root", "workspace", "data_dirs", "jobs_dir", "claude_bin"]],
   ["Working folders", "Applies to the next job when the server runs with this profile, as the Connect page's launcher does", ["folders", "folder_groups", "folder_details", "default_folder", "default_permission_mode", "folder_routing", "show_folder_paths"]],
+  ["Threads", "Applies to the next job when the server runs with this profile, as the Connect page's launcher does", ["conversation_linking"]],
   ["Server limits", "Needs a restart of the tunnel client", ["max_permission_mode", "allow_web", "max_concurrent", "job_timeout_seconds", "retention_days",
     "daily_budget_usd", "monthly_budget_usd"]],
   ["Server behavior", "Needs a restart of the tunnel client", ["tool_names", "viewer_url", "stream_output", "desktop_notify"]],

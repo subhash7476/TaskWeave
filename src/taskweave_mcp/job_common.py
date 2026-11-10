@@ -41,6 +41,7 @@ ERROR_CODES = frozenset({
     "thread_not_found",
     "thread_expired",
     "thread_ambiguous",
+    "thread_conversation_mismatch",
     "carry_context_unavailable",
     "invalid_prompt",
     "prompt_too_long",
