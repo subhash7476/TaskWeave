@@ -1,9 +1,9 @@
 # Thread linking plan: one conversation, one session view
 
-**Status:** draft v5.1 (2026-11-09). P0.1 and P0.2 are built (PR #49). P0.3 is built (PR #53) in
+**Status:** draft v5.3 (2026-11-10). P0.1 and P0.2 are built (PR #49). P0.3 is built (PR #53) in
 `thread_moves.py` and `job_threads.py`; it names the split-old-ID error `thread_ambiguous` and records
 `thread_source` (`new`, `argument`, `alias`, `operator`) on every job ahead of P0.4. P0.4 is built with
-grouping in `conversations.py` and ships off. The owner decided to keep the folder lock on 2026-11-09 and to
+grouping in `conversations.py` (PR #55) and ships off. The owner decided to keep the folder lock on 2026-11-09 and to
 group rather than merge on 2026-11-10; the other decisions await approval (see "Decisions"). The plan went
 through four review rounds (see "Review history" at the end).
 It changes one decision of the [thread carry-over design](thread-carryover-design.md) (R10): carrying
@@ -393,7 +393,8 @@ grouping by hand with P0.3 feels like a chore in real use. Otherwise P0.3 alone 
 1. P0.1 and P0.2 in one pull request, then one real ChatGPT chat to test both. Done: both passed on
    2026-11-09.
 2. P0.3 while the results come in. Done: merged in PR #53 on 2026-11-10.
-3. P0.4 with grouping. Built on `feature/conversation-grouping`; not merged yet.
+3. P0.4 with grouping. Done: merged in PR #55 on 2026-11-10; ships off until the chat key is tested
+   over days (see `docs/release/0.3.0-tests-before-final.md`).
 4. Phase 1 with the two additions from the test, then Phase 2, then Phase 3.
 5. The small fixes from the test whenever convenient. P0.5 is not built unless the owner decides otherwise.
 
