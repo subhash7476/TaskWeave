@@ -2,9 +2,11 @@
 
 All notable changes to TaskWeave. Releases are published on the public TaskWeave releases page (https://github.com/subhash7476/taskweave-releases/releases); TaskWeave is not published to PyPI.
 
-## Unreleased
+## 0.3.0rc3 (2026-11-10)
 
-The design is in `docs/architecture/thread-linking-plan.md`. In a real ChatGPT chat on 0.3.0rc2, eight jobs each opened a new thread: ChatGPT passed `folder` every time but never `thread_id`, although its tool list has it.
+Third release candidate for 0.3.0. It keeps a chat client's conversation together: replies name the thread to continue, the control center can group and split threads by hand, and, when turned on, each ChatGPT chat's threads appear under one heading. Install it with `-Tag v0.3.0rc3` (`--tag v0.3.0rc3` on macOS and Linux), and refresh the TaskWeave connector in ChatGPT afterwards, because ChatGPT keeps the tool list it saw last.
+
+In a real ChatGPT chat on 0.3.0rc2, eight jobs each opened a new thread: ChatGPT passed `folder` every time but never `thread_id`, although its tool list has it.
 
 ### Added
 
