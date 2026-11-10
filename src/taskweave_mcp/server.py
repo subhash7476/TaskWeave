@@ -240,13 +240,17 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         started: dict[str, str] = {}
 
         def run() -> dict[str, Any]:
-            job = manager.submit(
-                prompt, permission_mode,
-                provider=provider, model=model,
-                provider_options=provider_options, attachments=attachments,
-                thread_id=thread_id, effort=effort, carry_context=carry_context,
-                folder=folder, wait_for_files=wait_for_files,
-            )
+            try:
+                job = manager.submit(
+                    prompt, permission_mode,
+                    provider=provider, model=model,
+                    provider_options=provider_options, attachments=attachments,
+                    thread_id=thread_id, effort=effort, carry_context=carry_context,
+                    folder=folder, wait_for_files=wait_for_files,
+                )
+            except JobError as exc:
+                started["error_code"] = exc.code
+                raise
             started["job_id"] = job["job_id"]
             job["next"] = f"Poll {name('check_task')}(job_id), then call {name('get_task_result')}(job_id)."
             if job.get("status") == "waiting_for_files":
@@ -263,10 +267,15 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
             return _with_follow_up(job)
 
         reply = _respond(run)
+        if "error_code" in started:
+            # Why a call was refused, so the operator can tell without the client's chat: the stable code and
+            # the thread, never the prompt or the message (a message can quote the client's input).
+            thread = f" for thread {thread_id}" if valid_job_id(thread_id) else ""
+            log.info("start_task refused%s: %s", thread, started["error_code"])
         if manager.config.debug_request_meta:
             meta, client = request_meta(ctx)
             request_probe.record(manager.jobs_dir, tool="start_task", job_id=started.get("job_id"),
-                                 meta=meta, client=client)
+                                 meta=meta, client=client, error_code=started.get("error_code"))
         return reply
 
     def check_task(job_id: str) -> str:

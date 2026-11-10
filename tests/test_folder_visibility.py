@@ -213,7 +213,7 @@ def test_a_path_inside_the_jobs_own_folder_is_not_flagged(manager, dirs, workspa
 def test_a_path_outside_every_folder_is_flagged_without_a_folder(manager, tmp_path):
     outside = tmp_path / "elsewhere"
     [warning] = manager().submit(f"Read {outside}{os.sep}x.txt")["warnings"]
-    assert "outside this job's folder 'workspace' and every working folder" in warning
+    assert "outside the job's folder 'workspace' and every working folder" in warning
 
 
 def test_a_data_folder_counts_as_reachable_for_read_only_jobs(manager, tmp_path):

@@ -155,7 +155,7 @@ def test_paths_in_two_unrelated_folders_are_ambiguous(manager, dirs):
 def test_a_path_in_no_folder_never_picks_one(manager, tmp_path):
     started = manager().submit(f"Read {tmp_path / 'elsewhere' / 'x.txt'}")
     assert where(started) == ("workspace", "default")
-    assert "outside this job's folder 'workspace' and every working folder" in started["warnings"][0]
+    assert "outside the job's folder 'workspace' and every working folder" in started["warnings"][0]
 
 
 def test_a_sibling_with_a_longer_name_is_not_the_folder(manager, dirs):

@@ -10,10 +10,12 @@ The design is in `docs/architecture/thread-linking-plan.md`. In a real ChatGPT c
 
 - **Replies name the thread to continue.** `start_task`, `check_task` and `get_task_result` (and their older names) return `follow_up`: one sentence naming the job's thread and turn and the `thread_id` to pass on the next turn of the same conversation. It is written from the job's own thread, and jobs from before threads existed get none. Each job still starts a fresh session, and `carry_context` is unchanged.
 - **Request metadata probe** (diagnostic, off by default). With `TASKWEAVE_DEBUG_REQUEST_META=true` (*Record request metadata (diagnostic)* in the control center), each `start_task` call adds a line to `request-meta-probe.jsonl` in the jobs folder: the client's name and version, and for each key in the call's `_meta` its type and a salted hash of its value, never the value. It shows whether a client such as ChatGPT sends a key that tells conversations apart; the README's "Checking what the client sends" has the test. The tool's input schema is unchanged.
+- **The log says why a call was refused.** When `start_task` refuses a call, the server log records its error code and, for a follow-up, the thread ID, never the prompt or the error message; with the request metadata probe on, the probe line records `error_code` too. In a ChatGPT test six follow-ups were refused while their thread's previous turn was still running, and the log could not say why.
 
 ### Changed
 
 - The `start_task` description no longer calls a thread "for grouping only". It presents a thread as the conversation the operator reviews as one session, asks for `thread_id` on every follow-up and points to `follow_up`. The `next` hint after starting a job no longer repeats the thread advice. Refresh the connector in ChatGPT to see the new description.
+- The warning about a path in the prompt that the job cannot reach reads as a note, not an error: "The prompt mentions ...", then what to do if the job needs the path. In a ChatGPT test the client pasted a document that named another drive, and the warning read as a failure although the job ran fine.
 
 ## 0.3.0rc2 (2026-11-07)
 

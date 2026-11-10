@@ -195,7 +195,7 @@ def test_a_path_inside_a_group_folder_picks_it(manager, repos):
 def test_the_group_parent_itself_is_not_a_folder(manager, repos):
     started = manager().submit(f"List {repos}")
     assert started["folder_source"] == "default"
-    assert "outside this job's folder 'workspace' and every working folder" in started["warnings"][0]
+    assert "outside the job's folder 'workspace' and every working folder" in started["warnings"][0]
 
 
 # ---------------------------------------------------------------- Health and the launcher
