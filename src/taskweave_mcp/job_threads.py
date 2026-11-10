@@ -1,4 +1,5 @@
-"""Threads: turn numbering, expired-thread hints and opt-in carry-over of the previous turn.
+"""Threads: turn numbering, expired-thread hints, opt-in carry-over of the previous turn, and the
+operator's Group and Split out (``thread_moves.py``) with the aliases they leave behind.
 
 A mixin of ``JobManager`` (``jobs.py``): the methods use the manager's state and lock exactly as
 they did when they lived in that class, and nothing else creates this class."""
@@ -7,9 +8,10 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
-from . import permissions, runner
+from . import permissions, runner, thread_moves
 from .job_common import (
     CARRY_CONTEXT_BYTES,
     CARRY_CONTEXT_MARKER,
@@ -73,21 +75,26 @@ class ThreadsMixin:
         """Record threads whose last retained job just went away, and prune old hints.
 
         Mutates only the in-memory hints (call under the lock) and returns whether the
-        caller should persist them.
+        caller should persist them. An old thread ID left by Group or Split out counts as live
+        while a retained job still carries it in ``former_thread_ids``, and expires with the last
+        one. Moving jobs never writes a hint: a thread emptied by a move is an alias, not expired.
         """
-        live = {meta.get("thread_id") for meta in self._jobs.values()}
+        live: set[str] = set()
+        for meta in self._jobs.values():
+            live.add(meta.get("thread_id"))
+            live.update(thread_moves.former_threads(meta))
         changed = False
         now = _now()
         for meta in removed:
-            thread_id = meta.get("thread_id")
-            if (
-                isinstance(thread_id, str)
-                and valid_job_id(thread_id)
-                and thread_id not in live
-                and thread_id not in self._thread_tombstones
-            ):
-                self._thread_tombstones[thread_id] = now
-                changed = True
+            for thread_id in (meta.get("thread_id"), *thread_moves.former_threads(meta)):
+                if (
+                    isinstance(thread_id, str)
+                    and valid_job_id(thread_id)
+                    and thread_id not in live
+                    and thread_id not in self._thread_tombstones
+                ):
+                    self._thread_tombstones[thread_id] = now
+                    changed = True
         cutoff = datetime.now(timezone.utc) - timedelta(days=THREAD_TOMBSTONE_DAYS)
         stale = [
             thread_id for thread_id, removed_at in self._thread_tombstones.items()
@@ -189,3 +196,124 @@ class ThreadsMixin:
                 code="thread_not_found",
             )
         return max((t for t in turns if isinstance(t, int)), default=len(turns)) + 1
+
+    # ------------------------------------------------------------ aliases (Group and Split out)
+
+    def _resolve_thread(self, thread_id: str) -> tuple[str, str]:
+        """The thread a client's ``thread_id`` names now, and how: ``(thread, "argument")`` for a live
+        thread, ``(thread, "alias")`` for an ID the operator moved jobs away from (call under the lock).
+
+        The aliases are rebuilt from ``former_thread_ids`` in job metadata, so there is no registry to
+        lose. An old ID whose jobs now sit in more than one thread (after a Split out) names no single
+        thread and is refused with thread_ambiguous; an unknown or expired one raises like
+        :meth:`_next_turn`.
+        """
+        if any(meta.get("thread_id") == thread_id for meta in self._jobs.values()):
+            return thread_id, "argument"
+        targets = {
+            meta["thread_id"] for meta in self._jobs.values()
+            if valid_job_id(meta.get("thread_id")) and thread_id in thread_moves.former_threads(meta)
+        }
+        if len(targets) == 1:
+            return targets.pop(), "alias"
+        if targets:
+            raise JobError(
+                "The operator split this thread, so its ID no longer names one thread. Omit thread_id to "
+                "start a new thread.",
+                code="thread_ambiguous",
+            )
+        self._next_turn(thread_id)  # raises thread_expired or thread_not_found
+        raise AssertionError("unreachable")
+
+    def _check_thread_requests(self) -> None:
+        """Apply the control center's Group and Split out requests (thread_moves.py).
+
+        Runs at start-up, so a request written while the server was stopped is checked and applied
+        then, and on every watchdog pass. Committed plans left by a crash go first; then new requests,
+        oldest first. A filesystem error leaves the file for the next pass.
+        """
+        if not thread_moves.requests_dir(self.jobs_dir).is_dir():
+            return
+        for path in thread_moves.journals(self.jobs_dir):
+            try:
+                self._finish_thread_move(path)
+            except OSError:
+                log.warning("could not apply the committed thread move %s; will retry", path.name)
+                return
+        for path in thread_moves.pending_requests(self.jobs_dir):
+            try:
+                self._apply_thread_request(path)
+            except OSError:
+                log.warning("could not apply the thread move request %s; will retry", path.name)
+                return
+
+    def _apply_thread_request(self, path: Path) -> None:
+        """Check one request against this server's own state and apply it, all or nothing.
+
+        The plan is worked out again here, under the lock: the request only names jobs and the threads
+        they had at the preview, and nothing moves unless every guard holds. The committed plan is
+        written before the first job changes, so a crash part-way is repaired by applying it again.
+        """
+        request = thread_moves.read_request(path)
+        request_id = thread_moves.request_id_of(path)
+        if request_id is None:
+            return
+        if thread_moves.has_outcome(self.jobs_dir, request_id):
+            thread_moves.remove(path)  # already committed or answered (a crash before this file went)
+            return
+        if request is None:
+            thread_moves.write_result(self.jobs_dir, request_id, None, "rejected",
+                                      error="The request could not be read.")
+            thread_moves.remove(path)
+            return
+        action = request["action"]
+        with self._lock:
+            busy = self._finishing | self._terminating | self._starting
+            plan = thread_moves.plan(action, request["selection"], self._jobs, busy=busy)
+            if not plan.problems:
+                thread_moves.write_journal(self.jobs_dir, request_id, action, plan)  # the commit point
+                thread_moves.remove(path)
+                self._apply_thread_changes(plan.changes)
+        if plan.problems:
+            thread_moves.write_result(self.jobs_dir, request_id, action, "rejected",
+                                      error=plan.problems[0], problems=plan.problems)
+            thread_moves.remove(path)
+            log.info("thread %s request %s refused: %s", action, request_id, plan.problems[0])
+            return
+        thread_moves.write_result(self.jobs_dir, request_id, action, "applied", threads=plan.thread_ids)
+        thread_moves.remove(thread_moves.path_for(self.jobs_dir, request_id, thread_moves.APPLYING_SUFFIX))
+        log.info("thread %s request %s applied (%d jobs changed)", action, request_id, len(plan.changes))
+
+    def _finish_thread_move(self, path: Path) -> None:
+        """Apply a committed plan again (after a crash or a failed write), then record the outcome."""
+        request_id = thread_moves.request_id_of(path)
+        journal = thread_moves.read_journal(path)
+        if request_id is None:
+            return
+        if journal is None:
+            log.error("the committed thread move %s is unreadable; it was not applied", path.name)
+            thread_moves.write_result(self.jobs_dir, request_id, None, "rejected",
+                                      error="The committed move could not be read; check the threads.")
+        else:
+            with self._lock:
+                self._apply_thread_changes(journal["changes"])
+            thread_moves.write_result(self.jobs_dir, request_id, journal["action"], "applied",
+                                      threads=journal["threads"])
+        thread_moves.remove(thread_moves.path_for(self.jobs_dir, request_id, thread_moves.REQUEST_SUFFIX))
+        thread_moves.remove(path)
+
+    def _apply_thread_changes(self, changes: list[dict[str, Any]]) -> None:
+        """Set each job's thread fields to the planned values and save it (call under the lock).
+
+        Every change is written, even one memory already shows: after a failed write, memory can be
+        ahead of ``metadata.json``. A job removed since the plan was committed is skipped."""
+        for change in changes:
+            job_id = change["job_id"]
+            if job_id not in self._jobs:
+                continue
+            updates = {"thread_id": change["thread_id"], "turn": change["turn"],
+                       "former_thread_ids": list(change["former_thread_ids"])}
+            if change.get("thread_source"):
+                updates["thread_source"] = change["thread_source"]
+                updates["thread_moved_at"] = _now()
+            self._save(job_id, **updates)

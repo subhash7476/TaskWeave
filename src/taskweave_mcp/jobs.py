@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import __version__, budget, cancel_requests, permissions, runner, uploads
+from . import __version__, budget, cancel_requests, permissions, runner, thread_moves, uploads
 from . import config as cfg
 from .artifacts import ArtifactError, ArtifactStore
 from .attachments import AttachmentError, AttachmentStore, coerce_requests
@@ -133,6 +133,11 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         self._folder_problem: str | None = None
         self._recover()
         try:
+            # Group and Split out requests written while no server ran (or left by a crash) apply now.
+            self._check_thread_requests()
+        except Exception:
+            log.exception("applying thread move requests at start-up failed")
+        try:
             self._dispatch()
         except OSError:
             # A filesystem failure while starting a recovered queued job must
@@ -216,6 +221,10 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
                     self._honor_cancel_request(job_id)
                 except Exception:  # a bad request must not stall the watchdog
                     log.exception("handling the cancel request for job %s failed", job_id)
+        try:
+            self._check_thread_requests()
+        except Exception:  # a bad request must not stall the watchdog
+            log.exception("handling a thread move request failed")
         with self._lock:
             waiting = [j for j, m in self._jobs.items() if m["status"] == WAITING_FOR_FILES]
         for job_id in waiting:
@@ -343,6 +352,12 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             permission_mode = self.config.default_permission_mode
         if thread_id is not None and not valid_job_id(thread_id):
             raise JobError("Invalid thread ID format.", code="invalid_thread_id")
+        # An ID the operator grouped into another thread (Group, Split out) continues that thread.
+        requested_thread = thread_id
+        thread_source = "new"
+        if requested_thread is not None:
+            with self._lock:
+                thread_id, thread_source = self._resolve_thread(requested_thread)
         folder, folder_source, routing_warnings = self._choose_folder(folder, thread_id, prompt)
         try:  # validated before anything is created or launched
             mode = permissions.parse_mode(permission_mode)
@@ -515,14 +530,17 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
                     )
                 # A thread is the turns of one client conversation, reviewed as one session; replies name
                 # it in follow_up (server.py). Each job still runs in a fresh provider session.
-                if thread_id is None:
+                if requested_thread is None:
                     thread_id, turn = uuid.uuid4().hex, 1
                 else:
+                    # Resolved again: the operator may have grouped the thread in the meantime. A move never
+                    # changes a job's folder, and Group joins threads of one folder only.
+                    thread_id, thread_source = self._resolve_thread(requested_thread)
                     turn = self._next_turn(thread_id)
                 self._jobs[job_id] = {
                     "job_id": job_id, "status": WAITING_FOR_FILES if wait_for_files else QUEUED,
                     "created_at": _now(),
-                    "thread_id": thread_id, "turn": turn,
+                    "thread_id": thread_id, "turn": turn, "thread_source": thread_source,
                     "permission_mode": mode,
                     "prompt_chars": len(prompt), "return_code": None,
                     "timeout_seconds": self.config.job_timeout_seconds,
@@ -563,6 +581,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             "job_id": job_id,
             "thread_id": thread_id,
             "turn": turn,
+            "thread_source": thread_source,
             "status": status,
             "permission_mode": mode,
             "folder": named_folder.name if named_folder else cfg.WORKSPACE_FOLDER,
@@ -619,6 +638,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             "job_id": job_id, "status": meta["status"], "reason": meta.get("reason"),
             "error_code": meta.get("error_code", _public_error_code(meta.get("reason"))),
             "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
+            "thread_source": meta.get("thread_source"),
             "permission_mode": meta.get("permission_mode"), "queue_position": position,
             **({"queued_reason": queued_reason} if queued_reason else {}),
             **self._folder_fields(meta), "folders_available": self.folders_available(),
@@ -724,6 +744,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             "job_id": job_id, "status": status, "reason": meta.get("reason"),
             "error_code": meta.get("error_code", _public_error_code(meta.get("reason"))),
             "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
+            "thread_source": meta.get("thread_source"),
             "permission_mode": meta.get("permission_mode"),
             **self._folder_fields(meta), "folders_available": self.folders_available(),
             "provider": provider_id, "model": self._job_model(meta), "effort": meta.get("effort"),
@@ -749,6 +770,11 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         if thread_id is not None and not valid_job_id(thread_id):
             raise JobError("Invalid thread ID format.", code="invalid_thread_id")
         with self._lock:
+            if thread_id is not None:
+                try:  # an ID the operator grouped into another thread lists that thread
+                    thread_id, _ = self._resolve_thread(thread_id)
+                except JobError:
+                    pass  # unknown, expired or split: nothing is listed under it
             items = sorted(self._jobs.values(), key=lambda m: m.get("created_at", ""), reverse=True)
             if thread_id is not None:
                 items = [m for m in items if m.get("thread_id") == thread_id]
@@ -898,4 +924,5 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
                 self._save_thread_tombstones()
             except OSError:
                 log.exception("could not persist thread expiry hints")
+        thread_moves.prune_results(self.jobs_dir)
         return removed
