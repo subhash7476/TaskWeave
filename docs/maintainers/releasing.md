@@ -4,6 +4,8 @@ For maintainers. Users start at the [README](../../README.md) and the [user guid
 
 # Manual end-to-end checklist (run before each release)
 
+**Open for 0.3.0:** before tagging the final 0.3.0, also run the checks listed in [Tests to run before the final 0.3.0](../release/0.3.0-tests-before-final.md).
+
 The automated suite uses a stub and never calls the real CLI. Before each release, with a real signed-in CLI:
 
 1. `claude -p "Reply with exactly BRIDGE_JOB_OK. Do not use tools."` prints `BRIDGE_JOB_OK` (CLI and sign-in work).
