@@ -223,7 +223,7 @@ Settings come from environment variables, or from a named profile in a settings 
 | `TASKWEAVE_TOOL_NAMES` | `both` | Which MCP tool names to offer: `both` (the task names such as `start_task`, plus the older `start_research_job` names so existing setups keep working), `task` (only the task names) or `research` (only the older names). See **Tool names** under the tool table at the top. |
 | `TASKWEAVE_PASS_ENV` | empty | Comma-separated environment variable names to pass to Claude despite scrubbing (for example Bedrock/Vertex credentials). |
 | `MODEL_CLI_MAX_PERMISSION_MODE`, `CLAUDE_BRIDGE_MAX_PERMISSION_MODE` | unset | **Deprecated.** Older names for the permission ceiling; must agree with every other permission setting supplied. |
-| `MODEL_CLI_ALLOW_EDITS`, `CLAUDE_BRIDGE_ALLOW_EDITS` | unset | **Deprecated boolean aliases.** `true` means `read_write`; `false` means `read_only`. |
+| `MODEL_CLI_ALLOW_EDITS`, `CLAUDE_BRIDGE_ALLOW_EDITS` | unset | **Deprecated boolean aliases** for the permission ceiling. `true` means `read_write`; `false` means `read_only`. They only set the ceiling: a job that names no mode still runs in `TASKWEAVE_DEFAULT_PERMISSION_MODE` (`read_only` unless you set it), and start-up warns about that. |
 | `TASKWEAVE_AUTH_TOKEN` | unset | Bearer token. Required for `--transport http`. |
 | `TASKWEAVE_MAX_PROMPT_CHARS` | `12000` | Longest accepted prompt. |
 | `TASKWEAVE_MAX_RESULT_CHARS` | `30000` | Report size returned through MCP; longer reports are cut and end with `[TRUNCATED: showing <N> of <M> characters. Full report: report.txt in the job directory.]`. Clients must treat that marker as literal text, not report content. |
@@ -433,7 +433,7 @@ How it is enforced (details, full tool matrix and limits: [docs/permission-modes
 | Writes to `.git/` and `.claude/` refused | n/a | yes | yes | CLI (`--restricted`), verified for `Write` |
 | Shell commands limited to an allow-list; push/config/network/install denied | n/a | n/a | yes | CLI pattern rules. **Best effort, not containment.** |
 | Credentials removed from the environment | yes | yes | yes | Server |
-| Mode above the operator's ceiling refused (also re-checked when a queued job starts) | yes | yes | yes | Server |
+| Mode above the operator's ceiling refused (also re-checked when a queued job starts; a job still running above a ceiling lowered by a restart is stopped) | yes | yes | yes | Server |
 | Prompt text describing the mode | yes | yes | yes | **Advisory only.** Never relied on. |
 
 `full_repository` is **not** a sandbox. Test and build commands run code from the repository, and git runs repository hooks, with your user's OS rights. Use it only on repositories you trust, ideally in a container or a low-privilege account.
@@ -522,7 +522,7 @@ You need an OpenAI tunnel, its runtime key, the *Tunnels* roles and a ChatGPT pl
 ## Job lifecycle and restarts
 
 - Job state is written to `<jobs dir>/<job_id>/metadata.json` on every change and reloaded at startup.
-- On restart: jobs waiting for files keep waiting (an upload saved meanwhile is used); queued jobs are re-queued; a running job whose process is still alive and verified (same PID and start time) is re-attached and keeps its timeout; any other running job becomes `failed` with reason `server_restarted`.
+- On restart: jobs waiting for files keep waiting (an upload saved meanwhile is used); queued jobs are re-queued; a running job whose process is still alive and verified (same PID and start time) is re-attached and keeps its timeout, unless its permission mode is above the ceiling the server now has: then it is stopped and becomes `failed` with reason `permission_mode_rejected`; any other running job becomes `failed` with reason `server_restarted`.
 - If a recovery outcome cannot be written to `metadata.json`, `check_task` and `get_task_result` expose `recovery_pending: true`, `recovery_desired_status`, `recovery_desired_reason`, and `recovery_persistence_error`. The degraded recovery state exists only in memory: the old on-disk `metadata.json` is left unchanged as the basis for retry on a later restart. Recovery is not durably recorded while filesystem writes fail, and the job is not reported as successfully recovered.
 - On timeout the whole process tree is killed, the job becomes `timed_out`, and partial output is kept.
 - If the tree cannot be confirmed stopped (on timeout or cancel), the job stays `running` with `termination_pending: true` and a `termination_error`. For a job this server started, TaskWeave then waits up to 10 seconds for the job's own process to exit, kills it if needed, and on the next watchdog pass gives the job its intended status (`timed_out`, `cancelled` or `failed`) with `termination_pending: false`. The finished job keeps `termination_error`, because only the job's own process was confirmed gone: a child process it started may still be running, so check for leftover processes when you see it.
@@ -666,7 +666,7 @@ Start with the control center's **Health** section (`taskweave-control`): it che
    - `failed` with `failed_to_start`: the CLI path or workspace is wrong.
    - `timed_out`: raise `TASKWEAVE_JOB_TIMEOUT_SECONDS` or narrow the task.
    - `Queue is full`: wait, or raise `TASKWEAVE_MAX_QUEUE`.
-   - **`permission_mode ... is not permitted on this server`**: the operator's ceiling is lower than the request. Raise `TASKWEAVE_MAX_PERMISSION_MODE` (only if you accept the risk) and restart the bridge. Note that a job already queued under a mode above a lowered ceiling fails with `permission_mode_rejected` when it would start.
+   - **`permission_mode ... is not permitted on this server`**: the operator's ceiling is lower than the request. Raise `TASKWEAVE_MAX_PERMISSION_MODE` (only if you accept the risk) and restart the bridge. Note that a job already queued under a mode above a lowered ceiling fails with `permission_mode_rejected` when it would start, and a job still running under such a mode is stopped with the same reason when the server restarts.
    - **`Invalid permission_mode`**: only `read_only`, `read_write` and `full_repository` are accepted, exactly as written.
    - **A job reports that a tool or command was denied or unavailable**: that is the mode working. The report usually says which one. Start a new job in the mode you need (a running job's mode cannot be changed). In `read_write`, shell commands never exist; in `full_repository`, anything off the allow-list (see docs/permission-modes.md) is denied, including `rm`, `mv`, `git push` and installs.
    - **Claude cannot see a file you expect**: file tools only reach the workspace, and a symlink or junction that points outside it is refused.

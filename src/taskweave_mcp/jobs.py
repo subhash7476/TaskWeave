@@ -126,6 +126,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         self._load_thread_tombstones()
         self._provider_capabilities: dict[str, list[str]] = {}
         self._provider_versions: dict[str, str | None] = {}
+        self._provider_probed_at: dict[str, float] = {}  # time.monotonic() of each provider's last probe
         # The live folder registry (job_policy._refresh_folders): the settings file's stamp when the folder
         # settings were last read, and why the last read was refused, if it was.
         self._folder_lock = threading.Lock()
@@ -648,7 +649,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             "error_code": meta.get("error_code", _public_error_code(meta.get("reason"))),
             "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
             "thread_source": meta.get("thread_source"),
-            "permission_mode": meta.get("permission_mode"), "queue_position": position,
+            "permission_mode": self._reported_mode(meta), "queue_position": position,
             **({"queued_reason": queued_reason} if queued_reason else {}),
             **self._folder_fields(meta), "folders_available": self.folders_available(),
             "provider": self._job_provider(meta), "model": self._job_model(meta),
@@ -755,7 +756,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             "error_code": meta.get("error_code", _public_error_code(meta.get("reason"))),
             "thread_id": meta.get("thread_id"), "turn": meta.get("turn"),
             "thread_source": meta.get("thread_source"),
-            "permission_mode": meta.get("permission_mode"),
+            "permission_mode": self._reported_mode(meta),
             **self._folder_fields(meta), "folders_available": self.folders_available(),
             "provider": provider_id, "model": self._job_model(meta), "effort": meta.get("effort"),
             "return_code": meta.get("return_code"), "report": report, "truncated": truncated,
@@ -790,7 +791,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
                 items = [m for m in items if m.get("thread_id") == thread_id]
             return [{"job_id": m["job_id"], "status": m["status"],
                      "thread_id": m.get("thread_id"), "turn": m.get("turn"),
-                     "permission_mode": m.get("permission_mode"), "folder": self._job_folder(m),
+                     "permission_mode": self._reported_mode(m), "folder": self._job_folder(m),
                      "provider": self._job_provider(m), "model": self._job_model(m),
                      "created_at": m.get("created_at"), "finished_at": m.get("finished_at")} for m in items]
 

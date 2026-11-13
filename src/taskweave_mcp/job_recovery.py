@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from . import runner
+from . import permissions, runner
 from .job_common import (
     FAILED,
     QUEUED,
@@ -66,6 +66,10 @@ class RecoveryMixin:
             elif status == RUNNING:
                 pid = meta.get("pid")
                 if pid and runner.is_same_process(pid, meta.get("pid_create_time")):
+                    mode_problem = self._recovered_mode_problem(meta)
+                    if mode_problem is not None:
+                        self._stop_recovered_job_above_cap(job_id, mode_problem)
+                        continue
                     log.info("re-attached to running job %s", job_id)
                     try:
                         self._save(job_id, reattached=True)
@@ -90,6 +94,39 @@ class RecoveryMixin:
                 self._probe_provider(self._provider_for(self._jobs[queued_id]))
             except (ProviderError, OSError):
                 pass
+
+    def _recovered_mode_problem(self, meta: dict[str, Any]) -> str | None:
+        """Why a job found running may not keep running under this server's permission cap, or None.
+
+        The cap changes only with a restart, so recovery is where a lowered cap meets work that is
+        already running. Queued work gets the same check when it launches (job_process._launch).
+        """
+        try:
+            permissions.check_allowed(self._job_mode(meta), self.config.max_permission_mode)
+        except permissions.ModeError as exc:
+            return str(exc)
+        return None
+
+    def _stop_recovered_job_above_cap(self, job_id: str, problem: str) -> None:
+        """Stop a running job whose mode this server no longer permits, instead of re-attaching to it."""
+        log.warning("job %s was running in a mode above the permission cap; stopping it", job_id)
+        stopped = self._terminate(job_id, FAILED, "permission_mode_rejected")
+        if stopped is True:
+            try:
+                self._finish(job_id, FAILED, reason="permission_mode_rejected", error=problem)
+            except OSError as exc:
+                log.exception("could not persist the permission outcome for %s", job_id)
+                self._mark_recovery_persistence_failure(job_id, FAILED, "permission_mode_rejected", exc)
+        elif stopped is False:
+            # Still tracked as running: the watchdog finishes it as failed once the process is gone,
+            # and its timeout applies as for any re-attached job.
+            try:
+                self._mark_termination_pending(
+                    job_id, FAILED, "permission_mode_rejected",
+                    problem + " The process tree could not be confirmed stopped; will retry.",
+                )
+            except OSError:
+                log.exception("could not persist the pending stop for %s", job_id)
 
     def _unknown_recovered_provider(self, meta: dict[str, Any]) -> object | None:
         """A non-empty provider that this release cannot run, or None when valid.

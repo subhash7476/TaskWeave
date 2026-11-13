@@ -147,6 +147,9 @@ class ProcessMixin:
                         available_tools=",".join(provider.available_tools(request, self.config)),
                         data_dirs=[str(folder) for folder in self._data_dirs(mode, provider)],
                         stream_output=bool(self.config.stream_output and provider.id == "claude"),
+                        # A job queued before modes were recorded gets the mode it was launched
+                        # with written down, so its metadata says what it could do.
+                        **({} if meta.get("permission_mode") is not None else {"permission_mode": mode}),
                     )
                 except OSError as exc:
                     persist_error = exc

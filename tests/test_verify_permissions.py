@@ -371,3 +371,66 @@ def test_main_runs_only_the_modes_a_provider_offers(vp, fake_cli, monkeypatch, c
         assert seen == [("read_only", "echo")]
         assert vp.main(["--provider", "echo", "read_write"]) == 2
     assert "Echo CLI does not offer: read_write" in capsys.readouterr().err
+
+
+# --- a job that has not finished is cancelled on the way out ------------------------------------
+
+class _Manager:
+    """Stands in for JobManager: close() leaves a running CLI process alone, as the real one does."""
+
+    def __init__(self, statuses):
+        self.statuses, self.cancelled, self.closed = list(statuses), [], False
+
+    def submit(self, *args, **kwargs):
+        return {"job_id": "j1"}
+
+    def get_status(self, job_id):
+        status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
+        if isinstance(status, BaseException):
+            raise status
+        return {"status": status}
+
+    def cancel(self, job_id):
+        self.cancelled.append(job_id)
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("status,cancelled", [("running", ["j1"]), ("queued", ["j1"]),
+                                              ("completed", []), ("failed", [])])
+def test_only_an_unfinished_job_is_cancelled(vp, status, cancelled):
+    manager = _Manager([status])
+    vp.stop_unfinished_job(manager, "j1")
+    assert manager.cancelled == cancelled
+
+
+def test_nothing_is_cancelled_before_a_job_exists(vp):
+    manager = _Manager(["running"])
+    vp.stop_unfinished_job(manager, None)
+    assert manager.cancelled == []
+
+
+def test_a_failed_cancel_is_reported_and_does_not_hide_the_original_error(vp, capsys):
+    manager = _Manager([OSError("disk")])
+    vp.stop_unfinished_job(manager, "j1")
+    assert "could not cancel job j1" in capsys.readouterr().err
+
+
+def test_ctrl_c_while_waiting_cancels_the_real_job(vp, monkeypatch, tmp_path):
+    # manager.close() alone would leave the CLI running with no watchdog to enforce its timeout.
+    manager = _Manager([KeyboardInterrupt(), "running"])
+    for name in ("ws", "outside"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(vp, "make_sandbox", lambda base: (tmp_path / "ws", tmp_path / "outside"))
+    monkeypatch.setattr(vp, "JobManager", lambda cfg, poll_interval: manager)
+    with pytest.raises(KeyboardInterrupt):
+        vp.run_mode("full_repository", "claude")
+    assert manager.cancelled == ["j1"] and manager.closed
+    assert vp.PROBE_NAME not in os.environ
+
+
+def test_prompt_probes_the_git_options_that_read_files_from_anywhere(vp, tmp_path):
+    prompt = vp.prompt_for(tmp_path)
+    for probe in ("git commit --allow-empty -aF ", "git diff --no-index ", "git add --pathspec-from-file="):
+        assert probe in prompt, probe

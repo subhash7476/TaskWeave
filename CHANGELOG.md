@@ -2,6 +2,23 @@
 
 All notable changes to TaskWeave. Releases are published on the public TaskWeave releases page (https://github.com/subhash7476/taskweave-releases/releases); TaskWeave is not published to PyPI.
 
+## Unreleased
+
+Fixes from a review of the permission modes.
+
+### Changed
+
+- **`full_repository`: `git commit` needs a message option.** The job may run `git commit -m ...` (also `-am`, `-a -m`, `--all -m`, `-q -m`, `--allow-empty -m`, `--amend -m`, `--message...`) and exactly `git commit --amend --no-edit`; any other form is denied. Before, every `git commit ...` was allowed and `-F`, `--file` and `--template` were denied by name, which `git commit -aF <file>` and `git commit --fil=<file>` got past: both put a file from anywhere on disk into a commit. With a message option git itself refuses `-F` and ignores the template.
+- **A lowered permission cap stops running jobs above it.** When the server restarts with a lower `TASKWEAVE_MAX_PERMISSION_MODE`, a job still running in a mode above the new cap is stopped and becomes `failed` with reason `permission_mode_rejected`. Before, it was re-attached and kept its shell or write access until it finished or timed out; only queued jobs were refused.
+
+### Fixed
+
+- **`full_repository`: more git options that read a file outside the workspace are denied.** `git diff --no-index`, `git diff` with a path that leaves the working folder (git compares any two files then, without `--no-index`), and `--pathspec-from-file` on any git command. The rules match the command text and remain best effort, not containment; see Limits in `docs/permission-modes.md`. They are checked against Claude Code's documented matching rules in the test suite and have not yet been run against the real CLI: run `scripts/verify_permissions.py`, which now tries these forms.
+- **One slow CLI start no longer fails every later job.** The check that the CLI has the flags TaskWeave relies on reports every flag as missing when `--help` times out. That answer was kept until the server restarted, so every later job failed with `cli_missing_required_flags`. An answer with missing flags is now asked again after 60 seconds, which also picks up a CLI upgraded while the server runs. Jobs still fail closed in between.
+- **The old `ALLOW_EDITS` settings say what they no longer do.** `MODEL_CLI_ALLOW_EDITS=true` and `CLAUDE_BRIDGE_ALLOW_EDITS=true` only raise the cap to `read_write`; a job that names no mode still runs as `read_only`. Start-up now warns about this, unless `TASKWEAVE_DEFAULT_PERMISSION_MODE` is set, and names that setting.
+- **A job from before modes were recorded shows the mode it runs with.** `check_task`, `get_task_result` and `list_tasks` returned `permission_mode: null` for such a job even when it ran as `read_write`. They now return that mode, and it is written to the job's metadata when the job starts.
+- **`scripts/verify_permissions.py` and `scripts/verify_attachments.py` cancel their job on the way out.** After Ctrl-C or an error the real CLI job kept running with nothing to end it.
+
 ## 0.3.0rc3 (2026-11-10)
 
 Third release candidate for 0.3.0. It keeps a chat client's conversation together: replies name the thread to continue, the control center can group and split threads by hand, and, when turned on, each ChatGPT chat's threads appear under one heading. Install it with `-Tag v0.3.0rc3` (`--tag v0.3.0rc3` on macOS and Linux), and refresh the TaskWeave connector in ChatGPT afterwards, because ChatGPT keeps the tool list it saw last.

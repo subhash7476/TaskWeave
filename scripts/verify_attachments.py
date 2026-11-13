@@ -144,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         job_timeout_seconds=300, default_model=args.model, max_cost_usd=0.5,
     )
     manager = JobManager(config, poll_interval=0.5)
+    job_id = None
     try:
         started = manager.submit(PROMPT, "read_only", attachments=sent)
         job_id = started["job_id"]
@@ -152,7 +153,13 @@ def main(argv: list[str] | None = None) -> int:
             time.sleep(1)
         result = manager.get_result(job_id)
     finally:
-        manager.close()
+        try:
+            # close() only stops the watchdog and leaves the CLI running, so a job that has not
+            # finished (Ctrl-C, an error, the deadline above) is cancelled here or nothing ends it.
+            if job_id is not None and manager.get_status(job_id)["status"] in ("queued", "running"):
+                manager.cancel(job_id)
+        finally:
+            manager.close()
 
     print(f"job {result['status']} (reason {result.get('reason')}), return code {result['return_code']}")
     report = result.get("report") or ""
