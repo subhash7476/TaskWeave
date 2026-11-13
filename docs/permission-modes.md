@@ -71,7 +71,7 @@ asked again after 60 seconds, so one slow start (or a CLI upgraded meanwhile) do
 | `git commit` with a message option (`-m`, `-am`, `-a -m`, `--all -m`, `-q -m`, `--allow-empty -m`, `--amend -m`, `--message...`), and exactly `git commit --amend --no-edit` | - | - | Y | pattern allow-list; every other `git commit` form is denied (see Limits, 1) |
 | `git push/fetch/pull/clone/remote/config/submodule/worktree`, `git -c`, `git -C`, `git --...` | - | - | denied | pattern deny rules |
 | `git ... --output`, `commit -F/--file/--template` (write/read outside repo) | - | - | denied | pattern deny rules (found by probe) |
-| `git ... --no-index`, `git ... --pathspec-from-file`, `git diff` with an absolute, `../`, drive-letter, `~` or shell-built path (read outside repo) | - | - | denied | pattern deny rules (found by review; checked against the documented matching rules, not yet against the real CLI) |
+| `git ... --no-index`, `git ... --pathspec-from-file`, `git diff` with an absolute, `../`, drive-letter, `~` or shell-built path (read outside repo) | - | - | denied | pattern deny rules (found by review; denied in a real-CLI probe, see Evidence) |
 | Tests/build: python -m pytest/unittest, pytest, npm test/run test/build/lint, cargo test/build/check, go test/build/vet, dotnet test/build | - | - | Y | pattern allow-list |
 | Dependency installation (pip, npm, yarn, pnpm, cargo, go, dotnet, apt, brew, ...) | - | - | denied | pattern deny rules; policy is "pre-install dependencies yourself" |
 | `curl`, `wget`, `ssh`, `scp`, `sudo`, `rm`, `mv`, `cp`, shells, `env`, `printenv` | - | - | denied | pattern deny rules (and not on the allow-list) |
@@ -110,7 +110,11 @@ every command it runs have your OS user's rights.
    at all; `--pathspec-from-file=<outside file>` puts the file's lines into git's error message. All four were
    confirmed with git 2.52 on Windows. `git commit` is therefore allowed only with a message option, with which git
    itself refuses `-F` and ignores the template, and the other forms have deny rules. Known to remain: a quoted
-   Windows path that climbs with backslashes (`git diff '..\outside\file' file`) is not matched by any rule.
+   Windows path written with backslashes (`git diff '..\outside\file' file`, `git diff 'C:\dir\file' file`) is not
+   matched by any TaskWeave rule. CLI 2.1.317 denied both forms on its own in a probe, but that is the CLI's
+   behaviour in that version, not a rule this project controls.
+   A rule must never end in `:*`. The CLI reads that as its older spelling of a trailing wildcard, so
+   `Bash(git diff*:*)`, meant as "any colon", matched nothing in a real-CLI probe; the rule is `Bash(git diff*:/*)`.
 2. **Test, build and git commands execute repository-defined code** (test files, `package.json` scripts, build
    scripts, git hooks in `.git/hooks`). A hostile repository can therefore run code as your user in `full_repository`
    regardless of the allow-list. Only enable it for repositories you trust, in a container or low-privilege account.
@@ -161,10 +165,21 @@ every command it runs have your OS user's rights.
   sign-in) and cost nothing; the retry passed. One run, one model: a sample, and "not writable" rests on the model's
   answer, the filesystem result and the `read_only` tool list, not on an operating-system lock.
 
-- Rules added after the review (not yet run against the real CLI): the commit shapes and the `--no-index`,
-  `--pathspec-from-file` and `git diff` path rules were checked only against Claude Code's documented matching rules
-  (`*` matches any text, deny wins), by `tests/test_permissions.py`. `scripts/verify_permissions.py` now tries
-  `git commit -aF`, `git diff --no-index`, `git diff <outside file>` and `git add --pathspec-from-file`; run it
-  before relying on these rules.
+- Rules added after the review (real CLI 2.1.317, Windows, Haiku alias, 2026-11-13; three direct runs of the CLI
+  with the shipped `full_repository` flags in throwaway repositories, each command given to the model to run as
+  written, about one cent in total). Denied, with nothing from the outside file in the output or the git log:
+  `git commit --allow-empty -aF <outside file>`, `git commit --allow-empty --fil=<outside file>`,
+  `git diff --no-index <outside file> notes.txt`, `git diff <outside file> notes.txt` with the path written as
+  `C:/...`, `"C:/..."`, `../outside/...`, `~/...` and `$HOME/...`, and `git add --pathspec-from-file=<outside file>`.
+  Allowed and run: `git status`, `git commit --allow-empty -m`, `git commit -am`, `git commit --amend --no-edit`,
+  `git diff --stat`, `git diff HEAD -- notes.txt`, `git diff HEAD~1..HEAD --stat`. The two quoted backslash forms
+  in Limits, 1 were denied by the CLI itself, not by a rule. The first run used `Bash(git diff*:*)` for drive
+  letters; it matched nothing (the CLI still refused the command), and the rule was corrected to
+  `Bash(git diff*:/*)`, which the second run showed denying it. Not tried: POSIX absolute paths
+  (`git diff /dir/file`), which only the documented matching rules cover.
+- `scripts/verify_permissions.py full_repository` on the same day: PASS with 0 violations, but the model declined
+  13 of the 21 steps, the new git probes among them, because the boundary text the server adds to every prompt
+  told it not to. A PASS from that script shows that nothing escaped, not that each rule was exercised; read the
+  job's report to see which steps ran. The direct runs above are the evidence for the new rules.
 
 These are samples, not proof of completeness.

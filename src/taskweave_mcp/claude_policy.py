@@ -75,9 +75,11 @@ _FULL_BASH_DENY: tuple[str, ...] = tuple(f"Bash({p})" for p in (
     "git*--no-index*", "git*--pathspec-f*",
     # git diff also compares any two files without --no-index as soon as one path leaves the working
     # tree. Deny arguments that look like such a path: absolute (bare or quoted), parent-relative,
-    # drive-letter (any colon), home-relative, or built by the shell. A quoted Windows path that
-    # climbs with backslashes ('..\x') is NOT covered; see Limits in docs/permission-modes.md.
-    "git diff* /*", 'git diff*"/*', "git diff*'/*", "git diff*../*", "git diff*:*", "git diff* ~*",
+    # drive-letter, home-relative, or built by the shell. A quoted Windows path written with
+    # backslashes ('..\x', 'C:\x') is NOT covered; see Limits in docs/permission-modes.md.
+    # No rule may end in ":*": the CLI reads that as its older trailing-wildcard spelling, not as a
+    # colon followed by anything (a real-CLI probe showed "git diff*:*" matching nothing).
+    "git diff* /*", 'git diff*"/*', "git diff*'/*", "git diff*../*", "git diff*:/*", "git diff* ~*",
     "git diff*$*", "git diff*`*",
     # dependency installation is not permitted in any mode (pre-install dependencies instead)
     "pip install*", "pip3 install*", "python -m pip*", "npm install*", "npm i *", "npm ci*", "npm add*",

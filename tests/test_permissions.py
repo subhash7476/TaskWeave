@@ -59,6 +59,10 @@ def bash_rule_matches(rule, command):
     stands in for the CLI's matcher (CLI-ENFORCED): it shows what the rules say, not that the
     installed CLI applies them."""
     pattern = rule[len("Bash("):-1]
+    # ":*" at the end is the CLI's older spelling of a trailing wildcard, not a colon and anything. What
+    # it does after another "*" is not documented, and a real-CLI probe showed "git diff*:*" matching
+    # nothing, so no rule may use it (test_no_rule_ends_in_the_legacy_wildcard_suffix).
+    assert not pattern.endswith(":*"), rule
     regex = ".*".join(re.escape(part) for part in pattern.split("*"))
     if re.fullmatch(regex, command, re.S):
         return True
@@ -147,6 +151,12 @@ class TestPolicyMatrix:
         for rule in commit:
             assert (rule == "Bash(git commit --amend --no-edit)" or rule.endswith(("-m *)", "-am *)"))
                     or rule == "Bash(git commit --message*)"), rule
+
+    def test_no_rule_ends_in_the_legacy_wildcard_suffix(self):
+        # "Bash(x:*)" means "x followed by anything" to the CLI. A rule meant as "a colon, then
+        # anything" silently matched nothing in a real-CLI probe (2.1.317).
+        pol = permissions.policy_for("full_repository")
+        assert not [r for r in (*pol.allowed, *pol.disallowed) if r.endswith(":*)")]
 
     @pytest.mark.parametrize("command", [
         "git commit --allow-empty -F /o/secret.txt",
