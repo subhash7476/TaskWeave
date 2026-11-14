@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import psutil
 import pytest
-from conftest import wait_for
+from conftest import job_entries, wait_for
 
 from taskweave_mcp.jobs import JobError, JobManager
 
@@ -229,7 +229,7 @@ def test_invalid_thread_id_rejected_before_a_job_exists(make_config, managers, b
         m.submit("x", thread_id=bad)
     with pytest.raises(JobError, match="Invalid thread ID"):
         m.list_jobs(bad)
-    assert m.list_jobs() == [] and not any(cfg.jobs_dir.iterdir())
+    assert m.list_jobs() == [] and job_entries(cfg.jobs_dir) == []
 
 
 def test_unknown_thread_id_rejected(make_config, managers):

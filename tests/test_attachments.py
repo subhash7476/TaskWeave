@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from conftest import wait_for
+from conftest import job_entries, wait_for
 
 from taskweave_mcp.attachments import (
     AttachmentError,
@@ -209,7 +209,7 @@ def test_writing_modes_reject_attachment_without_creating_job(make_config):
             }])
         assert caught.value.code == "unsupported_attachment"
         assert m.list_jobs() == []
-        assert not any(m.config.jobs_dir.glob("*"))
+        assert job_entries(m.config.jobs_dir) == []
     finally:
         m.close()
 

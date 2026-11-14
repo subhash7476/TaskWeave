@@ -10,7 +10,7 @@ import json
 import os
 
 import pytest
-from conftest import wait_for
+from conftest import job_entries, wait_for
 
 from taskweave_mcp import config as cfg
 from taskweave_mcp import job_policy
@@ -60,10 +60,10 @@ def finish(m, started):
 
 
 def refused(m, *args, **kwargs):
-    before = sorted(p.name for p in m.jobs_dir.iterdir())
+    before = job_entries(m.jobs_dir)
     with pytest.raises(JobError) as exc:
         m.submit(*args, **kwargs)
-    assert sorted(p.name for p in m.jobs_dir.iterdir()) == before  # nothing was created
+    assert job_entries(m.jobs_dir) == before  # nothing was created
     return exc.value
 
 

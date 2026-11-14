@@ -14,7 +14,7 @@ import time
 
 import psutil
 import pytest
-from conftest import wait_for
+from conftest import job_entries, wait_for
 
 from taskweave_mcp import permissions, runner
 from taskweave_mcp.jobs import JobError, JobManager
@@ -310,7 +310,7 @@ class TestApi:
         time.sleep(0.4)
         assert not args.exists()                                  # no process was started
         # Nothing was even created (the server's own heartbeat file is not a job).
-        assert not [p for p in cfg.jobs_dir.glob("*") if p.name != "server.json"] and m.list_jobs() == []
+        assert job_entries(cfg.jobs_dir) == [] and m.list_jobs() == []
 
     @pytest.mark.parametrize("mode", ["read_write", "full_repository"])
     def test_mode_above_server_ceiling_rejected_without_launching(
