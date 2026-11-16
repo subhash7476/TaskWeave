@@ -119,7 +119,9 @@ def test_concurrency_limit_and_queue(make_config, managers, monkeypatch):
     m = managers(make_config(max_concurrent=1))
     a = m.submit("a")["job_id"]
     b = m.submit("b")["job_id"]
-    assert m.get_status(a)["status"] == "running"
+    # Waited for, not read once: when the watchdog is the one starting a job, submit returns while that
+    # launch is still in progress, and the job reads "queued" for a moment.
+    wait_status(m, a, "running", timeout=5)
     st = m.get_status(b)
     assert st["status"] == "queued" and st["queue_position"] == 1
     wait_status(m, a, "completed")
@@ -131,8 +133,15 @@ def test_concurrency_two_at_once(make_config, managers, monkeypatch):
     monkeypatch.setenv("FAKE_CLAUDE_DELAY", "2")
     m = managers(make_config(max_concurrent=2))
     ids = [m.submit(str(i))["job_id"] for i in range(3)]
-    statuses = [m.get_status(i)["status"] for i in ids]
-    assert statuses == ["running", "running", "queued"]
+
+    def statuses():
+        return [m.get_status(i)["status"] for i in ids]
+
+    # Waited for, not read once (see test_concurrency_limit_and_queue). The third job must still be
+    # queued when both others run, and it must not start while they do.
+    assert wait_for(lambda: statuses() == ["running", "running", "queued"], 5), statuses()
+    time.sleep(0.3)
+    assert statuses() == ["running", "running", "queued"]
 
 
 def test_queue_limit_rejects(make_config, managers, monkeypatch):
