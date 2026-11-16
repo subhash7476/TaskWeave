@@ -180,6 +180,22 @@ class PolicyMixin:
             return name
         return self._folder_names().get(name.casefold(), name)
 
+    def _unknown_folder_hint(self, prompt: object) -> str | None:
+        """A suggestion for an unknown ``folder`` argument: the working folder that holds the absolute paths
+        in the prompt (folder_refs.path_route), when exactly one does. A client often passes the last part
+        of a path (``vendor-proposals`` for ``C:\\Demo\\vendor-proposals``) that lies inside a working
+        folder (``Demo``). Text only: the prompt is read as text, no path is opened, and a path is still
+        never accepted as the folder argument."""
+        if not isinstance(prompt, str):
+            return None
+        route = folder_refs.path_route(prompt, folders=self._folder_roots())
+        if route.folder is None:
+            return None
+        if self.config.folder_routing == "prompt":
+            return (f"The prompt names a path in working folder {route.folder!r}: omit folder and the path "
+                    f"chooses it, or pass folder={route.folder!r}.")
+        return f"The prompt names a path in working folder {route.folder!r}: pass folder={route.folder!r}."
+
     def _named_folder(self, name: object, mode: str) -> cfg.NamedFolder | None:
         """The working folder a job asked for, or None for the workspace. The name (or an alias) must be
         one the operator listed and the mode must not exceed that folder's own highest mode; a prompt can

@@ -297,3 +297,51 @@ def test_the_launcher_carries_explicit_routing_only():
     drift = tunnel_setup.launcher_drift(launcher(None), {"TASKWEAVE_WORKSPACE": "E:/ws",
                                                          "TASKWEAVE_FOLDER_ROUTING": "explicit"})
     assert drift == ["folder routing: the launcher has prompt, the saved settings have explicit"]
+
+
+# ------------------------------------------------------------------ unknown folder hint
+
+def test_an_unknown_folder_argument_suggests_the_folder_holding_the_prompts_path(manager, dirs):
+    m = manager()
+    path = dirs["alpha"] / "vendor-proposals"  # never created: the hint reads the prompt as text only
+    with pytest.raises(JobError) as exc:
+        m.submit(f"Summarise {path}", folder="vendor-proposals")
+    assert exc.value.code == "unknown_folder"
+    assert "Unknown folder. Choose one of:" in exc.value.message
+    assert "working folder 'alpha': omit folder and the path chooses it, or pass folder='alpha'" in exc.value.message
+    assert not path.exists()
+    assert m.list_jobs() == []
+    # Following the hint works: omitted, the path picks the folder.
+    assert m.submit(f"Summarise {path}")["folder"] == "alpha"
+
+
+def test_the_hint_names_the_innermost_folder(manager, dirs):
+    with pytest.raises(JobError, match="working folder 'Inner'"):
+        manager().submit(f"Read {dirs['alpha/inner'] / 'x.txt'}", folder="x")
+
+
+def test_no_hint_without_a_path_in_a_working_folder(manager, dirs, tmp_path):
+    m = manager()
+    for prompt in ("plain text", f"Read {tmp_path / 'elsewhere' / 'x.txt'}",
+                   f"Compare {dirs['alpha'] / 'a'} and {dirs['beta'] / 'b'}"):
+        with pytest.raises(JobError) as exc:
+            m.submit(prompt, folder="nope")
+        assert exc.value.code == "unknown_folder" and "working folder" not in exc.value.message
+
+
+def test_a_path_is_still_never_accepted_as_the_folder_argument(manager, dirs):
+    with pytest.raises(JobError) as exc:
+        manager().submit(f"Read {dirs['alpha'] / 'x'}", folder=str(dirs["alpha"]))
+    assert exc.value.code == "unknown_folder" and "folder='alpha'" in exc.value.message
+
+
+def test_explicit_routing_hints_only_the_argument(manager, dirs):
+    with pytest.raises(JobError) as exc:
+        manager(folder_routing="explicit").submit(f"Read {dirs['alpha'] / 'x'}", folder="x")
+    assert "pass folder='alpha'" in exc.value.message and "omit folder" not in exc.value.message
+
+
+def test_the_description_tells_clients_to_let_a_path_choose():
+    from taskweave_mcp.server import PROMPT_FOLDER_RULES
+
+    assert "When the user gives a path, omit folder and let the path choose it" in " ".join(PROMPT_FOLDER_RULES.split())
