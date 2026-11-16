@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import difflib
+import math
 import os
 import time
 from datetime import datetime, timezone
@@ -452,14 +453,53 @@ class PolicyMixin:
                 code="unknown_provider",
             ) from None
 
-    def _cost_cap(self, policy: dict[str, Any], spec, provider_id: str) -> float | None:
-        """The cost cap to pass to the CLI. A cap the CLI cannot enforce is refused (fail closed)
-        unless the operator accepted uncapped jobs for this provider."""
-        cap = policy["max_cost_usd"]
-        if cap is None or spec.enforces_cost_cap:
-            return cap
-        if self.config.settings_for(provider_id).allow_uncapped:
+    @staticmethod
+    def _client_cost_cap(value: Any) -> float | None:
+        """A client's ``max_cost_usd`` as a number, or None when it asked for none. An invalid
+        value is refused rather than ignored: ignoring it would run the job with a weaker cap than
+        the client asked for."""
+        if value is None:
             return None
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value <= 0):
+            raise JobError(
+                "max_cost_usd must be a number of US dollars greater than 0, or omitted.",
+                code="invalid_cost_cap",
+            )
+        return float(value)
+
+    def _cost_cap(
+        self, policy: dict[str, Any], spec, provider_id: str, requested: float | None = None,
+    ) -> tuple[float | None, str | None]:
+        """The cost cap to pass to the CLI and who set it (``operator``, ``client`` or None).
+
+        A client's cap (``requested``, already validated) may only lower the operator's cap: one
+        above it is refused, and one on a provider that cannot enforce a cap is refused even when
+        the operator allows uncapped jobs, because running uncapped is not what the client asked
+        for. With no operator cap, a client cap applies on a provider that enforces caps. An
+        operator cap the CLI cannot enforce is refused (fail closed) unless the operator accepted
+        uncapped jobs for this provider."""
+        cap = policy["max_cost_usd"]
+        if requested is not None:
+            if not spec.enforces_cost_cap:
+                raise JobError(
+                    f"{spec.display_name} cannot enforce a cost cap, so max_cost_usd cannot be applied. "
+                    "Omit max_cost_usd or choose a provider that enforces cost caps.",
+                    code="cost_cap_not_enforceable",
+                )
+            if cap is not None and requested > cap:
+                raise JobError(
+                    f"max_cost_usd ${requested:g} is above this server's cap of ${cap:g} per job. "
+                    "A client may only lower the cap.",
+                    code="cost_cap_above_limit",
+                )
+            return requested, "client"
+        if cap is None:
+            return None, None
+        if spec.enforces_cost_cap:
+            return cap, "operator"
+        if self.config.settings_for(provider_id).allow_uncapped:
+            return None, None
         raise JobError(
             f"A cost cap of ${cap:g} is set, but {spec.display_name} cannot enforce one. The server "
             "operator can remove the cap or allow uncapped jobs for this provider.",

@@ -54,6 +54,8 @@ ERROR_CODES = frozenset({
     "invalid_model",
     "invalid_effort",
     "cost_cap_not_enforceable",
+    "cost_cap_above_limit",
+    "invalid_cost_cap",
     "unknown_provider",
     "unknown_folder",
     "thread_folder_mismatch",
