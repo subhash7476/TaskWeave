@@ -298,27 +298,106 @@ function fileChips(items, label) {
   return el("div", {class:"files"}, el("span", {class:"id", text: label}),
     ...items.map(f => el("span", {class:"file", title: f.media_type}, f.filename, el("small", {text: fmtBytes(f.size_bytes)}))));
 }
+/* Control center only: save one artifact, or all of a job's artifacts as one zip. The bytes come from a
+   token-guarded route and are saved through a blob URL under the server's file name; nothing is rendered. */
+function dispositionName(header) {
+  const exact = /filename\*=UTF-8''([^;]+)/i.exec(header || "");
+  if (exact) { try { return decodeURIComponent(exact[1]); } catch {} }
+  const plain = /filename="([^"]*)"/i.exec(header || "");
+  return plain ? plain[1] : "";
+}
+async function saveDownload(path, fallbackName, button) {
+  const label = button.textContent;
+  const fail = message => { button.textContent = "Failed"; button.title = message; setTimeout(() => { button.textContent = label; button.title = ""; }, 2500); };
+  button.disabled = true;
+  try {
+    const r = await fetch(api(path), {headers: {"X-TaskWeave-Token": BOOT.token || ""}});
+    if (!r.ok) { let message = "Download failed."; try { message = (await r.json()).error || message; } catch {} fail(message); return; }
+    const url = URL.createObjectURL(await r.blob());
+    const link = el("a", {href: url, download: dispositionName(r.headers.get("Content-Disposition")) || fallbackName});
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch { fail("Download failed."); } finally { button.disabled = false; }
+}
+function downloadBtn(jobId, a) {
+  if (!CONTROL || !a.artifact_id) return null;
+  const b = el("button", {text: "Download", title: `Save ${a.filename}`});
+  b.addEventListener("click", () => saveDownload(`/api/jobs/${jobId}/artifacts/${a.artifact_id}/download`, a.filename, b));
+  return b;
+}
+function downloadAllBar(jobId, artifacts) {
+  if (!CONTROL || !artifacts.some(a => a.artifact_id)) return null;
+  const b = el("button", {text: "Download all (zip)"});
+  b.addEventListener("click", () => saveDownload(`/api/jobs/${jobId}/artifacts.zip`, "artifacts.zip", b));
+  return el("div", {class: "arttools"}, el("span", {class: "id", text: `${artifacts.length} artifact${artifacts.length === 1 ? "" : "s"}`}), b);
+}
+/* CSV artifacts show as a table: every cell is plain text (textContent), so nothing in a cell is ever
+   run, rendered or evaluated as a formula. The raw toggle shows the file as text. */
+const CSV_MAX_ROWS = 2000;
+function parseCsv(text, maxRows) {
+  const rows = []; let row = [], field = "", quoted = false, i = 0;
+  if (text.charCodeAt(0) === 0xfeff) i = 1;
+  for (; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"') { if (text[i+1] === '"') { field += '"'; i++; } else quoted = false; }
+      else field += c;
+    } else if (c === '"' && field === "") quoted = true;
+    else if (c === ",") { row.push(field); field = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i+1] === "\n") i++;
+      row.push(field); field = ""; rows.push(row); row = [];
+      if (rows.length > maxRows) return {rows, more: true};
+    } else field += c;
+  }
+  if (field !== "" || row.length) { row.push(field); rows.push(row); }
+  return {rows, more: false};
+}
+function csvTable(text) {
+  const {rows, more} = parseCsv(text, CSV_MAX_ROWS);
+  if (!rows.length) return el("div", {class:"body placeholder", text:"This CSV file is empty."});
+  const [head, ...rest] = rows.slice(0, CSV_MAX_ROWS + 1);
+  const width = Math.max(...rows.map(r => r.length));
+  const cells = (tag, r) => el("tr", {}, ...Array.from({length: width}, (_, k) => el(tag, {text: r[k] ?? ""})));
+  const table = el("table", {}, el("thead", {}, cells("th", head)), el("tbody", {}, ...rest.map(r => cells("td", r))));
+  const wrap = el("div", {class:"csvwrap"}, table);
+  return more ? el("div", {}, wrap, el("div", {class:"trunc", text:`Showing the first ${CSV_MAX_ROWS} rows; use Raw or Download for the rest.`})) : wrap;
+}
+const isCsv = data => /\.csv$/i.test(data.filename) || /^text\/csv\b/i.test(data.media_type || "");
 /* Artifact contents load when first opened. HTML and SVG are shown as source, never rendered. */
 const artifactCache = new Map();
 function artifactFold(jobId, a) {
+  const key = jobId + ":art:" + (a.artifact_id || a.filename);
   const body = el("div", {class:"body placeholder", text:"Loading…"});
-  const d = fold(jobId + ":art:" + (a.artifact_id || a.filename), `Artifact: ${a.filename}  (${fmtBytes(a.size_bytes)})`, body, "art");
+  const d = fold(key, `Artifact: ${a.filename}  (${fmtBytes(a.size_bytes)})`, body, "art");
   let started = false;
   const load = async () => {
     if (started) return; started = true;
     let data = a.artifact_id ? artifactCache.get(a.artifact_id) : {error: "This artifact cannot be shown."};
     if (!data) {
       const r = await fetch(api(`/api/jobs/${jobId}/artifacts/${a.artifact_id}`));
-      data = r.ok ? await r.json() : {error: r.status === 415 ? "Not a text file; open it from the job folder." : "Could not load this artifact."};
+      data = r.ok ? await r.json() : {error: r.status === 415 ? (CONTROL ? "Not a text file; use Download to save it." : "Not a text file; open it from the job folder.") : "Could not load this artifact."};
       if (r.ok) artifactCache.set(a.artifact_id, data);
     }
-    if (data.error) { body.replaceChildren(el("div", {class:"body placeholder", text: data.error})); body.className = ""; return; }
-    const view = /\.(md|markdown)$/i.test(data.filename)
-      ? Object.assign(el("div", {class:"body md"}), {innerHTML: markdown(data.text)})
-      : el("pre", {class:"raw", text: data.text});
     body.className = "";
-    body.replaceChildren(el("div", {class:"arttools"}, el("span", {class:"id", text: data.media_type}), copyBtn(() => data.text)), view);
-    if (data.truncated) body.append(el("div", {class:"trunc", text:`Showing the first part only (file is ${fmtBytes(data.size)}).`}));
+    if (data.error) {
+      const save = downloadBtn(jobId, a);
+      body.replaceChildren(save ? el("div", {class:"arttools"}, el("span", {class:"id", text: a.media_type || ""}), save) : "",
+        el("div", {class:"body placeholder", text: data.error}));
+      return;
+    }
+    const render = () => {
+      const csv = isCsv(data);
+      const view = csv && !raw.has(key) ? csvTable(data.text)
+        : /\.(md|markdown)$/i.test(data.filename) && !csv
+        ? Object.assign(el("div", {class:"body md"}), {innerHTML: markdown(data.text)})
+        : el("pre", {class:"raw", text: data.text});
+      const toggle = csv ? el("button", {text: raw.has(key) ? "Table" : "Raw", onclick: () => { raw.has(key) ? raw.delete(key) : raw.add(key); render(); }}) : null;
+      body.replaceChildren(el("div", {class:"arttools"}, el("span", {class:"id", text: data.media_type}),
+        el("span", {class:"tools"}, toggle, copyBtn(() => data.text), downloadBtn(jobId, a))), view);
+      if (data.truncated) body.append(el("div", {class:"trunc", text:`Showing the first part only (file is ${fmtBytes(data.size)}).`}));
+    };
+    render();
   };
   d.addEventListener("toggle", () => { if (d.open) load(); });
   if (d.open) load();
@@ -413,6 +492,7 @@ function renderTurn(t, index) {
     textBody(claudeKey, report, placeholder));
   if (!t.envelope_ok && report && !busy) claude.append(el("div", {class:"trunc", text:"Shown from raw output: the provider's result envelope was missing or unreadable."}));
   if (CONTROL && s.status === "running" && t.meta && t.meta.stream_output) claude.append(liveFold(id));
+  if (t.artifacts.length) { const all = downloadAllBar(id, t.artifacts); if (all) claude.append(all); }
   for (const a of t.artifacts) claude.append(artifactFold(id, a));
   const stderr = t.files["stderr.txt"]?.text;
   if (stderr) claude.append(fold(id + ":stderr", `stderr (${fmtBytes(t.files["stderr.txt"].size)})`, el("pre", {class:"raw", text: stderr}), "err"));

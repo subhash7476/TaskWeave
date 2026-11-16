@@ -62,10 +62,14 @@ from .permissions import MODES
 from .providers import catalog
 from .tool_names import TOOL_NAMES
 from .viewer import (
+    ARTIFACT_ID_RE,
     JOB_ID_RE,
     _headers,
     _meta,
     _read,
+    artifact_download,
+    artifacts_zip,
+    content_disposition,
     create_viewer_app,
     is_local_host,
     prompt_preview,
@@ -513,6 +517,51 @@ def create_control_app(
             return _json({"streaming": False, "status": meta.get("status"), "items": [], "next": 0})
         body = await run_in_threadpool(stream_output.tail, path, after)
         return _json({"streaming": True, "status": meta.get("status"), **body})
+
+    def artifact_job_dir(request: Request) -> Path | Response:
+        job_id = request.path_params["job_id"]
+        if not JOB_ID_RE.fullmatch(job_id):
+            return _json({"error": "invalid id"}, 400)
+        jobs_dir = jobs_dir_for(request)
+        job_dir = jobs_dir / job_id if jobs_dir is not None else None
+        if job_dir is None or not job_dir.is_dir() or is_link_like(job_dir):
+            return _json({"error": "not found"}, 404)
+        return job_dir
+
+    async def download_artifact(request: Request) -> Response:
+        """One artifact's bytes as a download under its own file name. Never rendered (octet-stream,
+        attachment), and the response carries no host path."""
+        if (bad := token_guard(request)) is not None:
+            return bad
+        if not ARTIFACT_ID_RE.fullmatch(request.path_params["artifact_id"]):
+            return _json({"error": "invalid id"}, 400)
+        job_dir = artifact_job_dir(request)
+        if isinstance(job_dir, Response):
+            return job_dir
+        found = artifact_download(job_dir, request.path_params["artifact_id"])
+        if found is None:
+            return _json({"error": "not found"}, 404)
+        path, name = found
+        body = await run_in_threadpool(path.read_bytes)
+        return Response(body, media_type="application/octet-stream",
+                        headers={**_headers(), "Content-Disposition": content_disposition(name)})
+
+    async def download_all_artifacts(request: Request) -> Response:
+        """All of a job's artifacts as one zip (file names only inside, no folders or host paths)."""
+        if (bad := token_guard(request)) is not None:
+            return bad
+        job_dir = artifact_job_dir(request)
+        if isinstance(job_dir, Response):
+            return job_dir
+        try:
+            body = await run_in_threadpool(artifacts_zip, job_dir)
+        except ValueError:
+            return _json({"error": "These artifacts are too large to download as one zip; download them one by one."}, 413)
+        if body is None:
+            return _json({"error": "not found"}, 404)
+        name = f"taskweave-{job_dir.name[:8]}-artifacts.zip"
+        return Response(body, media_type="application/zip",
+                        headers={**_headers(), "Content-Disposition": content_disposition(name)})
 
     test_runner = onboarding.TestRunner()
 
@@ -1073,6 +1122,8 @@ def create_control_app(
         Route("/api/uploads", list_uploads, methods=["GET"]),
         Route("/api/presence", presence, methods=["GET"]),
         Route("/api/jobs/{job_id}/live", live_job, methods=["GET"]),
+        Route("/api/jobs/{job_id}/artifacts/{artifact_id}/download", download_artifact, methods=["GET"]),
+        Route("/api/jobs/{job_id}/artifacts.zip", download_all_artifacts, methods=["GET"]),
         Route("/api/health", get_health, methods=["GET"]),
         Route("/api/settings", get_settings, methods=["GET"]),
         Route("/api/settings/profiles/{name}", save_profile, methods=["PUT"]),
