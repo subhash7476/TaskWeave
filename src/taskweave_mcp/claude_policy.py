@@ -43,8 +43,19 @@ _EDIT_TOOLS = ("Edit", "Write")
 # full_repository: shell access is a prefix allow-list, NOT containment (see docs).
 # git rm / git mv / git clean are the only delete/rename/move paths: git itself refuses
 # paths outside the repository, which plain rm/mv would not.
+#
+# git commit is allowed only in shapes that start with a message option. git refuses -F/--file
+# together with -m and ignores -t/--template when -m is given, in every spelling: short-option
+# clusters such as -aF and abbreviations such as --fil both read a file from anywhere on disk and
+# cannot be listed one by one in a deny pattern. The one shape without a message is the exact
+# command `git commit --amend --no-edit`, which takes nothing after it.
+_COMMIT_SHAPES: tuple[str, ...] = (
+    "git commit -m *", "git commit -am *", "git commit -a -m *", "git commit --all -m *",
+    "git commit -q -m *", "git commit --allow-empty -m *", "git commit --amend -m *",
+    "git commit --message*", "git commit --amend --no-edit",
+)
 _FULL_BASH_ALLOW: tuple[str, ...] = tuple(f"Bash({p})" for p in (
-    "git status*", "git diff*", "git log*", "git show*", "git branch*", "git add*", "git commit*",
+    "git status*", "git diff*", "git log*", "git show*", "git branch*", "git add*", *_COMMIT_SHAPES,
     "git rm*", "git mv*", "git checkout*", "git switch*", "git restore*", "git stash*", "git clean*",
     "python -m pytest*", "python -m unittest*", "pytest*",
     "npm test*", "npm run test*", "npm run build*", "npm run lint*",
@@ -59,6 +70,17 @@ _FULL_BASH_DENY: tuple[str, ...] = tuple(f"Bash({p})" for p in (
     "git push*", "git remote*", "git fetch*", "git pull*", "git clone*", "git submodule*",
     "git worktree*", "git config*", "git -*", "git*--out*", "git*--exec*", "git*--upload-pack*",
     "git commit*-F*", "git commit*--file*", "git commit*--template*",
+    # options that take their input from a file anywhere on disk: --no-index compares any two files,
+    # --pathspec-from-file (and its abbreviations) puts a file's lines into git's error messages
+    "git*--no-index*", "git*--pathspec-f*",
+    # git diff also compares any two files without --no-index as soon as one path leaves the working
+    # tree. Deny arguments that look like such a path: absolute (bare or quoted), parent-relative,
+    # drive-letter, home-relative, or built by the shell. A quoted Windows path written with
+    # backslashes ('..\x', 'C:\x') is NOT covered; see Limits in docs/permission-modes.md.
+    # No rule may end in ":*": the CLI reads that as its older trailing-wildcard spelling, not as a
+    # colon followed by anything (a real-CLI probe showed "git diff*:*" matching nothing).
+    "git diff* /*", 'git diff*"/*', "git diff*'/*", "git diff*../*", "git diff*:/*", "git diff* ~*",
+    "git diff*$*", "git diff*`*",
     # dependency installation is not permitted in any mode (pre-install dependencies instead)
     "pip install*", "pip3 install*", "python -m pip*", "npm install*", "npm i *", "npm ci*", "npm add*",
     "yarn*", "pnpm*", "cargo install*", "cargo add*", "go get*", "go install*", "dotnet add*",

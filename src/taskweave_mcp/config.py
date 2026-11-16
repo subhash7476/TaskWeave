@@ -1067,6 +1067,15 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             normalized = value.lower()
             if normalized in _TRUE:
                 effective_mode = READ_WRITE
+                # The old flag made every job able to edit. It now only raises the cap, so a client
+                # that names no mode gets read_only jobs; say so instead of changing meaning silently.
+                default_names = (ENV_DEFAULT_PERMISSION_MODE, *legacy_names(ENV_DEFAULT_PERMISSION_MODE))
+                if not any(_get(env, default_name) for default_name in default_names):
+                    warnings.append(
+                        f"{name}=true only raises the highest mode a job may ask for to {READ_WRITE}. "
+                        f"A job that names no mode still runs as {READ_ONLY}; set "
+                        f"{ENV_DEFAULT_PERMISSION_MODE}={READ_WRITE} if such jobs should be able to edit files."
+                    )
             elif normalized in _FALSE:
                 effective_mode = READ_ONLY
             else:

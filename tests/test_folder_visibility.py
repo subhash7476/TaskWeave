@@ -11,7 +11,7 @@ import json
 import os
 
 import pytest
-from conftest import wait_for
+from conftest import job_entries, wait_for
 
 from taskweave_mcp.config import NamedFolder
 from taskweave_mcp.jobs import JobError, JobManager
@@ -152,12 +152,12 @@ def test_a_follow_up_in_another_folder_is_refused_and_creates_nothing(manager):
     m = manager()
     first = m.submit("Summarise", folder="nifty")
     finish(m, first)
-    before = sorted(p.name for p in m.jobs_dir.iterdir())
+    before = job_entries(m.jobs_dir)
     with pytest.raises(JobError) as exc:
         m.submit("Next", folder="site", thread_id=first["thread_id"])
     assert exc.value.code == "thread_folder_mismatch"
     assert "'nifty'" in str(exc.value) and "start a new thread" in str(exc.value)
-    assert sorted(p.name for p in m.jobs_dir.iterdir()) == before
+    assert job_entries(m.jobs_dir) == before
     with pytest.raises(JobError) as exc:  # the workspace counts as a folder too
         m.submit("Next", folder="workspace", thread_id=first["thread_id"])
     assert exc.value.code == "thread_folder_mismatch"

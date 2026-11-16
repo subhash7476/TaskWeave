@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timezone
 
 import pytest
-from conftest import wait_for
+from conftest import job_entries, wait_for
 
 from taskweave_mcp.jobs import JobError, JobManager
 
@@ -148,7 +148,7 @@ def test_invalid_models_are_rejected_before_job_creation(make_config, model):
         with pytest.raises(JobError, match="model"):
             m.submit("x", model=model)
         assert m.list_jobs() == []
-        assert not any(m.config.jobs_dir.glob("*"))
+        assert job_entries(m.config.jobs_dir) == []
     finally:
         m.close()
 

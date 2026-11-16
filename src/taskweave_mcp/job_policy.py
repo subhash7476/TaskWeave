@@ -23,6 +23,7 @@ from .job_common import (
 
 GROUP_RESCAN_SECONDS = 2.0  # how often status polls and the queue look at the folder groups again
 NAMES_IN_MESSAGES = 20  # folder names an error or warning lists before "and N more"; groups can hold hundreds
+PROBE_RETRY_SECONDS = 60.0  # how long a CLI probe answer with missing flags is used before asking again
 
 
 def name_list(names, limit: int = NAMES_IN_MESSAGES) -> str:
@@ -52,22 +53,37 @@ class PolicyMixin:
         return self.providers.get(self._job_provider(meta))
 
     def _probe_provider(self, provider) -> None:
-        """Run slow CLI probes at most once per provider.
+        """Run slow CLI probes once per provider, and again later only if the answer was not a clean one.
 
         Called before the manager lock is taken (submit/recovery). The separate
         probe lock prevents duplicate concurrent ``--help``/``--version`` calls
         without serializing job state changes behind them.
+
+        Only a clean answer (no flag missing) is kept for the life of the process. A probe that timed
+        out reports every flag as missing, exactly like a CLI that is too old, so an answer with missing
+        flags is kept for PROBE_RETRY_SECONDS and then asked again: one slow start, or a CLI upgraded
+        while the server runs, must not fail every later job until a restart.
         """
         with self._probe_lock:
-            if provider.id not in self._provider_capabilities:
-                missing = provider.preflight(self.config)
-                version = provider.version(self.config)
-                self._provider_capabilities[provider.id] = missing
-                self._provider_versions[provider.id] = version
+            if self._probe_is_current(provider.id):
+                return
+            missing = provider.preflight(self.config)
+            version = provider.version(self.config)
+            self._provider_capabilities[provider.id] = missing
+            self._provider_versions[provider.id] = version
+            self._provider_probed_at[provider.id] = time.monotonic()
+
+    def _probe_is_current(self, provider_id: str) -> bool:
+        """Whether the stored probe answer may still be used (call under _probe_lock)."""
+        if provider_id not in self._provider_capabilities:
+            return False
+        if not self._provider_capabilities[provider_id]:
+            return True
+        probed_at = self._provider_probed_at.get(provider_id)
+        return probed_at is not None and time.monotonic() - probed_at < PROBE_RETRY_SECONDS
 
     def _provider_preflight(self, provider) -> list[str]:
-        if provider.id not in self._provider_capabilities:
-            self._probe_provider(provider)
+        self._probe_provider(provider)  # a no-op while the stored answer is current
         return self._provider_capabilities[provider.id]
 
     def _provider_version(self, provider) -> str | None:
@@ -81,6 +97,17 @@ class PolicyMixin:
         if "permission_mode" in meta:
             return permissions.parse_mode(meta["permission_mode"])
         return permissions.READ_WRITE if meta.get("mode") == "read_write" else permissions.READ_ONLY
+
+    def _reported_mode(self, meta: dict[str, Any]) -> str | None:
+        """The mode that status, result and the job list show.
+
+        It is the recorded one. A job from before modes were recorded has only the old ``mode`` key;
+        it is launched with the mode that key maps to (``_job_mode``), so that is what is shown,
+        never ``None`` for a job that could edit files."""
+        recorded = meta.get("permission_mode")
+        if recorded is not None or "mode" not in meta:
+            return recorded
+        return self._job_mode(meta)
 
     # ------------------------------------------------------------------ the live folder registry
 

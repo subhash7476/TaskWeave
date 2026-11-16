@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from conftest import wait_for
+from conftest import job_entries, wait_for
 from starlette.testclient import TestClient
 
 from taskweave_mcp import cancel_requests, control, settings
@@ -194,6 +194,17 @@ def test_the_heartbeat_is_written_and_removed(make_config, managers):
     assert wait_for(lambda: cancel_requests.server_running(m.jobs_dir), 5)
     m.close()
     assert not (m.jobs_dir / cancel_requests.HEARTBEAT_FILE).exists()
+
+
+def test_job_entries_leaves_out_the_heartbeat_and_nothing_else(make_config, managers):
+    """The helper other tests use to assert "nothing was created" (conftest.job_entries)."""
+    m = managers(make_config())
+    assert wait_for(lambda: (m.jobs_dir / cancel_requests.HEARTBEAT_FILE).exists(), 5)
+    assert job_entries(m.jobs_dir) == []  # a manager with no job leaves only its heartbeat
+    (m.jobs_dir / (cancel_requests.HEARTBEAT_FILE + ".tmp")).write_text("{}", encoding="utf-8")
+    (m.jobs_dir / "stray.txt").write_text("x", encoding="utf-8")
+    (m.jobs_dir / JOB).mkdir()
+    assert job_entries(m.jobs_dir) == sorted([JOB, "stray.txt"])
 
 
 def test_the_heartbeat_file_does_not_disturb_recovery(make_config, managers):

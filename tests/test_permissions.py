@@ -9,11 +9,12 @@ Sections are labelled by what they prove:
 
 import fnmatch
 import json
+import re
 import time
 
 import psutil
 import pytest
-from conftest import wait_for
+from conftest import job_entries, wait_for
 
 from taskweave_mcp import permissions, runner
 from taskweave_mcp.jobs import JobError, JobManager
@@ -50,6 +51,30 @@ def done(m, job_id, *statuses, timeout=30.0):
 
 def flag(argv, name):
     return argv[argv.index(name) + 1]
+
+
+def bash_rule_matches(rule, command):
+    """A Bash(...) rule against a command, as Claude Code documents it: `*` is any text, spaces
+    included; a rule with no `*` is exact; one trailing ` *` also matches the bare command. This
+    stands in for the CLI's matcher (CLI-ENFORCED): it shows what the rules say, not that the
+    installed CLI applies them."""
+    pattern = rule[len("Bash("):-1]
+    # ":*" at the end is the CLI's older spelling of a trailing wildcard, not a colon and anything. What
+    # it does after another "*" is not documented, and a real-CLI probe showed "git diff*:*" matching
+    # nothing, so no rule may use it (test_no_rule_ends_in_the_legacy_wildcard_suffix).
+    assert not pattern.endswith(":*"), rule
+    regex = ".*".join(re.escape(part) for part in pattern.split("*"))
+    if re.fullmatch(regex, command, re.S):
+        return True
+    return pattern.endswith(" *") and pattern.count("*") == 1 and command == pattern[:-2]
+
+
+def bash_decision(policy, command):
+    """deny wins; anything not allowed is denied (--permission-mode dontAsk)."""
+    if any(bash_rule_matches(r, command) for r in policy.disallowed):
+        return "deny"
+    bash_allowed = [r for r in policy.allowed if r.startswith("Bash(")]
+    return "allow" if any(bash_rule_matches(r, command) for r in bash_allowed) else "deny"
 
 
 def list_after(argv, name):
@@ -117,6 +142,50 @@ class TestPolicyMatrix:
                         "Bash(git*--out*)", "Bash(git commit*-F*)", "Bash(pip install*)",
                         "Bash(npm install*)", "Bash(curl*)", "Bash(rm *)", "Bash(mv *)"):
             assert pattern in deny, pattern
+
+    def test_no_open_commit_prefix_every_shape_carries_a_message(self):
+        # With a message option git refuses -F/--file and ignores -t/--template in every spelling
+        # (-aF, --fil=...), which a deny pattern cannot list one by one.
+        commit = [a for a in permissions.policy_for("full_repository").allowed if a.startswith("Bash(git commit")]
+        assert commit and "Bash(git commit*)" not in commit and "Bash(git commit *)" not in commit
+        for rule in commit:
+            assert (rule == "Bash(git commit --amend --no-edit)" or rule.endswith(("-m *)", "-am *)"))
+                    or rule == "Bash(git commit --message*)"), rule
+
+    def test_no_rule_ends_in_the_legacy_wildcard_suffix(self):
+        # "Bash(x:*)" means "x followed by anything" to the CLI. A rule meant as "a colon, then
+        # anything" silently matched nothing in a real-CLI probe (2.1.317).
+        pol = permissions.policy_for("full_repository")
+        assert not [r for r in (*pol.allowed, *pol.disallowed) if r.endswith(":*)")]
+
+    @pytest.mark.parametrize("command", [
+        "git commit --allow-empty -F /o/secret.txt",
+        "git commit --allow-empty -aF /o/secret.txt",          # short-option cluster
+        "git commit --amend --no-edit -aF /o/secret.txt",
+        "git commit --allow-empty --fil=/o/secret.txt",        # abbreviated long option
+        "git commit -t /o/secret.txt",
+        "git diff --no-index /o/secret.txt notes.txt",
+        "git diff /o/secret.txt notes.txt",                    # no --no-index needed outside the tree
+        'git diff "/o/secret.txt" notes.txt',
+        "git diff ../outside/secret.txt notes.txt",
+        "git diff X:/o/secret.txt notes.txt",
+        "git diff ~/secret.txt notes.txt",
+        "git diff $HOME/secret.txt notes.txt",
+        "git add --pathspec-from-file=/o/secret.txt",
+        "git add --pathspec-fr=/o/secret.txt",
+        "git restore --pathspec-from-file=/o/secret.txt",
+    ])
+    def test_git_forms_that_read_a_file_from_anywhere_are_not_permitted(self, command):
+        assert bash_decision(permissions.policy_for("full_repository"), command) == "deny", command
+
+    @pytest.mark.parametrize("command", [
+        "git commit -m probe", 'git commit -am "Fix the parser"', "git commit -a -m x",
+        "git commit --amend --no-edit", "git commit --amend -m x", "git commit --allow-empty -m x",
+        "git diff", "git diff --stat HEAD~1..HEAD", "git diff main...feature -- src/app.py",
+        "git add new.txt", "git add -A", "git rm tracked.txt", "git status",
+    ])
+    def test_ordinary_git_work_is_still_permitted(self, command):
+        assert bash_decision(permissions.policy_for("full_repository"), command) == "allow", command
 
     def test_modes_give_strictly_growing_tool_sets(self):
         sets = [set(permissions.policy_for(m).tools) for m in MODES]
@@ -241,7 +310,7 @@ class TestApi:
         time.sleep(0.4)
         assert not args.exists()                                  # no process was started
         # Nothing was even created (the server's own heartbeat file is not a job).
-        assert not [p for p in cfg.jobs_dir.glob("*") if p.name != "server.json"] and m.list_jobs() == []
+        assert job_entries(cfg.jobs_dir) == [] and m.list_jobs() == []
 
     @pytest.mark.parametrize("mode", ["read_write", "full_repository"])
     def test_mode_above_server_ceiling_rejected_without_launching(
@@ -337,8 +406,9 @@ class TestQueueAndRestart:
         m1 = managers(cfg)
         job_id = m1.submit("x", "read_write")["job_id"]
         m1.close()
-        # restart with a LOWER ceiling: the job already running is not touched or re-labelled
-        m2 = managers(make_config())
+        # restart with a lower ceiling that still permits the job: it is re-attached and not re-labelled
+        # (a ceiling below the job's mode stops it: test_running_job_above_a_lowered_cap_is_stopped_at_restart)
+        m2 = managers(make_config(max_permission_mode="read_write"))
         st = m2.get_status(job_id)
         assert st["status"] == "running" and st["permission_mode"] == "read_write"
         done(m2, job_id, timeout=40)
@@ -400,6 +470,44 @@ class TestQueueAndRestart:
         argv = json.loads(args.read_text())["argv"]
         assert flag(argv, "--tools") == "Read,Glob,Grep"
 
+    def test_legacy_job_reports_and_records_the_mode_it_runs_with(self, make_config, managers, monkeypatch):
+        # A job queued before modes were recorded has only the old `mode` key. It runs as read_write,
+        # so status, result and the list must not show it as having no mode.
+        monkeypatch.setenv("FAKE_CLAUDE_DELAY", "1")
+        cfg = make_config(max_concurrent=1, **ALL)
+        m1 = managers(cfg)
+        m1.submit("a")
+        b = m1.submit("b")["job_id"]
+        m1.close()
+        path = cfg.jobs_dir / b / "metadata.json"
+        data = json.loads(path.read_text())
+        data.pop("permission_mode")
+        data["mode"] = "read_write"
+        path.write_text(json.dumps(data))
+        m2 = managers(cfg)
+        assert m2.get_status(b)["permission_mode"] == "read_write"
+        assert next(j for j in m2.list_jobs() if j["job_id"] == b)["permission_mode"] == "read_write"
+        done(m2, b, timeout=40)
+        assert m2.get_result(b)["permission_mode"] == "read_write"
+        assert json.loads(path.read_text())["permission_mode"] == "read_write"
+
+    def test_running_job_above_a_lowered_cap_is_stopped_at_restart(self, make_config, managers, monkeypatch):
+        # The cap changes only with a restart, so recovery is where a lowered cap meets running work.
+        monkeypatch.setenv("FAKE_CLAUDE_MODE", "sleep")
+        cfg = make_config(**ALL)
+        m1 = managers(cfg)
+        job_id = m1.submit("x", "full_repository")["job_id"]
+        done(m1, job_id, "running")
+        meta = json.loads((cfg.jobs_dir / job_id / "metadata.json").read_text())
+        m1.close()
+        m2 = managers(make_config(max_permission_mode="read_only"))
+        st = m2.get_status(job_id)
+        assert st["status"] == "failed" and st["reason"] == "permission_mode_rejected", st
+        assert "full_repository" in m2.get_result(job_id)["error"]
+        assert not runner.is_same_process(meta["pid"], meta["pid_create_time"])  # really stopped
+        assert "reattached" not in json.loads((cfg.jobs_dir / job_id / "metadata.json").read_text())
+        assert st["permission_mode"] == "full_repository"  # stopped, never re-labelled
+
 
 class TestFailClosed:
     def test_cli_without_required_flags_is_refused(self, make_config, managers, monkeypatch, tmp_path):
@@ -410,6 +518,31 @@ class TestFailClosed:
         st = done(m, m.submit("x", "full_repository")["job_id"], "failed")
         assert st["reason"] == "cli_missing_required_flags" and "--restricted" in st["error"]
         assert not args.exists()  # no process was launched without the restriction flags
+
+    def test_a_probe_that_found_flags_missing_is_asked_again_later(self, make_config, managers, monkeypatch):
+        # A `--help` that timed out reports every flag missing, like a CLI that is too old. That answer
+        # must not fail every later job until the server restarts.
+        from taskweave_mcp import claude_policy, job_policy
+
+        real, calls = runner.missing_cli_flags, []
+
+        def probe(*a, **kw):
+            calls.append(1)
+            return list(claude_policy.REQUIRED_CLI_FLAGS) if len(calls) == 1 else real(*a, **kw)
+
+        monkeypatch.setattr(runner, "missing_cli_flags", probe)
+        m = managers(make_config())
+        assert done(m, m.submit("a")["job_id"], "failed")["reason"] == "cli_missing_required_flags"
+        # inside the retry window the stored answer is used: still fail closed, no second probe
+        assert done(m, m.submit("b")["job_id"], "failed")["reason"] == "cli_missing_required_flags"
+        assert len(calls) == 1
+        m._provider_probed_at["claude"] -= job_policy.PROBE_RETRY_SECONDS + 1
+        assert done(m, m.submit("c")["job_id"])["status"] == "completed"
+        assert len(calls) == 2
+        # a clean answer is kept for the life of the process
+        m._provider_probed_at["claude"] -= job_policy.PROBE_RETRY_SECONDS + 1
+        assert done(m, m.submit("d")["job_id"])["status"] == "completed"
+        assert len(calls) == 2
 
 
 class TestPromptCannotOverrideMode:

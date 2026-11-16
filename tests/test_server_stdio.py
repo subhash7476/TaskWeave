@@ -23,6 +23,17 @@ async def call(session, name, **args):
     return json.loads(result.content[0].text)
 
 
+async def running_status(session, job_id, timeout=5.0):
+    """The job's status once it runs. Waited for, not read once: when the server's watchdog is the one
+    starting a job, the start call returns while that launch is in progress and the job reads "queued"."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        status = await call(session, "check_research_job", job_id=job_id)
+        if status["status"] != "queued" or asyncio.get_running_loop().time() > deadline:
+            return status
+        await asyncio.sleep(0.05)
+
+
 async def test_round_trip(tmp_path, workspace, fake_bin):
     params = server_params(tmp_path, workspace, fake_bin)
     async with stdio_client(params) as (read, write):
@@ -56,7 +67,7 @@ async def test_start_returns_quickly_for_slow_job(tmp_path, workspace, fake_bin)
         async with ClientSession(read, write) as session:
             await session.initialize()
             started = await asyncio.wait_for(call(session, "start_research_job", prompt="slow"), 10)
-            status = await call(session, "check_research_job", job_id=started["job_id"])
+            status = await running_status(session, started["job_id"])
             assert status["status"] == "running"
             await call(session, "get_research_result", job_id=started["job_id"])  # must not block
             # the server process exits when the client disconnects; the stub job is cleaned up below
@@ -117,6 +128,7 @@ async def test_cancel_and_list_tools(tmp_path, workspace, fake_bin):
             assert (await call(session, "list_research_jobs"))["jobs"] == []
             a = (await call(session, "start_research_job", prompt="a"))["job_id"]
             b = (await call(session, "start_research_job", prompt="b"))["job_id"]
+            assert (await running_status(session, a))["status"] == "running"
             listed = (await call(session, "list_research_jobs"))["jobs"]
             assert {j["job_id"]: j["status"] for j in listed} == {a: "running", b: "queued"}
 

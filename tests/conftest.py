@@ -31,6 +31,19 @@ def make_config(tmp_path, fake_bin, workspace):
     return factory
 
 
+def job_entries(jobs_dir) -> list[str]:
+    """The names in the jobs folder, sorted, without the server's own heartbeat file.
+
+    A manager's watchdog writes the heartbeat (through a sibling temp file) a moment after the manager
+    starts and every few seconds after that, whether or not a job exists. A test that asserts a refused
+    submit created nothing must use this, or it fails whenever the heartbeat lands first.
+    """
+    from taskweave_mcp.cancel_requests import HEARTBEAT_FILE
+
+    own = {HEARTBEAT_FILE, HEARTBEAT_FILE + ".tmp"}
+    return sorted(p.name for p in Path(jobs_dir).iterdir() if p.name not in own)
+
+
 def wait_for(predicate, timeout=20.0, interval=0.05):
     deadline = time.time() + timeout
     while time.time() < deadline:

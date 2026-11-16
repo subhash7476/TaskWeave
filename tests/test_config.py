@@ -130,6 +130,23 @@ def test_legacy_allow_edits_maps_to_ceiling(env, raw, expected):
     assert any("CLAUDE_BRIDGE_ALLOW_EDITS" in w and "deprecated" in w.lower() for w in cfg.warnings)
 
 
+def test_legacy_allow_edits_true_says_jobs_still_default_to_read_only(env):
+    # The old flag made every job able to edit; now it only raises the cap. The change must be said.
+    env["CLAUDE_BRIDGE_ALLOW_EDITS"] = "true"
+    cfg = load_config(env)
+    assert cfg.default_permission_mode == "read_only"
+    assert any("TASKWEAVE_DEFAULT_PERMISSION_MODE=read_write" in w for w in cfg.warnings)
+    env["TASKWEAVE_DEFAULT_PERMISSION_MODE"] = "read_write"  # the operator has chosen: nothing to explain
+    cfg = load_config(env)
+    assert cfg.default_permission_mode == "read_write"
+    assert not any("only raises" in w for w in cfg.warnings)
+
+
+def test_legacy_allow_edits_false_needs_no_default_mode_warning(env):
+    env["CLAUDE_BRIDGE_ALLOW_EDITS"] = "false"
+    assert not any("only raises" in w for w in load_config(env).warnings)
+
+
 def test_legacy_allow_edits_never_grants_full_repository(env):
     env["CLAUDE_BRIDGE_ALLOW_EDITS"] = "true"
     assert load_config(env).max_permission_mode != "full_repository"

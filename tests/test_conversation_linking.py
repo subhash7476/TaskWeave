@@ -7,7 +7,7 @@ import os
 import sys
 
 import pytest
-from conftest import wait_for
+from conftest import job_entries, wait_for
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.types import Implementation
@@ -124,12 +124,12 @@ def test_a_thread_from_another_chat_is_refused_before_anything_is_written(manage
     m = manager(conversation_linking=True)
     first = m.submit("x", conversation_key=CHAT_A)
     done(m, first["job_id"])
-    before = sorted(os.listdir(m.jobs_dir))
+    before = job_entries(m.jobs_dir)
     with pytest.raises(JobError) as caught:
         m.submit("y", thread_id=first["thread_id"], conversation_key=CHAT_B, carry_context=True)
     assert caught.value.code == "thread_conversation_mismatch"
     assert "Omit thread_id" in str(caught.value)
-    assert sorted(os.listdir(m.jobs_dir)) == before
+    assert job_entries(m.jobs_dir) == before
 
 
 def test_a_thread_with_no_chat_and_a_call_with_no_key_are_accepted(manager):
