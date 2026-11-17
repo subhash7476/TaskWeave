@@ -230,3 +230,88 @@ renderDiagram("flowchart TD").then(() => process.stdout.write("resolved"),
   e => process.stdout.write(JSON.stringify({message: e.message, pending: diagramPending.size})));
 """, ("renderDiagram",))
     assert json.loads(out) == {"message": "Drawing the diagram took too long.", "pending": 0}
+
+
+# ------------------------------------------------------------------ Export HTML
+# The exported file is opened anywhere (a mail client, a browser from disk), so it must hold no script, no event
+# handler and no markup from the job: every text is escaped, and its own CSP forbids scripts.
+
+EXPORT_ALLOWED_TAGS = {
+    "html", "head", "meta", "title", "style", "body", "main", "header", "article", "section", "h1", "h2", "h3", "h4",
+    "p", "pre", "code", "strong", "em", "ul", "ol", "li", "blockquote", "hr", "table", "thead", "tbody", "tr", "th",
+    "td", "figure", "img",
+}
+
+
+def export_constants() -> str:
+    script = inline_script()
+    return script[script.index("const EXPORT_CSV_MAX_ROWS"):script.index("function base64Utf8")]
+
+
+def script_line(prefix: str) -> str:
+    return next(line for line in inline_script().splitlines() if line.startswith(prefix))
+
+
+def build_export(tmp_path, data: dict, drawings: list) -> str:
+    names = ("inline", "markdown", "parseCsv", "base64Utf8", "exportRow", "exportCsv", "exportArtifact", "exportTitle",
+             "exportBody", "buildExportHtml")
+    script = tmp_path / "export.js"
+    script.write_text(
+        "\n".join([script_line("const esc ="), script_line("const fmtBytes ="), export_constants()]
+                  + [function_source(n) for n in names])
+        + f"\nprocess.stdout.write(buildExportHtml({json.dumps(data)}, {json.dumps(drawings)}));\n",
+        encoding="utf-8")
+    return subprocess.run(["node", str(script)], capture_output=True, text=True, encoding="utf-8", timeout=60,
+                          check=True).stdout
+
+
+HOSTILE = '<script>alert(1)</script><img src=x onerror=alert(2)><a href="javascript:alert(3)">x</a>'
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_exported_file_has_no_script_and_escapes_every_text(tmp_path):
+    data = {
+        "report": "# Vendor review\n\nSee " + HOSTILE + "\n\n| a | b |\n|---|---|\n| " + HOSTILE.replace("|", "") + " | 2 |",
+        "report_truncated": False, "status": "completed", "finished_at": "2026-11-17T10:00:00+00:00",
+        "artifacts": [
+            {"filename": "prices" + HOSTILE + ".csv", "kind": "csv", "text": 'vendor,price\n"' + HOSTILE.replace('"', "'") + '",=1+1\n'},
+            {"filename": "flow.mmd", "kind": "diagram", "text": "flowchart TD"},
+            {"filename": "broken.mmd", "kind": "diagram", "text": HOSTILE},
+            {"filename": "notes.md", "kind": "markdown", "text": "# Notes\n" + HOSTILE},
+            {"filename": "pic.svg", "kind": "source", "text": "<svg onload=alert(4)><script>x()</script></svg>"},
+            {"filename": "chart.png", "kind": "binary", "size": 2048},
+        ],
+    }
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><text>é</text></svg>'
+    out = build_export(tmp_path, data, [None, {"svg": svg, "width": 10, "height": 10}, None, None, None, None])
+    assert out.startswith("<!doctype html>")
+    assert ("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; "
+            "style-src 'unsafe-inline'\">") in out
+    tags = {t.lower() for t in re.findall(r"<([a-zA-Z][a-zA-Z0-9]*)", out)}
+    assert tags <= EXPORT_ALLOWED_TAGS, tags - EXPORT_ALLOWED_TAGS
+    assert re.search(r"<[^>]*\son[a-z]+\s*=", out, re.I) is None  # no event handler attribute anywhere
+    assert re.search(r"<[a-z][^>]*\b(href|src)\s*=\s*[\"']?\s*javascript:", out, re.I) is None
+    assert out.count("&lt;script&gt;") >= 5  # every hostile text arrived as text
+    assert "<title>Vendor review</title>" in out
+    assert out.count("Vendor review") == 2  # the title and the header, not again from the report's own heading
+    # the drawn diagram is a data: image; a diagram that could not be drawn is shown as source
+    assert 'src="data:image/svg+xml;base64,' in out and 'width="10" height="10"' in out
+    assert "The diagram could not be drawn, so its source is shown." in out
+    assert "=1+1" in out and "not included in this page" in out
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_embedded_diagram_round_trips_as_utf8(tmp_path):
+    svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>Zürich → 東京</text></svg>'
+    out = build_export(tmp_path, {"report": "", "artifacts": [{"filename": "d.mmd", "kind": "diagram", "text": "x"}]},
+                       [{"svg": svg, "width": 5, "height": 5}])
+    encoded = re.search(r'src="data:image/svg\+xml;base64,([^"]+)"', out).group(1)
+    assert __import__("base64").b64decode(encoded).decode("utf-8") == svg
+
+
+def test_export_is_control_only_and_never_puts_its_html_into_this_page():
+    assert "if (!CONTROL) return null;" in function_source("exportBtn")
+    run = function_source("exportJob")
+    assert '"X-TaskWeave-Token": BOOT.token' in run and 'new Blob([buildExportHtml(data, drawings)], {type: "text/html"})' in run
+    for name in ("exportJob", "buildExportHtml", "exportArtifact", "exportCsv", "exportRow"):
+        assert "innerHTML" not in function_source(name), name

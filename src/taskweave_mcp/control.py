@@ -69,6 +69,7 @@ from .viewer import (
     _read,
     artifact_download,
     artifacts_zip,
+    export_data,
     content_disposition,
     create_viewer_app,
     is_local_host,
@@ -562,6 +563,16 @@ def create_control_app(
         name = f"taskweave-{job_dir.name[:8]}-artifacts.zip"
         return Response(body, media_type="application/zip",
                         headers={**_headers(), "Content-Disposition": content_disposition(name)})
+
+    async def job_export(request: Request) -> Response:
+        """The redacted report and artifact texts for "Export as HTML" (viewer.export_data). The page builds the
+        file itself, because only the browser can draw the diagrams."""
+        if (bad := token_guard(request)) is not None:
+            return bad
+        job_dir = artifact_job_dir(request)
+        if isinstance(job_dir, Response):
+            return job_dir
+        return _json(await run_in_threadpool(export_data, job_dir))
 
     test_runner = onboarding.TestRunner()
 
@@ -1124,6 +1135,7 @@ def create_control_app(
         Route("/api/jobs/{job_id}/live", live_job, methods=["GET"]),
         Route("/api/jobs/{job_id}/artifacts/{artifact_id}/download", download_artifact, methods=["GET"]),
         Route("/api/jobs/{job_id}/artifacts.zip", download_all_artifacts, methods=["GET"]),
+        Route("/api/jobs/{job_id}/export", job_export, methods=["GET"]),
         Route("/api/health", get_health, methods=["GET"]),
         Route("/api/settings", get_settings, methods=["GET"]),
         Route("/api/settings/profiles/{name}", save_profile, methods=["PUT"]),

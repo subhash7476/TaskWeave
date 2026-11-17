@@ -442,6 +442,114 @@ function diagramView(artifactId, data, exports) {
     .catch(error => { const message = error && error.message ? error.message : ""; if (artifactId) diagramCache.set(artifactId, {error: message}); fallback(message); });
   return view;
 }
+/* Control center only: "Export HTML" saves one turn as a single self-contained HTML file to send to someone. The
+   server sends the report and artifact texts already redacted (viewer.export_data: never the prompt, stderr,
+   metadata, paths, folders, model or cost). This page draws the diagrams (only a browser can) and writes the file.
+   Every text is escaped; Markdown goes through the same escaping renderer as the viewer; diagrams are embedded as
+   data: images; and the file's own CSP allows no script at all, so nothing in it can run wherever it is opened. */
+const EXPORT_CSV_MAX_ROWS = 5000;
+const EXPORT_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'";
+const EXPORT_STYLE = `body{margin:0;background:#f6f6f4;color:#1f1f1f;font:15px/1.6 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{max-width:960px;margin:0 auto;padding:32px 24px 64px;background:#fff;min-height:100vh;box-sizing:border-box}
+header{border-bottom:1px solid #ddd;margin-bottom:24px}header p{color:#666;font-size:13px;margin:4px 0 16px}
+h1{font-size:1.6em;margin:0 0 4px}h2{font-size:1.25em;margin:1.6em 0 .5em}h3{font-size:1.05em;margin:1.4em 0 .4em}
+code{background:#f1f1ef;padding:1px 5px;border-radius:4px;font:13px ui-monospace,Consolas,monospace}
+pre{background:#f6f6f4;padding:10px 12px;border-radius:6px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,Consolas,monospace}
+pre code{background:none;padding:0}blockquote{margin:.5em 0;padding-left:12px;border-left:3px solid #ddd;color:#555}
+table{border-collapse:collapse;margin:.6em 0;display:block;overflow:auto;font-size:14px}
+th,td{border:1px solid #ddd;padding:4px 10px;text-align:left;vertical-align:top;word-break:normal;overflow-wrap:normal}
+th{background:#f6f6f4}figure{margin:12px 0}figure img{max-width:100%;height:auto}
+.file{margin-top:28px;border-top:1px solid #eee}.note{color:#8a5a00;font-size:13px}
+@media print{body{background:#fff}main{padding:0}}`;
+function base64Utf8(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+function exportRow(tag, cells, width) {
+  let html = "<tr>";
+  for (let k = 0; k < width; k++) html += `<${tag}>` + esc(cells[k] ?? "") + `</${tag}>`;
+  return html + "</tr>";
+}
+function exportCsv(text) {
+  const {rows, more} = parseCsv(text, EXPORT_CSV_MAX_ROWS);
+  if (!rows.length) return "<p class=\"note\">This CSV file is empty.</p>";
+  const width = Math.max(...rows.map(r => r.length));
+  const [head, ...rest] = rows.slice(0, EXPORT_CSV_MAX_ROWS + 1);
+  const body = rest.map(r => exportRow("td", r, width)).join("");
+  return `<table><thead>${exportRow("th", head, width)}</thead><tbody>${body}</tbody></table>`
+    + (more ? `<p class="note">Showing the first ${EXPORT_CSV_MAX_ROWS} rows of this file.</p>` : "");
+}
+function exportArtifact(a, drawn) {
+  const head = `<section class="file"><h3>${esc(a.filename)}</h3>`;
+  const cut = a.truncated ? `<p class="note">Only the first part of this file is included (it is ${esc(fmtBytes(a.size))}).</p>` : "";
+  if (a.kind === "binary") return head + `<p class="note">${esc(fmtBytes(a.size))}; not included in this page. Send it separately.</p></section>`;
+  if (a.kind === "diagram" && drawn) {
+    const width = Number(drawn.width) || 800, height = Number(drawn.height) || 600;
+    const src = "data:image/svg+xml;base64," + base64Utf8(drawn.svg);
+    const img = `<img alt="${esc("Diagram: " + a.filename)}" width="${width}" height="${height}" src="${src}">`;
+    return head + "<figure>" + img + "</figure>" + cut + "</section>";
+  }
+  if (a.kind === "csv") return head + exportCsv(a.text) + cut + "</section>";
+  if (a.kind === "markdown") return head + markdown(a.text) + cut + "</section>";
+  const why = a.kind === "diagram" ? "<p class=\"note\">The diagram could not be drawn, so its source is shown.</p>" : "";
+  return head + why + "<pre>" + esc(a.text) + "</pre>" + cut + "</section>";
+}
+function exportTitle(report) {
+  const heading = (report || "").split("\n").find(line => /^#{1,2}\s+\S/.test(line));
+  return heading ? heading.replace(/^#{1,2}\s+/, "").replace(/[*`_]/g, "").trim().slice(0, 200) : "Report";
+}
+function exportBody(report) {
+  /* The report without its opening heading when that heading became the page title, so it is not shown twice. */
+  const lines = (report || "").split("\n");
+  const first = lines.findIndex(line => line.trim());
+  return first >= 0 && /^#{1,2}\s+\S/.test(lines[first]) ? lines.slice(first + 1).join("\n") : report || "";
+}
+function buildExportHtml(data, drawings) {
+  const title = exportTitle(data.report);
+  const body = exportBody(data.report);
+  const when =data.finished_at && !isNaN(new Date(data.finished_at)) ? new Date(data.finished_at).toLocaleDateString(undefined, {year: "numeric", month: "long", day: "numeric"}) : "";
+  const files = data.artifacts || [];
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${EXPORT_CSP}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>${esc(title)}</title>
+<style>${EXPORT_STYLE}</style></head>
+<body><main>
+<header><h1>${esc(title)}</h1><p>${when ? esc(when) + " · " : ""}Prepared with TaskWeave</p></header>
+<article>${data.report ? markdown(body) : "<p class=\"note\">This job has no report.</p>"}${data.report_truncated ? "<p class=\"note\">Only the first part of the report is included.</p>" : ""}</article>
+${files.length ? `<h2>Files</h2>${files.map((a, i) => exportArtifact(a, drawings[i])).join("\n")}` : ""}
+</main></body></html>
+`;
+}
+async function exportJob(jobId, button) {
+  const label = button.textContent;
+  button.disabled = true; button.textContent = "Exporting…";
+  try {
+    const r = await fetch(api(`/api/jobs/${jobId}/export`), {headers: {"X-TaskWeave-Token": BOOT.token || ""}});
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "Export failed.");
+    const data = await r.json();
+    const drawings = [];
+    for (const a of data.artifacts || []) {
+      drawings.push(a.kind === "diagram" && !a.truncated ? await renderDiagram(a.text).catch(() => null) : null);
+    }
+    const name = exportTitle(data.report).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "report";
+    saveBlob(new Blob([buildExportHtml(data, drawings)], {type: "text/html"}), `${name}-${jobId.slice(0, 8)}.html`);
+    button.textContent = label;
+  } catch (error) {
+    button.textContent = "Failed"; button.title = error && error.message ? error.message : "Export failed.";
+    setTimeout(() => { button.textContent = label; button.title = ""; }, 2500);
+  } finally { button.disabled = false; }
+}
+function exportBtn(jobId) {
+  if (!CONTROL) return null;
+  const b = el("button", {text: "Export HTML", title: "Save this turn's report and files as one HTML page to send to someone"});
+  b.addEventListener("click", () => exportJob(jobId, b));
+  return b;
+}
 /* Artifact contents load when first opened. HTML and SVG are shown as source, never rendered; Mermaid diagrams are
    drawn as images (above). */
 const artifactCache = new Map();
@@ -570,7 +678,8 @@ function renderTurn(t, index) {
         CONTROL && busy ? cancelControl(id, t.cancel_requested) : null,
         CONTROL && !busy && s.layout === "metadata.json" && thread && thread.turns.length > 1
           ? el("button", {text:"Split out", title:"Move this turn into a new thread of its own", onclick: () => previewMove({action: "split", job_id: id})}) : null,
-        rawToggle(claudeKey, report), report ? copyBtn(() => report) : null)),
+        rawToggle(claudeKey, report), report ? copyBtn(() => report) : null,
+        CONTROL && !busy && !waiting && (report || t.artifacts.length) ? exportBtn(id) : null)),
     textBody(claudeKey, report, placeholder));
   if (!t.envelope_ok && report && !busy) claude.append(el("div", {class:"trunc", text:"Shown from raw output: the provider's result envelope was missing or unreadable."}));
   if (CONTROL && s.status === "running" && t.meta && t.meta.stream_output) claude.append(liveFold(id));
