@@ -58,7 +58,7 @@ For each `start_task`, the first rule that matches wins:
 
 | # | Source | Rule |
 |---|---|---|
-| 1 | `folder` argument | Unknown name: `unknown_folder` error, listing the names. |
+| 1 | `folder` argument | Unknown name: `unknown_folder` error, listing the names. When the prompt's paths lie in one working folder (`folder_refs.path_route`), the message also suggests that folder (omit `folder` and let the path choose it, or pass its name); text only, no path is opened or accepted as the argument. |
 | 2 | Folder tag in the prompt | `#name`, a whole token, case-insensitive, matching a folder name or alias. Two different tags: `folder_ambiguous`. A tag that disagrees with the argument: `folder_conflict`. |
 | 3 | Thread | `thread_id` with an earlier turn: that thread's folder. A follow-up whose argument or tag names another folder: `thread_folder_mismatch` ("start a new thread"). |
 | 4 | Path in the prompt | The normalized prompt contains the normalized path of exactly one folder, followed by a boundary (end, separator, space, quote, punctuation). Longest folder path wins when folders nest. Two unrelated folders: `folder_ambiguous`. |

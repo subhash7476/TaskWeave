@@ -385,6 +385,9 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
                     "Omit thread_id to start a new thread.",
                     code="unknown_folder",
                 ) from None
+            if folder_source == "argument" and exc.code == "unknown_folder" \
+                    and (hint := self._unknown_folder_hint(prompt)):
+                raise JobError(f"{exc.message} {hint}", code="unknown_folder") from None
             if folder_source in ("prompt_tag", "prompt_path") and exc.code == "permission_mode_rejected":
                 raise JobError(
                     f"The prompt names folder {folder!r}, which allows at most {folder_limit!r}; "
