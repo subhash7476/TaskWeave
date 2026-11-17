@@ -36,6 +36,7 @@ from .pathing import (
     is_safe_regular_file,
 )
 from .providers import catalog
+from .redaction import redact, secret_values
 
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -309,6 +310,51 @@ def artifacts_zip(job_dir: Path, limit: int = MAX_ZIP_BYTES) -> bytes | None:
             used.add(unique.casefold())
             archive.writestr(unique, path.read_bytes())
     return buffer.getvalue()
+
+
+def _export_kind(name: str, media_type: str) -> str:
+    """How "Export as HTML" shows a text artifact: a Mermaid diagram, a CSV table, Markdown, or source."""
+    lowered = name.lower()
+    if lowered.endswith((".mmd", ".mermaid")):
+        return "diagram"
+    if lowered.endswith(".csv") or media_type.startswith("text/csv"):
+        return "csv"
+    if lowered.endswith((".md", ".markdown")):
+        return "markdown"
+    return "source"  # JSON, plain text, DOT, and HTML and SVG, which are never rendered
+
+
+def export_data(job_dir: Path) -> dict[str, Any]:
+    """What "Export as HTML" puts in the file, redacted like the stream's safe view (``redact`` with this process's
+    secret values): the report and the text of each artifact, and binary artifacts by name and size only. Never
+    the prompt, stderr, metadata, a path, a folder, the model or the cost."""
+    meta, _ = _meta(job_dir)
+    _, _, _, stdout_report, _ = load_stdout(job_dir)
+    report, report_cut, _ = _read(job_dir / "report.txt")
+    if not report and stdout_report:
+        report, report_cut = stdout_report, False
+    secrets = secret_values()
+    artifacts: list[dict[str, Any]] = []
+    for entry in _manifest_items(job_dir):
+        if entry.get("kind") == "report":
+            continue
+        found = _artifact_file(job_dir, entry)
+        if found is None:
+            continue
+        path, name = found
+        name = redact(download_name(name, fallback=path.name), secrets)
+        media_type = str(entry.get("media_type") or "")
+        if not media_type.startswith(_TEXT_MEDIA):
+            artifacts.append({"filename": name, "kind": "binary", "size": path.stat().st_size})
+            continue
+        text, cut, size = _read(path)
+        artifacts.append({"filename": name, "kind": _export_kind(name, media_type),
+                          "text": redact(text, secrets), "truncated": cut, "size": size})
+    status = meta.get("status")
+    return {"report": redact(report, secrets), "report_truncated": report_cut,
+            "status": status if isinstance(status, str) else None,
+            "finished_at": meta.get("finished_at") if isinstance(meta.get("finished_at"), str) else None,
+            "artifacts": artifacts}
 
 
 def summarize(job_dir: Path) -> dict[str, Any]:
