@@ -17,3 +17,6 @@
 *.gz binary
 *.exe binary
 *.dll binary
+
+# Vendored third-party bundle: keep its bytes exact (its SHA-256 is pinned) and never diff it.
+src/taskweave_mcp/static/mermaid.min.js -text -diff

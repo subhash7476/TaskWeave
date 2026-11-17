@@ -37,6 +37,8 @@ WHEEL_REQUIRED = [
     f"{PACKAGE}/server.py", f"{PACKAGE}/viewer.py",
     f"{PACKAGE}/viewer_page.html", f"{PACKAGE}/viewer_page.js", f"{PACKAGE}/providers/__init__.py",
     f"{PACKAGE}/providers/claude.py",
+    f"{PACKAGE}/static/mermaid.min.js", f"{PACKAGE}/static/mermaid-LICENSE.txt", f"{PACKAGE}/static/diagram_frame.js",
+    f"{PACKAGE}/static/mermaid-THIRD-PARTY-NOTICES.txt",
     f"{PACKAGE}/EULA.md", f"{SHIM}/__init__.py", f"{SHIM}/__main__.py",
 ]
 SDIST_REQUIRED = [
@@ -48,6 +50,8 @@ SDIST_REQUIRED = [
     "constraints.txt", "EULA.md", "docs/public/README.md", "tests/conftest.py",
     "tests/fake_claude.py",
     f"src/{PACKAGE}/__init__.py", f"src/{PACKAGE}/viewer_page.html", f"src/{PACKAGE}/viewer_page.js",
+    f"src/{PACKAGE}/static/mermaid.min.js", f"src/{PACKAGE}/static/mermaid-LICENSE.txt",
+    f"src/{PACKAGE}/static/diagram_frame.js", "scripts/vendor_mermaid.py",
     f"src/{SHIM}/__init__.py",
     f"src/{SHIM}/__main__.py",
 ]

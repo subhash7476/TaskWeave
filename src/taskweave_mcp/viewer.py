@@ -47,7 +47,22 @@ META_NAMES = ("metadata.json", "job.json")
 TEXT_FILES = ("prompt.txt", "stdout.txt", "stderr.txt", "report.txt")
 PAGE = Path(__file__).with_name("viewer_page.html")
 PAGE_SCRIPT = Path(__file__).with_name("viewer_page.js")
+STATIC = Path(__file__).with_name("static")
+# The only files served from STATIC: the pinned Mermaid bundle (scripts/vendor_mermaid.py) and the diagram frame's
+# own script. Nothing else in that folder, and no name taken from a request, is ever served.
+STATIC_SCRIPTS = {"mermaid.min.js": STATIC / "mermaid.min.js", "diagram_frame.js": STATIC / "diagram_frame.js"}
 _ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
+# The page that draws Mermaid diagrams (docs/architecture/diagram-rendering-design.md). It is loaded only as
+# <iframe sandbox="allow-scripts">, and its own CSP sandboxes it too, so it runs with an opaque origin: it can reach
+# neither the parent page, its token nor any API, and connect-src 'none' stops every request.
+DIAGRAM_FRAME_PAGE = """<!doctype html>
+<html><head><meta charset="utf-8"><title>Diagram renderer</title></head>
+<body><script src="/static/mermaid.min.js"></script><script src="/static/diagram_frame.js"></script></body></html>
+"""
+DIAGRAM_FRAME_CSP = (
+    "sandbox allow-scripts; default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+    "img-src data:; font-src 'none'; connect-src 'none'; frame-ancestors 'self'"
+)
 
 
 def _read(path: Path) -> tuple[str, bool, int]:
@@ -502,6 +517,23 @@ def create_viewer_app(
         return Response(PAGE_SCRIPT.read_text(encoding="utf-8"), media_type="text/javascript; charset=utf-8",
                         headers=_headers())
 
+    async def static_script(request: Request) -> Response:
+        """The pinned Mermaid bundle and the diagram frame's script, by fixed name only."""
+        if (bad := guard(request)) is not None:
+            return bad
+        path = STATIC_SCRIPTS.get(request.path_params["name"])
+        if path is None or not path.is_file():
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return Response(path.read_bytes(), media_type="text/javascript; charset=utf-8", headers=_headers())
+
+    async def diagram_frame(request: Request) -> Response:
+        """The sandboxed page that draws Mermaid diagrams. It holds no job data, so it needs no token."""
+        if (bad := guard(request)) is not None:
+            return bad
+        return HTMLResponse(DIAGRAM_FRAME_PAGE, headers={
+            **_headers(), "Content-Security-Policy": DIAGRAM_FRAME_CSP,
+        })
+
     async def list_jobs(request: Request) -> Response:
         if (bad := guard(request)) is not None:
             return bad
@@ -600,6 +632,8 @@ def create_viewer_app(
     return Starlette(routes=[
         Route("/", index, methods=["GET"]),
         Route("/page.js", page_script, methods=["GET"]),
+        Route("/static/{name}", static_script, methods=["GET"]),
+        Route("/diagram-frame", diagram_frame, methods=["GET"]),
         Route("/api/jobs", list_jobs, methods=["GET"]),
         Route("/api/jobs/{job_id}", job_detail, methods=["GET"]),
         Route("/api/jobs/{job_id}/artifacts/{artifact_id}", job_artifact, methods=["GET"]),
@@ -615,7 +649,9 @@ def _headers() -> dict[str, str]:
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": (
             "default-src 'none'; style-src 'unsafe-inline'; "
-            "script-src 'self'; connect-src 'self'"
+            "script-src 'self'; connect-src 'self'; "
+            # Diagrams only: the sandboxed renderer frame, and its output shown as an image from a blob URL.
+            "img-src blob:; frame-src 'self'"
         ),
         "Referrer-Policy": "no-referrer",
     }
