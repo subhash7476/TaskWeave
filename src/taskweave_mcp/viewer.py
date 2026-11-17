@@ -9,15 +9,18 @@ only and never writes to the jobs directory.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
 import sys
 import threading
 import webbrowser
+import zipfile
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -38,6 +41,7 @@ JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
 _TEXT_MEDIA = ("text/", "application/json", "image/svg+xml", "application/xhtml+xml")
 MAX_FILE_BYTES = 2_000_000
+MAX_ZIP_BYTES = 200 * 1024 * 1024  # "Download all" refuses a job whose artifacts add up to more
 TAIL_BYTES = 400_000  # where the final event of a long stream is looked for
 META_NAMES = ("metadata.json", "job.json")
 TEXT_FILES = ("prompt.txt", "stdout.txt", "stderr.txt", "report.txt")
@@ -193,35 +197,103 @@ def _manifest_entries(job_dir: Path, name: str, key: str) -> list[dict[str, Any]
     return out
 
 
-def artifact_text(job_dir: Path, artifact_id: str) -> tuple[int, dict[str, Any]]:
-    """(HTTP status, body) for one text artifact listed in the job's manifest."""
+def _manifest_items(job_dir: Path) -> list[dict[str, Any]]:
     text, truncated, _ = _read(job_dir / "artifacts.json")
     try:
         manifest = json.loads(text) if text and not truncated else {}
     except json.JSONDecodeError:
         manifest = {}
     items = manifest.get("artifacts") if isinstance(manifest, dict) else None
-    entry = next(
-        (a for a in items or [] if isinstance(a, dict) and a.get("artifact_id") == artifact_id), None
-    )
-    if entry is None:
-        return 404, {"error": "not found"}
+    return [a for a in items if isinstance(a, dict)] if isinstance(items, list) else []
+
+
+def _artifact_file(job_dir: Path, entry: dict[str, Any]) -> tuple[Path, str] | None:
+    """The stored file of one manifest entry and the name to show for it, or None. Only regular files
+    inside the job's reply-artifacts folder, reached without a link, are ever served."""
     relative = entry.get("relative_path")
     folder = relative.split("/", 1)[0] if isinstance(relative, str) and "/" in relative else None
     if folder not in (REPLY_ARTIFACTS_DIR, LEGACY_REPLY_ARTIFACTS_DIR):
-        return 404, {"error": "not found"}
+        return None
     root = job_dir / folder
     path = job_dir / relative
     if is_link_like(job_dir) or is_link_like(root) or not is_safe_regular_file(path, root):
+        return None
+    display = entry.get("filename")
+    name = (Path(display.replace("\\", "/")).name if isinstance(display, str) else "") or path.name
+    return path, name
+
+
+def artifact_text(job_dir: Path, artifact_id: str) -> tuple[int, dict[str, Any]]:
+    """(HTTP status, body) for one text artifact listed in the job's manifest."""
+    entry = next((a for a in _manifest_items(job_dir) if a.get("artifact_id") == artifact_id), None)
+    found = _artifact_file(job_dir, entry) if entry is not None else None
+    if found is None:
         return 404, {"error": "not found"}
+    path, name = found
     media_type = str(entry.get("media_type") or "")
     if not media_type.startswith(_TEXT_MEDIA):
         return 415, {"error": "not a text artifact"}
     content, cut, size = _read(path)
-    display = entry.get("filename")
-    name = (Path(display).name if isinstance(display, str) else "") or path.name
     return 200, {"filename": name, "media_type": media_type,
                  "text": content, "truncated": cut, "size": size}
+
+
+def download_name(name: str, fallback: str = "file") -> str:
+    """A file name safe to put in a Content-Disposition header or a zip: the last part only, with
+    control characters, quotes and path separators removed."""
+    name = Path(str(name).replace("\\", "/")).name
+    name = "".join(ch for ch in name if ch.isprintable() and ch not in '"/\\:*?<>|;').strip(" .")
+    return name[:200] or fallback
+
+
+def content_disposition(name: str) -> str:
+    """``attachment`` with an ASCII fallback name and the exact name as RFC 5987 ``filename*``."""
+    ascii_name = name.encode("ascii", "replace").decode("ascii").replace("?", "_")
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
+def artifact_download(job_dir: Path, artifact_id: str) -> tuple[Path, str] | None:
+    """The file and download name of one listed artifact (any type, the report excluded), or None."""
+    entry = next((a for a in _manifest_items(job_dir)
+                  if a.get("artifact_id") == artifact_id and a.get("kind") != "report"), None)
+    found = _artifact_file(job_dir, entry) if entry is not None else None
+    if found is None:
+        return None
+    path, name = found
+    return path, download_name(name, fallback=path.name)
+
+
+def artifacts_zip(job_dir: Path, limit: int = MAX_ZIP_BYTES) -> bytes | None:
+    """All of a job's listed artifacts (the report excluded) as one zip, each under its own file name
+    (``name (2).ext`` for a repeat), with no folder or host path inside. None when there are none.
+    Raises ValueError when they add up to more than ``limit`` bytes."""
+    files: list[tuple[Path, str]] = []
+    total = 0
+    for entry in _manifest_items(job_dir):
+        if entry.get("kind") == "report":
+            continue
+        found = _artifact_file(job_dir, entry)
+        if found is None:
+            continue
+        total += found[0].stat().st_size
+        if total > limit:
+            raise ValueError("too large")
+        files.append((found[0], download_name(found[1], fallback=found[0].name)))
+    if not files:
+        return None
+    used: set[str] = set()
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path, name in files:
+            stem, dot, ext = name.rpartition(".")
+            stem, ext = (stem, dot + ext) if stem else (name, "")
+            unique, n = name, 1
+            while unique.casefold() in used:
+                n += 1
+                unique = f"{stem} ({n}){ext}"
+            used.add(unique.casefold())
+            archive.writestr(unique, path.read_bytes())
+    return buffer.getvalue()
 
 
 def summarize(job_dir: Path) -> dict[str, Any]:

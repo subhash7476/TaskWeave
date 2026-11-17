@@ -1,5 +1,6 @@
 """The viewer/control page script (viewer_page.js); a syntax error in it blanks the whole page."""
 
+import json
 import re
 import shutil
 import subprocess
@@ -90,3 +91,40 @@ def test_each_settings_group_says_truthfully_whether_a_restart_is_needed():
         restart = "needs a restart" in subtitle.lower()
         assert restart or "applies to the next job" in subtitle.lower(), title
         assert [key for key in keys if fields[key].restart != restart] == [], title
+
+
+def function_source(name: str) -> str:
+    """One top-level function of the page script, from its line to the closing brace at column 0."""
+    match = re.search(rf"^(?:async )?function {name}\(.*?^}}$", inline_script(), re.S | re.M)
+    assert match, f"{name} is missing"
+    return match.group(0)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_csv_parsing_handles_quotes_newlines_and_the_row_cap(tmp_path):
+    script = tmp_path / "csv.js"
+    inputs = ['﻿a,b\r\n"x, y","say ""hi"""\n"two\nlines",=1+1\n', "h\n1\n2\n3\n", "a,b"]
+    js = (f"\nconst inputs = {json.dumps(inputs)}, caps = [10, 2, 10];\n"
+          "process.stdout.write(JSON.stringify(inputs.map((t, k) => parseCsv(t, caps[k]))));\n")
+    script.write_text(function_source("parseCsv") + js, encoding="utf-8")
+    out = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=60, check=True).stdout
+    full, capped, unterminated = json.loads(out)
+    assert full == {"rows": [["a", "b"], ["x, y", 'say "hi"'], ["two\nlines", "=1+1"]], "more": False}
+    assert capped["more"] is True and capped["rows"][:2] == [["h"], ["1"]]
+    assert unterminated == {"rows": [["a", "b"]], "more": False}
+
+
+def test_csv_cells_are_text_only():
+    """A CSV cell is shown with textContent: never as HTML, and a formula (=1+1) is never evaluated."""
+    table = function_source("csvTable")
+    assert "{text: r[k]" in table
+    assert "innerHTML" not in table and "innerHTML" not in function_source("parseCsv")
+    assert "eval(" not in inline_script() and "new Function" not in inline_script()
+
+
+def test_downloads_are_control_only_token_requests_saved_from_a_blob():
+    downloads = function_source("saveDownload")
+    assert '"X-TaskWeave-Token": BOOT.token' in downloads and "URL.createObjectURL" in downloads
+    assert "innerHTML" not in downloads
+    assert function_source("downloadBtn").startswith("function downloadBtn(jobId, a) {\n  if (!CONTROL")
+    assert "if (!CONTROL" in function_source("downloadAllBar")
