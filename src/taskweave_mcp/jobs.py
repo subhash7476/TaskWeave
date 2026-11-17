@@ -334,12 +334,15 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
         carry_context: bool = False,
         tool_free: bool = False,
         max_cost_usd: float | None = None,
+        client_max_cost_usd: float | None = None,
         folder: str | None = None,
         wait_for_files: bool = False,
         conversation_key: str | None = None,
     ) -> dict[str, Any]:
         """Queue a job. ``tool_free`` and ``max_cost_usd`` are for the first-run test task only
         (see onboarding); the MCP tools never pass them. ``max_cost_usd`` replaces the profile's cap.
+        ``client_max_cost_usd`` is the client's own cap (``start_task``'s ``max_cost_usd``): it may
+        only lower the operator's cap (job_policy._cost_cap).
         ``folder`` names one of the operator's working folders (``Config.folders``); None or
         ``workspace`` means the configured workspace. With ``wait_for_files`` the job is created in the
         ``waiting_for_files`` state instead of being queued, and starts once the person uploads its
@@ -445,9 +448,12 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             raise JobError(message, code="budget_exceeded")
         policy = self.policy(provider_id)
         model, effort = self._apply_policy(policy, model, effort, adapter.spec)
+        requested_cap = self._client_cost_cap(client_max_cost_usd)
         if max_cost_usd is not None:
             policy = {**policy, "max_cost_usd": max_cost_usd}
-        max_cost = self._cost_cap(policy, adapter.spec, provider_id)
+        max_cost, cost_cap_source = self._cost_cap(policy, adapter.spec, provider_id, requested_cap)
+        if max_cost_usd is not None and cost_cap_source == "operator":
+            cost_cap_source = "test"  # the first-run test task's own cap, not the profile's
         carry_from = None
         carry_chars = 0
         carry_mode = None
@@ -556,6 +562,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
                     "timeout_seconds": self.config.job_timeout_seconds,
                     "provider": provider_id, "model": request.model,
                     "effort": request.effort, "max_cost_usd": request.max_cost_usd,
+                    "max_cost_source": cost_cap_source if request.max_cost_usd is not None else None,
                     "fallback_model": request.fallback_model,
                     "attachment_count": len(validated_attachments),
                     "carry_context_from": carry_from,
@@ -599,7 +606,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             "provider": provider_id,
             "model": request.model,
             "effort": request.effort,
-            "max_cost_usd": request.max_cost_usd,
+            **self._cost_cap_fields({"max_cost_usd": request.max_cost_usd, "max_cost_source": cost_cap_source}),
             "carry_context_from": carry_from,
             **({"carry_context_warning": carry_warning} if carry_warning else {}),
             **({"upload_deadline": deadline} if wait_for_files else {}),
@@ -653,7 +660,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             **({"queued_reason": queued_reason} if queued_reason else {}),
             **self._folder_fields(meta), "folders_available": self.folders_available(),
             "provider": self._job_provider(meta), "model": self._job_model(meta),
-            "effort": meta.get("effort"),
+            "effort": meta.get("effort"), **self._cost_cap_fields(meta),
             "created_at": meta.get("created_at"),
             "started_at": meta.get("started_at"), "finished_at": meta.get("finished_at"),
             "updated_at": meta.get("updated_at"), "return_code": meta.get("return_code"),
@@ -697,6 +704,19 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             return "", False, 0
 
     @staticmethod
+    def _cost_cap_fields(meta: dict[str, Any]) -> dict[str, Any]:
+        """The cost cap in force for a job and who set it, so a client can confirm it: ``max_cost_usd``
+        (None when the job runs uncapped) and ``max_cost_source`` (``operator``, ``client``, ``test``
+        or None). Jobs from older versions recorded no source; a recorded cap then reads as the
+        operator's, since clients could not set one."""
+        cap = meta.get("max_cost_usd")
+        if not isinstance(cap, (int, float)) or isinstance(cap, bool):
+            return {"max_cost_usd": None, "max_cost_source": None}
+        source = meta.get("max_cost_source")
+        return {"max_cost_usd": cap,
+                "max_cost_source": source if source in ("operator", "client", "test") else "operator"}
+
+    @staticmethod
     def _public_metadata(meta: dict[str, Any]) -> dict[str, Any]:
         """The job record as an MCP client may see it.
 
@@ -722,7 +742,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             return {
                 "job_id": job_id, "status": status, "provider": provider_id,
                 "model": self._job_model(meta), "effort": meta.get("effort"),
-                **self._folder_fields(meta),
+                **self._cost_cap_fields(meta), **self._folder_fields(meta),
                 "message": "Not finished yet; check the job again later.",
                 **self._waiting_status(meta),
             }
@@ -759,6 +779,7 @@ class JobManager(RecoveryMixin, ThreadsMixin, PolicyMixin, ProcessMixin, Uploads
             "permission_mode": self._reported_mode(meta),
             **self._folder_fields(meta), "folders_available": self.folders_available(),
             "provider": provider_id, "model": self._job_model(meta), "effort": meta.get("effort"),
+            **self._cost_cap_fields(meta),
             "return_code": meta.get("return_code"), "report": report, "truncated": truncated,
             "stderr": redact(stderr, secret_values()),
             "stderr_truncated": bool(stderr_cut or meta.get("stderr_truncated", False)),
