@@ -174,6 +174,10 @@ model (for example "claude-sonnet-5-5" or "claude-opus-5-5") and effort ("low",
 "medium", "high", "xhigh" or "max") are optional; the server operator decides which
 values are allowed and the defaults, and list_providers shows them under
 "job_choices". A value outside them is rejected before a job is created.
+max_cost_usd (optional, US dollars, greater than 0) caps this job's model spend; it
+may only lower the operator's cap ("job_choices" shows it), and a higher value, or a
+cap on a provider that cannot enforce one, is rejected before a job is created. Every
+reply states the cap in force as "max_cost_usd" and who set it as "max_cost_source".
 provider_options are provider-specific. Attachments (text, Markdown, CSV, PDF,
 PNG, JPEG, WebP or GIF) are delivered only to read_only jobs: the staged files
 are added as a read-only folder and named in the prompt, and the job has no tools
@@ -236,6 +240,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
         carry_context: bool = False,
         folder: str | None = None,
         wait_for_files: bool = False,
+        max_cost_usd: float | None = None,
         ctx: Context | None = None,  # injected by FastMCP, never part of the tool's input schema
     ) -> str:
         started: dict[str, str] = {}
@@ -250,7 +255,7 @@ def create_server(manager: JobManager, **fastmcp_kwargs: Any) -> FastMCP:
                     provider=provider, model=model,
                     provider_options=provider_options, attachments=attachments,
                     thread_id=thread_id, effort=effort, carry_context=carry_context,
-                    folder=folder, wait_for_files=wait_for_files,
+                    folder=folder, wait_for_files=wait_for_files, client_max_cost_usd=max_cost_usd,
                     conversation_key=conversations.key_from_request(meta, client),
                 )
             except JobError as exc:
