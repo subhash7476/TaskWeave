@@ -124,7 +124,109 @@ def test_csv_cells_are_text_only():
 
 def test_downloads_are_control_only_token_requests_saved_from_a_blob():
     downloads = function_source("saveDownload")
-    assert '"X-TaskWeave-Token": BOOT.token' in downloads and "URL.createObjectURL" in downloads
+    assert '"X-TaskWeave-Token": BOOT.token' in downloads and "saveBlob(await r.blob()" in downloads
+    assert "URL.createObjectURL" in function_source("saveBlob")
     assert "innerHTML" not in downloads
     assert function_source("downloadBtn").startswith("function downloadBtn(jobId, a) {\n  if (!CONTROL")
     assert "if (!CONTROL" in function_source("downloadAllBar")
+
+
+# ------------------------------------------------------------------ Mermaid diagrams
+# docs/architecture/diagram-rendering-design.md, section 4: Mermaid runs only in the sandboxed frame, and its SVG
+# reaches this page only as an image from a blob URL.
+
+DIAGRAM_FUNCTIONS = ("diagramFrameReady", "renderDiagram", "saveBlob", "pngFrom", "diagramView")
+
+
+def message_handler() -> str:
+    script = inline_script()
+    start = script.index('window.addEventListener("message"')
+    return script[start:script.index("\n});\n", start) + 4]
+
+
+def test_diagram_code_never_turns_frame_output_into_markup():
+    script = inline_script()
+    for banned in ("insertAdjacentHTML", ".outerHTML", "document.write", "DOMParser", "srcdoc", "<object", "<embed"):
+        assert banned not in script, banned
+    for name in DIAGRAM_FUNCTIONS:
+        assert "innerHTML" not in function_source(name), name
+    assert "innerHTML" not in message_handler()
+
+
+def test_the_svg_is_shown_only_as_an_image_from_a_blob():
+    view = function_source("diagramView")
+    assert 'new Blob([drawn.svg], {type: "image/svg+xml"})' in view
+    assert 'el("img"' in view and "img.src = URL.createObjectURL(blob)" in view
+    assert view.count("drawn.svg") == 1  # used once: for the blob, nowhere else
+
+
+def test_replies_are_checked_before_use():
+    handler = message_handler()
+    assert "event.source !== diagramFrame.contentWindow" in handler
+    assert "diagramPending.get(reply.id)" in handler
+    assert 'typeof reply.svg === "string" && reply.svg.length <= DIAGRAM_MAX_SVG' in handler
+
+
+def test_the_renderer_frame_is_sandboxed_with_scripts_only():
+    ready = function_source("diagramFrameReady")
+    assert 'sandbox: "allow-scripts"' in ready and 'src: "/diagram-frame"' in ready
+    script = inline_script()
+    for extra in ("allow-same-origin", "allow-top-navigation", "allow-popups", "allow-forms", "allow-modals"):
+        assert extra not in script, extra
+    for loose in ('"loose"', '"antiscript"'):
+        assert loose not in script, loose
+
+
+def test_only_mermaid_files_are_drawn():
+    script = inline_script()
+    assert r'const isDiagram = data => /\.(mmd|mermaid)$/i.test(data.filename) || /^text\/vnd\.mermaid\b/i' in script
+    fold = function_source("artifactFold")
+    assert "isDiagram(data) && !data.truncated" in fold  # a cut-off source is never drawn
+
+
+NODE_DOM = r"""
+class Node {
+  constructor(tag) { this.tagName = tag; this.children = []; this.attrs = {}; this.className = ""; this.textContent = ""; }
+  setAttribute(k, v) { this.attrs[k] = v; } addEventListener() {} append(...k) { this.children.push(...k); }
+  replaceChildren(...k) { this.children = k; } remove() {}
+}
+globalThis.document = {createElement: tag => new Node(tag), body: new Node("body")};
+"""
+
+
+def run_node(tmp_path, body: str, names: tuple[str, ...]) -> str:
+    script = tmp_path / "diagram.js"
+    script.write_text(NODE_DOM + "\n".join(function_source(n) for n in names) + "\n" + body, encoding="utf-8")
+    return subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=60, check=True).stdout
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_a_render_error_falls_back_to_the_source(tmp_path):
+    out = run_node(tmp_path, r"""
+const diagramCache = new Map();
+globalThis.diagramFrameReady = async () => {};
+const renderDiagram = () => Promise.reject(new Error("Parse error on line 3"));
+const view = diagramView("a1", {filename: "flow.mmd", text: "flowchart TD\n  A -->"}, document.createElement("span"));
+setTimeout(() => {
+  const [note, pre] = view.children;
+  process.stdout.write(JSON.stringify({note: note.textContent, pre: pre.tagName, text: pre.textContent,
+                                       cached: diagramCache.get("a1")}));
+}, 20);
+""", ("el", "diagramView"))
+    result = json.loads(out)
+    assert result["note"] == "The diagram could not be drawn, so its source is shown. Parse error on line 3"
+    assert result["pre"] == "pre" and result["text"] == "flowchart TD\n  A -->"
+    assert result["cached"] == {"error": "Parse error on line 3"}  # an auto-refresh does not retry it
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_a_frame_that_never_replies_times_out(tmp_path):
+    out = run_node(tmp_path, r"""
+const DIAGRAM_TIMEOUT_MS = 30, diagramPending = new Map();
+let diagramSeq = 0;
+globalThis.diagramFrameReady = async () => {};
+globalThis.diagramFrame = {contentWindow: {postMessage() {}}};
+renderDiagram("flowchart TD").then(() => process.stdout.write("resolved"),
+  e => process.stdout.write(JSON.stringify({message: e.message, pending: diagramPending.size})));
+""", ("renderDiagram",))
+    assert json.loads(out) == {"message": "Drawing the diagram took too long.", "pending": 0}

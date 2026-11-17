@@ -1,6 +1,6 @@
 # Rendering Mermaid diagrams in the viewer (design, not built)
 
-Status: proposal for a decision by the owner, 2026-11-16. Nothing here is implemented.
+Status: **decided 2026-11-17 and built.** The owner chose to ship it with Mermaid **11.17.2**, in both the control center and `taskweave-viewer`. What the build added beyond this note: the frame stamps the diagram's real width and height on the SVG (Mermaid writes `width="100%"` and no height, which gives an image no natural size), and `static/mermaid-THIRD-PARTY-NOTICES.txt` lists the licences of the packages Mermaid's bundle includes. Checked in real Chrome and Edge with a flowchart, a sequence diagram, a diagram whose `init` asks for `loose` (it stays strict: no `onerror`, `javascript:` or raw `<img>` in the output) and a broken diagram (falls back to source with Mermaid's error).
 
 ## The problem
 

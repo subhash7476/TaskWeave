@@ -313,10 +313,7 @@ async function saveDownload(path, fallbackName, button) {
   try {
     const r = await fetch(api(path), {headers: {"X-TaskWeave-Token": BOOT.token || ""}});
     if (!r.ok) { let message = "Download failed."; try { message = (await r.json()).error || message; } catch {} fail(message); return; }
-    const url = URL.createObjectURL(await r.blob());
-    const link = el("a", {href: url, download: dispositionName(r.headers.get("Content-Disposition")) || fallbackName});
-    document.body.append(link); link.click(); link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    saveBlob(await r.blob(), dispositionName(r.headers.get("Content-Disposition")) || fallbackName);
   } catch { fail("Download failed."); } finally { button.disabled = false; }
 }
 function downloadBtn(jobId, a) {
@@ -364,7 +361,89 @@ function csvTable(text) {
   return more ? el("div", {}, wrap, el("div", {class:"trunc", text:`Showing the first ${CSV_MAX_ROWS} rows; use Raw or Download for the rest.`})) : wrap;
 }
 const isCsv = data => /\.csv$/i.test(data.filename) || /^text\/csv\b/i.test(data.media_type || "");
-/* Artifact contents load when first opened. HTML and SVG are shown as source, never rendered. */
+/* Mermaid diagrams (.mmd). Mermaid runs only in /diagram-frame, a sandboxed frame with an opaque origin and no
+   network; this page sends it the source and gets back SVG text. That SVG is never put into this page's DOM: it is
+   shown only as an <img> from a blob URL, where it runs no script and loads nothing. Artifact .svg and .html files
+   stay source-only. On any error, timeout or oversized reply the source is shown instead.
+   Design: docs/architecture/diagram-rendering-design.md. */
+const DIAGRAM_MAX_SVG = 5000000, DIAGRAM_TIMEOUT_MS = 15000;
+const diagramPending = new Map(), diagramCache = new Map();
+let diagramFrame = null, diagramReady = null, diagramSeq = 0;
+const isDiagram = data => /\.(mmd|mermaid)$/i.test(data.filename) || /^text\/vnd\.mermaid\b/i.test(data.media_type || "");
+function diagramFrameReady() {
+  if (diagramReady) return diagramReady;
+  diagramReady = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("The diagram renderer did not start.")), DIAGRAM_TIMEOUT_MS);
+    diagramFrame = el("iframe", {sandbox: "allow-scripts", src: "/diagram-frame", class: "diagramframe", title: "Diagram renderer", "aria-hidden": "true", tabindex: "-1"});
+    diagramFrame.onReady = () => { clearTimeout(timer); resolve(); };
+    document.body.append(diagramFrame);
+  });
+  diagramReady.catch(() => { if (diagramFrame) diagramFrame.remove(); diagramFrame = null; diagramReady = null; });
+  return diagramReady;
+}
+window.addEventListener("message", event => {
+  if (!diagramFrame || event.source !== diagramFrame.contentWindow) return;
+  const reply = event.data;
+  if (!reply || typeof reply !== "object") return;
+  if (reply.type === "ready") { if (diagramFrame.onReady) diagramFrame.onReady(); return; }
+  const pending = diagramPending.get(reply.id);
+  if (!pending) return;
+  diagramPending.delete(reply.id); clearTimeout(pending.timer);
+  if (reply.type === "svg" && typeof reply.svg === "string" && reply.svg.length <= DIAGRAM_MAX_SVG) {
+    pending.resolve({svg: reply.svg, width: Number(reply.width) || 800, height: Number(reply.height) || 600});
+  } else {
+    pending.reject(new Error(reply.type === "error" && typeof reply.message === "string" ? reply.message : "The renderer sent back something unexpected."));
+  }
+});
+async function renderDiagram(source) {
+  await diagramFrameReady();
+  const id = "r" + (++diagramSeq);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { diagramPending.delete(id); reject(new Error("Drawing the diagram took too long.")); }, DIAGRAM_TIMEOUT_MS);
+    diagramPending.set(id, {resolve, reject, timer});
+    diagramFrame.contentWindow.postMessage({type: "render", id, source}, "*");
+  });
+}
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = el("a", {href: url, download: name});
+  document.body.append(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+async function pngFrom(img, width, height) {
+  const scale = 2, canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(width * scale); canvas.height = Math.ceil(height * scale);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error("PNG export failed.")), "image/png"));
+}
+function diagramView(artifactId, data, exports) {
+  const view = el("div", {class:"diagram"}, el("div", {class:"body placeholder", text:"Drawing the diagram…"}));
+  const base = (data.filename || "diagram").replace(/\.[^.]*$/, "") || "diagram";
+  const fallback = message => view.replaceChildren(
+    el("div", {class:"trunc", text:`The diagram could not be drawn, so its source is shown. ${message || ""}`.trim()}),
+    el("pre", {class:"raw", text: data.text}));
+  const show = drawn => {
+    const blob = new Blob([drawn.svg], {type: "image/svg+xml"});
+    const img = el("img", {alt: `Diagram: ${data.filename}`, width: String(drawn.width)});
+    img.onerror = () => fallback("The drawing could not be shown.");
+    img.src = URL.createObjectURL(blob);
+    view.replaceChildren(img);
+    const svgBtn = el("button", {text: "SVG", title: "Save the diagram as SVG"});
+    svgBtn.addEventListener("click", () => saveBlob(blob, base + ".svg"));
+    const pngBtn = el("button", {text: "PNG", title: "Save the diagram as PNG"});
+    pngBtn.addEventListener("click", async () => { try { saveBlob(await pngFrom(img, drawn.width, drawn.height), base + ".png"); } catch { pngBtn.textContent = "Failed"; } });
+    exports.replaceChildren(svgBtn, pngBtn);
+  };
+  const cached = artifactId ? diagramCache.get(artifactId) : null;
+  if (cached) { cached.svg ? show(cached) : fallback(cached.error); return view; }
+  renderDiagram(data.text).then(drawn => { if (artifactId) diagramCache.set(artifactId, drawn); show(drawn); })
+    .catch(error => { const message = error && error.message ? error.message : ""; if (artifactId) diagramCache.set(artifactId, {error: message}); fallback(message); });
+  return view;
+}
+/* Artifact contents load when first opened. HTML and SVG are shown as source, never rendered; Mermaid diagrams are
+   drawn as images (above). */
 const artifactCache = new Map();
 function artifactFold(jobId, a) {
   const key = jobId + ":art:" + (a.artifact_id || a.filename);
@@ -387,14 +466,17 @@ function artifactFold(jobId, a) {
       return;
     }
     const render = () => {
-      const csv = isCsv(data);
-      const view = csv && !raw.has(key) ? csvTable(data.text)
+      const csv = isCsv(data), diagram = isDiagram(data) && !data.truncated;
+      const exports = el("span", {class:"tools"});
+      const view = diagram && !raw.has(key) ? diagramView(a.artifact_id, data, exports)
+        : csv && !raw.has(key) ? csvTable(data.text)
         : /\.(md|markdown)$/i.test(data.filename) && !csv
         ? Object.assign(el("div", {class:"body md"}), {innerHTML: markdown(data.text)})
         : el("pre", {class:"raw", text: data.text});
-      const toggle = csv ? el("button", {text: raw.has(key) ? "Table" : "Raw", onclick: () => { raw.has(key) ? raw.delete(key) : raw.add(key); render(); }}) : null;
+      const labels = diagram ? ["Diagram", "Source"] : ["Table", "Raw"];
+      const toggle = csv || diagram ? el("button", {text: raw.has(key) ? labels[0] : labels[1], onclick: () => { raw.has(key) ? raw.delete(key) : raw.add(key); render(); }}) : null;
       body.replaceChildren(el("div", {class:"arttools"}, el("span", {class:"id", text: data.media_type}),
-        el("span", {class:"tools"}, toggle, copyBtn(() => data.text), downloadBtn(jobId, a))), view);
+        el("span", {class:"tools"}, exports, toggle, copyBtn(() => data.text), downloadBtn(jobId, a))), view);
       if (data.truncated) body.append(el("div", {class:"trunc", text:`Showing the first part only (file is ${fmtBytes(data.size)}).`}));
     };
     render();
