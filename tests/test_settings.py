@@ -201,3 +201,14 @@ def test_a_setting_that_needs_no_restart_is_really_re_read_before_each_job():
     policy = set(settings.CLAUDE_FIELD_KEYS) - {"claude_bin"}
     wrong = [f.key for f in settings.FIELDS if not f.restart and f.env not in live and f.key not in policy]
     assert wrong == []
+
+
+def test_provider_labels_never_say_cli_twice():
+    """A display name like "Codex CLI" already ends in CLI ("Codex CLI CLI" was shown before)."""
+    from taskweave_mcp.providers import catalog
+
+    for provider_id in catalog.ids():
+        if provider_id == "claude":
+            continue
+        for field in settings.provider_fields(provider_id):
+            assert "CLI CLI" not in f"{field.label} {field.help}", (provider_id, field.key)

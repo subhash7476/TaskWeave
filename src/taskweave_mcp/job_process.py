@@ -27,6 +27,7 @@ from .job_common import (
     log,
 )
 from .pathing import is_link_like
+from .providers import catalog
 from .providers.base import JobRequest, ProviderError, ProviderOutput
 
 
@@ -107,13 +108,13 @@ class ProcessMixin:
         except OSError as exc:
             self._finish(
                 job_id, FAILED, reason="failed_to_start",
-                error=f"{type(exc).__name__}: could not run {provider.display_name} CLI",
+                error=f"{type(exc).__name__}: could not run {catalog.cli_label(provider.display_name)}",
             )
             return
         if missing:
             self._finish(
                 job_id, FAILED, reason="cli_missing_required_flags",
-                error=f"{provider.display_name} CLI does not advertise required flags: "
+                error=f"{catalog.cli_label(provider.display_name)} does not advertise required flags: "
                 + ", ".join(missing) + ". Upgrade the CLI; the bridge fails closed.",
             )
             return
@@ -127,7 +128,7 @@ class ProcessMixin:
             )
         except Exception as exc:
             self._finish(job_id, FAILED, reason="failed_to_start",
-                         error=f"{type(exc).__name__}: could not start {provider.display_name} CLI")
+                         error=f"{type(exc).__name__}: could not start {catalog.cli_label(provider.display_name)}")
             log.warning("job %s failed to start: %s", job_id, type(exc).__name__)
             return
         with self._lock:

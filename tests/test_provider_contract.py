@@ -94,7 +94,7 @@ def test_cli_is_required_only_for_enabled_providers(env, echo):
     cfg = load_config(env)  # no Claude CLI anywhere, and none needed
     assert cfg.providers == ("echo",) and cfg.provider == "echo" and cfg.claude_bin == ""
     del env["TASKWEAVE_ECHO_BIN"]
-    with pytest.raises(ConfigError, match="Echo CLI CLI not found on PATH.*TASKWEAVE_ECHO_BIN"):
+    with pytest.raises(ConfigError, match="Echo CLI not found on PATH.*TASKWEAVE_ECHO_BIN"):
         load_config(env)
 
 
@@ -325,7 +325,7 @@ def test_health_checks_every_enabled_providers_cli(env, echo):
     report = health.run_checks(env, kind="environment")
     checks = {c["id"]: c for c in report["checks"]}
     assert list(checks) == ["settings", "cli", "cli_echo", "workspace", "data_dirs", "folders", "jobs_dir", "jobs"]
-    assert checks["cli_echo"]["title"] == "Echo CLI CLI"
+    assert checks["cli_echo"]["title"] == "Echo CLI"
     assert checks["cli_echo"]["summary"] == "Echo CLI 1.2.3, signed in (api-key)."
     assert "Providers: Claude Code (default), Echo CLI." in checks["settings"]["details"]
 
@@ -364,7 +364,7 @@ def test_settings_problem_names_the_providers_field(tmp_path, echo):
         "workspace": str(tmp_path), "jobs_dir": str(tmp_path.parent / "jobs-x"), "claude_bin": str(FAKE),
         "providers": ["claude", "echo"], "echo_bin": str(tmp_path / "missing-cli.py"),
     })
-    assert "Echo CLI CLI does not point to an executable file" in errors["echo_bin"]
+    assert "Echo CLI does not point to an executable file" in errors["echo_bin"]
 
 
 # ------------------------------------------------------------------ an npm shim of a native program (item 3.11)

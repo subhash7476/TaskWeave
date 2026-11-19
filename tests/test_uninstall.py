@@ -174,3 +174,23 @@ def test_the_subcommand_is_wired(monkeypatch):
     monkeypatch.setattr(maintenance, "run_uninstall", lambda remove, yes: seen.append((remove, yes)) or 0)
     assert cli.main(["uninstall", "--yes"]) == 0
     assert seen == [(False, True)]
+
+
+def test_the_delayed_python_delete_is_one_command_string(tmp_path):
+    """A list would be quoted for the C runtime and reach cmd.exe as \\"...\\", which rmdir rejects."""
+    folder = tmp_path / "Program Files" / "python"
+    command = ti.delete_later_command(folder)
+    assert isinstance(command, str)
+    assert command.endswith(f'rmdir /s /q "{folder}"') and '\\"' not in command
+
+
+@pytest.mark.skipif(os.name != "nt", reason="cmd.exe and rmdir are Windows only")
+def test_the_delayed_python_delete_removes_a_folder_with_a_space(tmp_path):
+    import subprocess
+
+    folder = tmp_path / "with space" / "python"
+    (folder / "Lib").mkdir(parents=True)
+    (folder / "python.exe").write_bytes(b"x")
+    subprocess.run(ti.delete_later_command(folder, seconds=0), check=True, timeout=30,
+                   stdin=subprocess.DEVNULL, capture_output=True)
+    assert not folder.exists()

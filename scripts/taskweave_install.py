@@ -1103,6 +1103,15 @@ def installed_version(python: Path) -> str:
     return (proc.stdout or "").strip().splitlines()[-1] if proc.returncode == 0 and proc.stdout.strip() else ""
 
 
+def delete_later_command(folder: Path, seconds: int = 3) -> str:
+    """A cmd.exe command line that waits, then deletes `folder` (Windows only).
+
+    One string, not a list: subprocess quotes list items for the C runtime, which would hand cmd.exe the
+    path as \\"...\\", and rmdir rejects that ("The filename, directory name, or volume label syntax is
+    incorrect"), so the folder was never removed."""
+    return f'cmd.exe /d /c ping -n {seconds + 1} 127.0.0.1 >nul & rmdir /s /q "{folder}"'
+
+
 def uninstall_command(root: Path, installer: Path, python: str | None = None) -> list[str]:
     return [python or sys.executable, str(installer), "--uninstall", "--root", str(root)]
 
@@ -1210,7 +1219,7 @@ def run_uninstall(root: Path, *, remove_data: bool = False, assume_yes: bool = F
     if python_dir is not None:
         if os.name == "nt" and Path(sys.executable).resolve().is_relative_to(python_dir.resolve()):
             # This uninstaller runs on that Python; Windows cannot delete it until it exits.
-            subprocess.Popen(["cmd.exe", "/d", "/c", f'ping -n 4 127.0.0.1 >nul & rmdir /s /q "{python_dir}"'],
+            subprocess.Popen(delete_later_command(python_dir),
                              creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif not _remove(python_dir):

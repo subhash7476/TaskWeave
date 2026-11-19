@@ -51,7 +51,7 @@ def _areas() -> dict[str, tuple[str, ...]]:
     }
     for pid in catalog.ids():
         if pid != "claude":
-            areas[_cli_id(pid)] = (cfg.provider_setting(pid, "BIN"), f"{catalog.display_name(pid)} CLI")
+            areas[_cli_id(pid)] = (cfg.provider_setting(pid, "BIN"), catalog.cli_name(pid))
     areas["workspace"] = (cfg.ENV_WORKSPACE, *cfg.legacy_names(cfg.ENV_WORKSPACE))
     areas["data_dirs"] = (cfg.ENV_DATA_DIRS,)
     areas["folders"] = (cfg.ENV_FOLDERS, cfg.ENV_FOLDER_GROUPS, cfg.ENV_FOLDER_DETAILS)
@@ -173,7 +173,7 @@ def _cli_check(env: Mapping[str, str], problems: list[str], provider: Provider |
     provider = provider or catalog.create("claude")
     spec = provider.spec
     check_id, name, command = _cli_id(spec.id), spec.display_name, spec.bin_names[0]
-    title = f"{name} CLI"
+    title = catalog.cli_name(spec.id)
     field = settings.field_by_key().get("claude_bin" if spec.id == "claude" else f"{spec.id}_bin")
     setup_hint = f"Install {name} and sign in, or set the {field.label if field else title} path in Settings."
     path = _find_cli(env, spec.id)
@@ -183,7 +183,7 @@ def _cli_check(env: Mapping[str, str], problems: list[str], provider: Provider |
         return _check(check_id, title, FAIL, problems[0], problems[1:] + ([f"Found: {path}"] if path else []),
                       setup_hint)
     if path is None:
-        return _check(check_id, title, FAIL, f"{name} CLI not found.", [], setup_hint)
+        return _check(check_id, title, FAIL, f"{title} not found.", [], setup_hint)
     version = provider.cli_version(path, timeout=15.0)
     if version is None:
         return _check(check_id, title, FAIL, "The CLI did not answer --version.", [f"Path: {path}"],

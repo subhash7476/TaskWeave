@@ -926,7 +926,7 @@ def _resolve_cli(env: Mapping[str, str], spec: ProviderSpec, problems: list[str]
     else:
         found = next((hit for hit in map(shutil.which, spec.bin_names) if hit), None)
         if found is None:
-            name = "Claude Code CLI" if spec.id == "claude" else f"{spec.display_name} CLI"
+            name = catalog.cli_name(spec.id)
             problems.append(f"{name} not found on PATH. Install it and sign in, or set {setting}.")
         else:
             cli = found
