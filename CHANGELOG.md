@@ -4,7 +4,11 @@ All notable changes to TaskWeave. Releases are published on the public TaskWeave
 
 ## Unreleased
 
-Fixes from a review of the permission modes.
+Fixes from a review of the permission modes, and a Help page in the control center.
+
+### Added
+
+- **Help in the control center.** A **Help** tab lists the user guides under **Guides**, grouped as Getting started, Connect a client, Getting work done, Upkeep and troubleshooting, and Reference, and shows each one in the page. Links between guides and to README sections stay on the Help page. The guides are packaged with TaskWeave (`taskweave_mcp/help/`), so the page works offline and matches the installed version.
 
 ### Changed
 

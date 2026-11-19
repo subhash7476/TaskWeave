@@ -110,6 +110,9 @@
   .csvwrap thead th { position:sticky; top:0; z-index:1; background:var(--panel); font-weight:600; }
   .md blockquote { margin:.5em 0; padding-left:12px; border-left:3px solid var(--border); color:var(--muted); }
   .md hr { border:none; border-top:1px solid var(--border); }
+  .md a { color:var(--accent); }
+  .guide { max-width:880px; margin:0 auto; }
+  .guide h1,.guide h2,.guide h3,.guide h4 { scroll-margin-top:12px; }
   .empty { color:var(--muted); padding:60px 20px; text-align:center; }
   .trunc { color:var(--warn); font-size:12px; padding:6px 16px 0; }
   [hidden] { display:none !important; }
@@ -117,6 +120,7 @@
   .bar input[type=search] { flex:1; max-width:520px; padding:7px 10px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); min-width:0; }
   select, .form input[type=text], .form input[type=number], .form textarea { padding:6px 8px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
   #folder { max-width:260px; }
+  .count.helphead { font-size:15px; font-weight:700; color:var(--text); }
   nav { display:flex; gap:4px; }
   .navb { border-color:transparent; }
   .navb.on { background:var(--sel); border-color:var(--border); font-weight:600; }
@@ -167,7 +171,7 @@
 <body>
 <header>
   <h1 id="title">TaskWeave Sessions</h1>
-  <nav id="nav" hidden><button class="navb on" data-view="jobs">Jobs</button><button class="navb" data-view="setup">Setup</button><button class="navb" data-view="connect">Connect</button><button class="navb" data-view="settings">Settings</button><button class="navb" data-view="health">Health</button></nav>
+  <nav id="nav" hidden><button class="navb on" data-view="jobs">Jobs</button><button class="navb" data-view="setup">Setup</button><button class="navb" data-view="connect">Connect</button><button class="navb" data-view="settings">Settings</button><button class="navb" data-view="health">Health</button><button class="navb" data-view="help">Help</button></nav>
   <span id="jobsbar" class="bar">
     <select id="folder" hidden title="Which jobs folder to show"></select>
     <input id="q" type="search" placeholder="Search prompts, reports, stderr, ids…  (press / to focus)">

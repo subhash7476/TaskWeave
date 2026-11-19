@@ -37,6 +37,7 @@ from . import (
     cancel_requests,
     claude_desktop,
     control_process,
+    guides,
     health,
     onboarding,
     settings,
@@ -172,6 +173,17 @@ def create_control_app(
         if (bad := read_guard(request)) is not None:
             return bad
         return _json(overview(*profiles_or_error()))
+
+    async def list_guides(request: Request) -> Response:
+        if (bad := read_guard(request)) is not None:
+            return bad
+        return _json(guides.catalog())
+
+    async def get_guide(request: Request) -> Response:
+        if (bad := read_guard(request)) is not None:
+            return bad
+        guide = guides.read_guide(request.path_params["slug"])
+        return _json(guide) if guide else _json({"error": "unknown guide"}, 404)
 
     async def save_profile(request: Request) -> Response:
         if (bad := write_guard(request)) is not None:
@@ -1137,6 +1149,8 @@ def create_control_app(
         Route("/api/jobs/{job_id}/artifacts.zip", download_all_artifacts, methods=["GET"]),
         Route("/api/jobs/{job_id}/export", job_export, methods=["GET"]),
         Route("/api/health", get_health, methods=["GET"]),
+        Route("/api/guides", list_guides, methods=["GET"]),
+        Route("/api/guides/{slug}", get_guide, methods=["GET"]),
         Route("/api/settings", get_settings, methods=["GET"]),
         Route("/api/settings/profiles/{name}", save_profile, methods=["PUT"]),
         Route("/api/settings/profiles/{name}", delete_profile, methods=["DELETE"]),

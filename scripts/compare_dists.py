@@ -1,7 +1,8 @@
 """Compare two TaskWeave release builds for the D2 carry-over gate.
 
 The final wheel and sdist may differ from the last candidate only in the version string, README.md
-and files under docs/guides/. RECORD is derived: it is checked against its own wheel, not compared
+and files under docs/guides/ (and the wheel's copies of both under taskweave_mcp/help/, which the control
+center's Help page shows). RECORD is derived: it is checked against its own wheel, not compared
 byte for byte, because a README edit changes METADATA's hash in RECORD.
 
     python scripts/compare_dists.py DIST_A DIST_B
@@ -25,6 +26,12 @@ from pathlib import Path
 
 README = "README.md"
 GUIDES = "docs/guides/"
+HELP_README = "taskweave_mcp/help/README.md"
+HELP_GUIDES = "taskweave_mcp/help/docs/guides/"
+
+
+def _is_guide(name: str) -> bool:
+    return name.startswith((GUIDES, HELP_GUIDES))
 VERSION_LINE = re.compile(r'^(\s*version\s*=\s*)["\'][^"\']*["\']\s*$', re.MULTILINE)
 INIT_VERSION = re.compile(r'^(__version__\s*=\s*)["\'][^"\']*["\']\s*$', re.MULTILINE)
 VERSION_HEADER = re.compile(r"^Version:\s*.*$", re.MULTILINE)
@@ -137,22 +144,22 @@ def compare_files(
     allowed, failures = [], []
     left_names, right_names = set(left), set(right)
     for name in sorted(left_names - right_names):
-        if name.startswith(GUIDES):
+        if _is_guide(name):
             allowed.append(f"allowed: {name} removed (guides may change after a candidate)")
         else:
             failures.append(f"FAIL: {name} was removed")
     for name in sorted(right_names - left_names):
-        if name.startswith(GUIDES):
+        if _is_guide(name):
             allowed.append(f"allowed: {name} added (guides may change after a candidate)")
         else:
             failures.append(f"FAIL: {name} was added")
     for name in sorted(left_names & right_names):
         if left[name] == right[name]:
             continue
-        if name.startswith(GUIDES):
+        if _is_guide(name):
             allowed.append(f"allowed: {name} changed (guides may change after a candidate)")
-        elif name == README:
-            allowed.append("allowed: README.md changed")
+        elif name in (README, HELP_README):
+            allowed.append(f"allowed: {name} changed")
         elif name == "pyproject.toml" and _same_with_version_placeholder(left[name], right[name], VERSION_LINE):
             allowed.append("allowed: pyproject.toml version line changed")
         elif name in ("src/taskweave_mcp/__init__.py", "taskweave_mcp/__init__.py") and _same_with_version_placeholder(

@@ -41,41 +41,60 @@ function fmtDur(a, b) {
 }
 const chip = (k, v) => v == null || v === "" ? null : el("span", {}, k ? k + " " : "", el("b", {text: String(v)}));
 
-/* ---- tiny, safe markdown renderer: everything is escaped first, no raw HTML or links ---- */
+/* ---- tiny, safe markdown renderer: everything is escaped first, no raw HTML ----
+   Job reports get no links. Only the Help page's guides (files shipped with TaskWeave) pass a link function,
+   which decides what each [text](target) becomes; headings then get ids so #section links can scroll. */
 const esc = s => s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
-function inline(s) {
+function inline(s, link) {
   s = esc(s);
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return "\u0000" + (codes.length-1) + "\u0000"; });
+  if (link) s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text, href) => link(text, href.replace(/&amp;/g, "&")));
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => "<code>" + codes[+i] + "</code>");
 }
-function markdown(src) {
+function markdown(src, link) {
+  const inl = s => inline(s, link);
+  // Heading ids follow the guide checker's slugify (tests/test_guides.py), so README#section links land.
+  const ids = new Map();
+  const headingId = t => t.replace(/`([^`]*)`/g, "$1").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim().toLowerCase()
+    .replace(/[^\p{L}\p{N}_\s-]/gu, "").replace(/\s+/g, "-");
   const lines = src.replace(/\r\n/g, "\n").split("\n"); const out = []; let i = 0;
   while (i < lines.length) {
     const ln = lines[i];
-    if (/^```/.test(ln)) {
-      const buf = []; i++; while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]); i++;
-      out.push("<pre><code>" + esc(buf.join("\n")) + "</code></pre>"); continue;
+    if (/^\s*```/.test(ln)) {  // a fence may be indented (a code block inside a numbered step)
+      const indent = ln.match(/^\s*/)[0].length;
+      const buf = []; i++; while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]); i++;
+      const code = buf.map(l => l.slice(Math.min(indent, l.match(/^\s*/)[0].length)));
+      out.push("<pre><code>" + esc(code.join("\n")) + "</code></pre>"); continue;
     }
     let m;
-    if ((m = ln.match(/^(#{1,4})\s+(.*)$/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); i++; continue; }
+    if ((m = ln.match(/^(#{1,4})\s+(.*)$/))) {
+      let id = "";
+      const base = link ? headingId(m[2]) : "";
+      if (base) {  // GitHub-style anchors, numbered when a heading repeats
+        const n = ids.get(base) || 0; ids.set(base, n + 1);
+        id = ` id="g-${n ? base + "-" + n : base}"`;
+      }
+      out.push(`<h${m[1].length}${id}>${inl(m[2])}</h${m[1].length}>`); i++; continue;
+    }
     if (/^\s*([-*_])\1\1+\s*$/.test(ln)) { out.push("<hr>"); i++; continue; }
-    if (/^\s*>/.test(ln)) { const b=[]; while (i<lines.length && /^\s*>/.test(lines[i])) b.push(lines[i++].replace(/^\s*>\s?/,"")); out.push("<blockquote>"+inline(b.join(" "))+"</blockquote>"); continue; }
+    if (/^\s*>/.test(ln)) { const b=[]; while (i<lines.length && /^\s*>/.test(lines[i])) b.push(lines[i++].replace(/^\s*>\s?/,"")); out.push("<blockquote>"+inl(b.join(" "))+"</blockquote>"); continue; }
     if (/^\s*\|.*\|\s*$/.test(ln) && i+1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i+1])) {
       const row = l => l.trim().replace(/^\||\|$/g,"").split("|").map(c => c.trim());
-      let t = "<table><thead><tr>" + row(ln).map(c => "<th>"+inline(c)+"</th>").join("") + "</tr></thead><tbody>"; i += 2;
-      while (i<lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) t += "<tr>" + row(lines[i++]).map(c => "<td>"+inline(c)+"</td>").join("") + "</tr>";
+      let t = "<table><thead><tr>" + row(ln).map(c => "<th>"+inl(c)+"</th>").join("") + "</tr></thead><tbody>"; i += 2;
+      while (i<lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) t += "<tr>" + row(lines[i++]).map(c => "<td>"+inl(c)+"</td>").join("") + "</tr>";
       out.push(t + "</tbody></table>"); continue;
     }
     if (/^\s*([-*+]|\d+\.)\s+/.test(ln)) {
       const ordered = /^\s*\d+\./.test(ln); const items = [];
-      while (i<lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) items.push("<li>"+inline(lines[i++].replace(/^\s*([-*+]|\d+\.)\s+/,""))+"</li>");
-      out.push((ordered?"<ol>":"<ul>") + items.join("") + (ordered?"</ol>":"</ul>")); continue;
+      while (i<lines.length && /^\s*([-*+]|\d+\.)\s+/.test(lines[i])) items.push("<li>"+inl(lines[i++].replace(/^\s*([-*+]|\d+\.)\s+/,""))+"</li>");
+      const first = ordered ? parseInt(ln.trim(), 10) : 1;  // a list split by a code block keeps its numbering
+      out.push((ordered ? (first > 1 ? `<ol start="${first}">` : "<ol>") : "<ul>") + items.join("") + (ordered?"</ol>":"</ul>")); continue;
     }
     if (!ln.trim()) { i++; continue; }
-    const p = []; while (i<lines.length && lines[i].trim() && !/^(```|#{1,4}\s|\s*([-*+]|\d+\.)\s|\s*>|\s*\|)/.test(lines[i])) p.push(lines[i++]);
-    out.push("<p>" + inline(p.join(" ")) + "</p>");
+    const p = []; while (i<lines.length && lines[i].trim() && !/^(\s*```|#{1,4}\s|\s*([-*+]|\d+\.)\s|\s*>|\s*\|)/.test(lines[i])) p.push(lines[i++]);
+    out.push("<p>" + inl(p.join(" ")) + "</p>");
   }
   return out.join("\n");
 }
@@ -1772,6 +1791,69 @@ function renderConnect() {
   $("#detail").replaceChildren(form);
 }
 
+/* ---- help: the user guides, grouped under headings ---- */
+let guideData = null, guideSel = null;
+const guideText = new Map();
+async function loadGuides() {
+  if (!guideData) {
+    let r = null; try { r = await fetch("/api/guides"); } catch {}
+    guideData = r && r.ok ? await r.json() : {groups: []};
+  }
+  return guideData;
+}
+const guideSlugs = () => guideData.groups.flatMap(g => g.guides).filter(g => g.available);
+function renderGuideList() {
+  const list = $("#list");
+  list.replaceChildren(el("div", {class:"count helphead", text:"Guides"}));
+  for (const g of guideData.groups) {
+    const items = g.guides.filter(it => it.available);
+    if (!items.length) continue;
+    list.append(el("div", {class:"fhead"}, el("span", {text: g.heading})));
+    for (const it of items)
+      list.append(el("div", {class: "prof" + (it.slug === guideSel ? " sel" : ""), onclick: () => openGuide(it.slug)},
+        el("div", {text: it.title}), el("div", {class:"pv", text: it.summary})));
+  }
+}
+/* A guide link: web pages open in a new tab, links to another guide (or a section of one) stay on the Help
+   page, and links to files not on the Help page are shown as plain text. */
+function guideLinker(path) {
+  const bySlug = new Map(guideSlugs().map(g => [g.path, g.slug]));
+  const dir = path.split("/").slice(0, -1);
+  return (text, href) => {
+    if (/^https?:\/\//i.test(href)) return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+    const [file, anchor] = href.split("#");
+    let slug = guideSel;
+    if (file) {
+      const parts = [...dir];
+      for (const seg of file.split("/")) { if (seg === "..") parts.pop(); else if (seg && seg !== ".") parts.push(seg); }
+      slug = bySlug.get(parts.join("/"));
+    }
+    if (!slug) return text;
+    const target = anchor ? `${slug}/${encodeURIComponent(anchor)}` : slug;
+    return '<a href="#help/' + target + '">' + text + "</a>";
+  };
+}
+async function openGuide(slug, anchor) {
+  const known = guideSlugs();
+  if (!known.some(g => g.slug === slug)) slug = known.length ? known[0].slug : null;
+  if (!slug) { $("#detail").replaceChildren(el("div", {class:"empty", text:"No guides are included in this install."})); return; }
+  if (!guideText.has(slug)) {
+    let r = null; try { r = await fetch("/api/guides/" + slug); } catch {}
+    if (!r || !r.ok) { $("#detail").replaceChildren(el("div", {class:"empty", text:"This guide could not be loaded."})); return; }
+    guideText.set(slug, await r.json());
+  }
+  if (view !== "help") return;
+  const g = guideText.get(slug), changed = slug !== guideSel;
+  guideSel = slug;
+  history.replaceState(null, "", "#help/" + slug + (anchor ? "/" + encodeURIComponent(anchor) : ""));
+  if (changed || !$("#detail .guide")) {
+    renderGuideList();
+    $("#detail").replaceChildren(Object.assign(el("article", {class:"guide md"}), {innerHTML: markdown(g.text, guideLinker(g.path))}));
+  }
+  const target = anchor && document.getElementById("g-" + anchor);
+  if (target) target.scrollIntoView(); else if (changed) $("#detail").scrollTop = 0;
+}
+
 /* ---- views ---- */
 async function showView(v, sub) {
   view = v;
@@ -1787,6 +1869,13 @@ async function showView(v, sub) {
     await loadSettings();
     history.replaceState(null, "", "#setup");
     wizStart();
+    return;
+  }
+  if (v === "help") {
+    await loadGuides();
+    const [slug, anchor] = (sub || "").split("/");
+    guideSel = null;
+    await openGuide(slug, anchor && decodeURIComponent(anchor));
     return;
   }
   if (v === "health") {
@@ -1822,6 +1911,12 @@ window.addEventListener("hashchange", () => {
   if (CONTROL && location.hash.startsWith("#connect")) { if (view !== "connect") showView("connect"); return; }
   if (CONTROL && location.hash.startsWith("#setup")) { if (view !== "setup") showView("setup"); return; }
   if (CONTROL && location.hash.startsWith("#settings")) { if (view !== "settings") showView("settings", location.hash.split("/")[1]); return; }
+  const help = location.hash.match(/^#help(?:\/([^/]*)(?:\/(.*))?)?$/);
+  if (CONTROL && help) {
+    if (view !== "help") showView("help", location.hash.slice(6));
+    else openGuide(help[1], help[2] && decodeURIComponent(help[2]));
+    return;
+  }
   if (CONTROL && location.hash.startsWith("#health")) { if (view !== "health") showView("health", decodeURIComponent(location.hash.split("/")[1] || "")); return; }
   const h = hashId();
   if (h && (view !== "jobs" || h !== selected)) { if (view !== "jobs") showView("jobs", h); else select(h); }
@@ -1847,7 +1942,7 @@ if (CONTROL) {
   $("#nav").hidden = false;
   for (const b of document.querySelectorAll(".navb")) b.addEventListener("click", () => showView(b.dataset.view));
   $("#folder").addEventListener("change", e => { jobsProfile = e.target.value; selected = null; thread = null; showView("jobs"); });
-  const start = location.hash.match(/^#(settings|health|setup|connect)(?:\/(.*))?$/);
+  const start = location.hash.match(/^#(settings|health|setup|connect|help)(?:\/(.*))?$/);
   // With no profile yet, the first thing to show is the setup wizard.
   loadSettings().then(() => start ? showView(start[1], start[2] && decodeURIComponent(start[2]))
     : (!Object.keys(settingsData.profiles).length && !settingsData.error && !hashId()) ? showView("setup") : showView("jobs", hashId()));

@@ -40,6 +40,9 @@ WHEEL_REQUIRED = [
     f"{PACKAGE}/static/mermaid.min.js", f"{PACKAGE}/static/mermaid-LICENSE.txt", f"{PACKAGE}/static/diagram_frame.js",
     f"{PACKAGE}/static/mermaid-THIRD-PARTY-NOTICES.txt",
     f"{PACKAGE}/EULA.md", f"{SHIM}/__init__.py", f"{SHIM}/__main__.py",
+    # The control center's Help page (guides.py) reads these.
+    f"{PACKAGE}/guides.py", f"{PACKAGE}/help/README.md", f"{PACKAGE}/help/docs/guides/00-start-here.md",
+    f"{PACKAGE}/help/docs/chatgpt-tunnel.md", f"{PACKAGE}/help/docs/task-templates.md",
 ]
 SDIST_REQUIRED = [
     "pyproject.toml", "README.md", "LICENSE", ".env.example", "docs/permission-modes.md",
