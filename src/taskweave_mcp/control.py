@@ -70,9 +70,9 @@ from .viewer import (
     _read,
     artifact_download,
     artifacts_zip,
-    export_data,
     content_disposition,
     create_viewer_app,
+    export_data,
     is_local_host,
     prompt_preview,
     user_task,
@@ -569,7 +569,8 @@ def create_control_app(
         try:
             body = await run_in_threadpool(artifacts_zip, job_dir)
         except ValueError:
-            return _json({"error": "These artifacts are too large to download as one zip; download them one by one."}, 413)
+            message = "These artifacts are too large to download as one zip; download them one by one."
+            return _json({"error": message}, 413)
         if body is None:
             return _json({"error": "not found"}, 404)
         name = f"taskweave-{job_dir.name[:8]}-artifacts.zip"

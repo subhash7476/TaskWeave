@@ -186,7 +186,9 @@ def test_only_mermaid_files_are_drawn():
 
 NODE_DOM = r"""
 class Node {
-  constructor(tag) { this.tagName = tag; this.children = []; this.attrs = {}; this.className = ""; this.textContent = ""; }
+  constructor(tag) {
+    this.tagName = tag; this.children = []; this.attrs = {}; this.className = ""; this.textContent = "";
+  }
   setAttribute(k, v) { this.attrs[k] = v; } addEventListener() {} append(...k) { this.children.push(...k); }
   replaceChildren(...k) { this.children = k; } remove() {}
 }
@@ -271,10 +273,12 @@ HOSTILE = '<script>alert(1)</script><img src=x onerror=alert(2)><a href="javascr
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_the_exported_file_has_no_script_and_escapes_every_text(tmp_path):
     data = {
-        "report": "# Vendor review\n\nSee " + HOSTILE + "\n\n| a | b |\n|---|---|\n| " + HOSTILE.replace("|", "") + " | 2 |",
+        "report": ("# Vendor review\n\nSee " + HOSTILE + "\n\n| a | b |\n|---|---|\n| "
+                   + HOSTILE.replace("|", "") + " | 2 |"),
         "report_truncated": False, "status": "completed", "finished_at": "2026-11-17T10:00:00+00:00",
         "artifacts": [
-            {"filename": "prices" + HOSTILE + ".csv", "kind": "csv", "text": 'vendor,price\n"' + HOSTILE.replace('"', "'") + '",=1+1\n'},
+            {"filename": "prices" + HOSTILE + ".csv", "kind": "csv",
+             "text": 'vendor,price\n"' + HOSTILE.replace('"', "'") + '",=1+1\n'},
             {"filename": "flow.mmd", "kind": "diagram", "text": "flowchart TD"},
             {"filename": "broken.mmd", "kind": "diagram", "text": HOSTILE},
             {"filename": "notes.md", "kind": "markdown", "text": "# Notes\n" + HOSTILE},
@@ -312,6 +316,7 @@ def test_the_embedded_diagram_round_trips_as_utf8(tmp_path):
 def test_export_is_control_only_and_never_puts_its_html_into_this_page():
     assert "if (!CONTROL) return null;" in function_source("exportBtn")
     run = function_source("exportJob")
-    assert '"X-TaskWeave-Token": BOOT.token' in run and 'new Blob([buildExportHtml(data, drawings)], {type: "text/html"})' in run
+    assert '"X-TaskWeave-Token": BOOT.token' in run
+    assert 'new Blob([buildExportHtml(data, drawings)], {type: "text/html"})' in run
     for name in ("exportJob", "buildExportHtml", "exportArtifact", "exportCsv", "exportRow"):
         assert "innerHTML" not in function_source(name), name
