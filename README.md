@@ -277,7 +277,7 @@ Command line: `taskweave --transport stdio|http [--host 127.0.0.1] [--port 8080]
 
 ## Control center and settings profiles
 
-`taskweave-control` opens a local page (`http://127.0.0.1:8765/`) with five sections (`--setup` opens the first one you need on a new machine):
+`taskweave-control` opens a local page (`http://127.0.0.1:8765/`) with six sections (`--setup` opens the first one you need on a new machine):
 
 - **Jobs**: the session viewer (see below). A picker in the header switches between the default jobs folder and each profile's jobs folder.
   In the control center a job waiting for files has an **Upload files** button (and every control center page shows a banner for each waiting job; see [Files you upload in the control center](#files-you-upload-in-the-control-center)), and a waiting, queued or running turn has a **Cancel job** button. The control center is a separate process from the MCP server, so the click writes a `cancel.request` file in the job's folder; the running server's watchdog notices it within about a second and cancels the job exactly as `cancel_task` does (the job ends `cancelled` with reason `cancelled_by_user`, and `metadata.json` records `cancel_source`: `control_center` or `mcp`). The server writes a small `server.json` heartbeat in the jobs folder every few seconds; if it is missing or stale the page says TaskWeave is not running and the job will be cancelled when it next starts. The read-only viewer has no cancel button. The control center cannot stop a process on its own, so a job whose server is down keeps running until the server returns.
@@ -294,6 +294,7 @@ Command line: `taskweave --transport stdio|http [--host 127.0.0.1] [--port 8080]
   Only a short list of commands is ever run, never through a shell, with keys and tokens removed from their environment; the control center makes no network request other than to the loopback address the offline proxy reports. The tunnel profile, starting the tunnel and the connector are still the manual steps below.
 - **Settings**: create, edit and delete **profiles**. A profile holds a root folder, the workspace, read-only data folders, the jobs folder, the Claude CLI path, the permission cap, web access, concurrency, timeout, retention, the daily and monthly budgets, the tool names, the viewer URL, following running jobs, desktop notifications, the request metadata probe (diagnostic), and the model policy (allowed models, default model, allowed effort levels, default effort, cost cap per job, fallback model).
 - **Health**: checks whether a profile (or the `TASKWEAVE_*` variables of the window that started the control center) is ready to run jobs. See [Health checks](#health-checks).
+- **Help**: the user guides, listed under **Guides** in five groups (Getting started, Connect a client, Getting work done, Upkeep and troubleshooting, Reference) and shown inside the page. Links between guides stay on the Help page, links to a README section open that section, and web links open in a new tab. The guides ship inside the package, so Help works offline and shows the guides for the installed version.
 
 ```bash
 taskweave-control                       # settings file: $TASKWEAVE_CONFIG or the per-user taskweave.toml

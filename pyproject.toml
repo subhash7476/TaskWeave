@@ -57,6 +57,14 @@ packages = ["src/taskweave_mcp", "src/claude_research_bridge"]
 [tool.hatch.build.targets.wheel.force-include]
 # The licence agreement ships inside the package too, next to the code it covers.
 "EULA.md" = "taskweave_mcp/EULA.md"
+# The guides shown on the control center's Help page (taskweave_mcp/guides.py), in the repository's layout so
+# links between them still resolve.
+"README.md" = "taskweave_mcp/help/README.md"
+"docs/guides" = "taskweave_mcp/help/docs/guides"
+"docs/chatgpt-tunnel.md" = "taskweave_mcp/help/docs/chatgpt-tunnel.md"
+"docs/task-templates.md" = "taskweave_mcp/help/docs/task-templates.md"
+"docs/permission-modes.md" = "taskweave_mcp/help/docs/permission-modes.md"
+"docs/docker.md" = "taskweave_mcp/help/docs/docker.md"
 
 [tool.hatch.build.targets.sdist]
 include = ["/src", "/tests", "/docs", "/scripts", "/README.md", "/LICENSE", "/pyproject.toml", "/.env.example", "/constraints.txt", "/EULA.md"]

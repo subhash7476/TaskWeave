@@ -125,6 +125,24 @@ def test_guide_changes_additions_and_removals_pass(tmp_path, capsys):
     assert "docs/guides/01-install.md" in out and "docs/guides/02-next.md" in out
 
 
+def test_the_wheels_help_copies_of_guides_and_readme_may_change(tmp_path, capsys):
+    a = build(tmp_path / "a", "0.2.0rc1", wheel_extra={
+        "taskweave_mcp/help/README.md": "old\n", "taskweave_mcp/help/docs/guides/01-install.md": "old\n",
+    })
+    b = build(tmp_path / "b", "0.2.0rc1", wheel_extra={
+        "taskweave_mcp/help/README.md": "new\n", "taskweave_mcp/help/docs/guides/01-install.md": "new\n",
+        "taskweave_mcp/help/docs/guides/02-next.md": "added\n",
+    })
+    assert cd.main([str(a), str(b)]) == 0
+    c = build(tmp_path / "c", "0.2.0rc1", wheel_extra={
+        "taskweave_mcp/help/README.md": "old\n", "taskweave_mcp/help/docs/guides/01-install.md": "old\n",
+        "taskweave_mcp/help/docs/docker.md": "not a numbered guide\n",
+    })
+    capsys.readouterr()
+    assert cd.main([str(a), str(c)]) != 0
+    assert "help/docs/docker.md was added" in capsys.readouterr().out
+
+
 def test_a_source_change_fails(tmp_path, capsys):
     a = build(tmp_path / "a", "0.2.0rc1")
     b = build(tmp_path / "b", "0.2.0rc1", source="changed\n")
