@@ -25,7 +25,7 @@ def setup(tmp_path, fake_bin, monkeypatch):
     (d / REPLY_ARTIFACTS_DIR).mkdir(parents=True)
     (d / "metadata.json").write_text(json.dumps({
         "job_id": JOB, "status": "completed", "finished_at": "2026-11-17T10:00:00+00:00", "model": "claude-x",
-        "cost_usd": 1.23, "folder": "client-a", "data_dirs": [str(tmp_path / "private")]}), encoding="utf-8")
+        "cost_usd": 1.23, "folder": "client-a", "data_dirs": [str(tmp_path / "DATA-DIR-ONLY")]}), encoding="utf-8")
     (d / "prompt.txt").write_text("PROMPT-ONLY text the client never sees", encoding="utf-8")
     (d / "stderr.txt").write_text("STDERR-ONLY text", encoding="utf-8")
     (d / "report.txt").write_text(f"# Vendor review\n\nKey {SECRET} found in {tmp_path}.", encoding="utf-8")
@@ -69,7 +69,8 @@ def test_the_export_holds_the_redacted_report_and_artifacts_only(setup):
 
 def test_the_export_never_carries_the_prompt_stderr_or_metadata(setup):
     text = json.dumps(viewer.export_data(setup[1] / JOB))
-    for private in ("PROMPT-ONLY", "STDERR-ONLY", "claude-x", "1.23", "client-a", "private", "data_dirs"):
+    # Markers that cannot occur in the temp path the report names (macOS temp paths start with /private/var).
+    for private in ("PROMPT-ONLY", "STDERR-ONLY", "claude-x", "1.23", "client-a", "DATA-DIR-ONLY", "data_dirs"):
         assert private not in text, private
 
 
