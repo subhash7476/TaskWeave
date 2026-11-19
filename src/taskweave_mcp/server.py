@@ -51,8 +51,9 @@ SUMMARY_FOLDERS = 30
 PROMPT_FOLDER_RULES = """Pass the folder's name whenever the user's task is about one of these folders, even
 if the user only mentions it in passing. When the user gives a path, omit folder and
 let the path choose it: folder takes only a folder's name, never a path or part of
-one. A client that cannot pass folder may put #name in the prompt instead (for example #{example}); the prompt reaches the model
-unchanged. The job runs in the folder named by the first of these: the folder
+one. A client that cannot pass folder may put #name in the prompt instead
+(for example #{example}); the prompt reaches the model unchanged. The job runs in
+the folder named by the first of these: the folder
 argument; a #name tag in the prompt; for a follow-up turn (with thread_id), its
 thread's folder; the full path of one of these folders written in the prompt; the
 operator's default ({default_folder}). Only these folders can be used, and a job

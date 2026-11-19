@@ -64,7 +64,8 @@ def test_one_artifact_downloads_under_its_own_name(client):
     assert r.status_code == 200 and r.content == b"name,total\nalpha,1\n"
     assert r.headers["content-type"] == "application/octet-stream"  # never rendered
     assert r.headers["content-disposition"] == "attachment; filename=\"counts.csv\"; filename*=UTF-8''counts.csv"
-    assert r.headers["x-content-type-options"] == "nosniff" and "default-src 'none'" in r.headers["content-security-policy"]
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert "default-src 'none'" in r.headers["content-security-policy"]
 
 
 def test_binary_artifacts_download_with_the_last_part_of_their_name(client):
