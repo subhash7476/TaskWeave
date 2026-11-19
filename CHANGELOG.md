@@ -2,6 +2,13 @@
 
 All notable changes to TaskWeave. Releases are published on the public TaskWeave releases page (https://github.com/subhash7476/taskweave-releases/releases); TaskWeave is not published to PyPI.
 
+## Unreleased
+
+### Fixed
+
+- **Uninstalling on Windows removes TaskWeave's private Python too.** `taskweave uninstall` and the Uninstall button under Settings, Apps removed the program but left the `python` folder in the install folder when the installer had downloaded its own Python. The uninstaller runs on that Python, so it deletes the folder a few seconds after it exits; that command was passed to `cmd.exe` with its quotes escaped for the C runtime, and `rmdir` rejected the path. Found by the pre-final checks on 0.3.0rc4. If 0.3.0rc4 or older left that folder, delete it by hand.
+- **"Codex CLI", not "Codex CLI CLI".** Settings labels, the Health card, start-up errors and job errors no longer add a second "CLI" to a provider whose name already ends in it. Claude's wording ("Claude Code CLI") is unchanged.
+
 ## 0.3.0rc4 (2026-11-19)
 
 Fourth release candidate for 0.3.0. The control center can now download a job's files, show CSV files as tables, draw Mermaid diagrams, export a job as one HTML file to send to someone, and show the user guides on a new Help page. A client can lower the cost cap for one job. This candidate also has fixes from a review of the permission modes, including two changes in behavior (see Changed). Install it with `-Tag v0.3.0rc4` (`--tag v0.3.0rc4` on macOS and Linux), and refresh the TaskWeave connector in ChatGPT afterwards, so it sees the new `max_cost_usd` argument.

@@ -168,14 +168,15 @@ def provider_fields(provider_id: str) -> tuple[Field, ...]:
     """The settings of one provider other than Claude: its CLI path and model policy."""
     spec = catalog.spec(provider_id)
     name = spec.display_name
+    cli = catalog.cli_name(provider_id)
     env = lambda suffix: cfg.provider_setting(provider_id, suffix)  # noqa: E731
     out = [
-        Field(f"{provider_id}_bin", f"{name} CLI", "path", env("BIN"), True,
-              f"Path to the {name} CLI. Empty: found on PATH.", provider=provider_id),
+        Field(f"{provider_id}_bin", cli, "path", env("BIN"), True,
+              f"Path to the {cli}. Empty: found on PATH.", provider=provider_id),
         Field(f"{provider_id}_models", "Allowed models", "list", env("MODELS"), False,
               "Models a client may choose per job. Empty: any model.", provider=provider_id),
         Field(f"{provider_id}_default_model", "Default model", "text", env("DEFAULT_MODEL"), False,
-              f"Used when the client does not choose. Empty: the {name} CLI's default.", provider=provider_id),
+              f"Used when the client does not choose. Empty: the {cli}'s default.", provider=provider_id),
     ]
     if spec.effort_levels:
         out += [
@@ -183,7 +184,7 @@ def provider_fields(provider_id: str) -> tuple[Field, ...]:
                   "Effort levels a client may choose per job. None ticked: any level.", spec.effort_levels,
                   provider=provider_id),
             Field(f"{provider_id}_default_effort", "Default effort", "choice", env("DEFAULT_EFFORT"), False,
-                  f"Used when the client does not choose. Empty: the {name} CLI's default.", spec.effort_levels,
+                  f"Used when the client does not choose. Empty: the {cli}'s default.", spec.effort_levels,
                   provider=provider_id),
         ]
     if spec.enforces_cost_cap:

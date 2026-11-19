@@ -62,6 +62,16 @@ def display_name(provider_id: object) -> str:
     return str(provider_id) if provider_id else "Claude Code"  # old jobs without provider: Claude
 
 
+def cli_label(name: str) -> str:
+    """A provider's name as its CLI: "Claude Code" gives "Claude Code CLI", "Codex CLI" stays as it is."""
+    return name if name.endswith("CLI") else f"{name} CLI"
+
+
+def cli_name(provider_id: object) -> str:
+    """The provider's CLI for people, from its id."""
+    return cli_label(display_name(provider_id))
+
+
 def child_env(provider_id: str, pass_env: tuple[str, ...] = (),
               base: Mapping[str, str] | None = None) -> dict[str, str]:
     """The environment for one provider's CLI: its own variables, never another provider's."""
