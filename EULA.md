@@ -1,6 +1,6 @@
 # TaskWeave End User License Agreement
 
-**Version 2026-11-03-draft.** This is a draft written for review. It is not legal advice and has not been reviewed by a lawyer. It must be reviewed, and the placeholders in square brackets filled in, before it is published with a release. When this text changes, change `EULA_VERSION` in `scripts/taskweave_install.py` too, so that people are asked to accept the new text.
+**Version 2027-01-02-draft.** This is a draft written for review. It is not legal advice and has not been reviewed by a lawyer. It must be reviewed, and the placeholders in square brackets filled in, before it is published with a release. When this text changes, change `EULA_VERSION` in `scripts/taskweave_install.py` too, so that people are asked to accept the new text.
 
 This agreement is between you (an individual, or the organisation you install TaskWeave for) and [Licensor legal name], [address] ("we", "us"). By typing **yes** in the installer, passing `--accept-eula`, or installing or using TaskWeave in any other way, you accept this agreement. If you do not accept it, do not install or use TaskWeave.
 
@@ -17,11 +17,11 @@ We grant you a non-exclusive, non-transferable, revocable licence, at no charge,
 Unless the law where you live allows it in spite of this agreement, you may not:
 
 - sell, rent, lease, sublicense or redistribute TaskWeave, or offer it to others as a hosted service;
-- publish TaskWeave or its source code, or a modified version of either;
+- redistribute or publish copies of TaskWeave's source code, or publish a modified version of TaskWeave or of its source code;
 - remove or change copyright notices or this agreement;
 - use TaskWeave to break the law or someone else's rights, or to get around the terms of the services it connects to.
 
-TaskWeave is distributed as Python source code. Being able to read the code does not give you more rights than this agreement does.
+We publish TaskWeave's source code so that you can read and review it, and TaskWeave is distributed as Python source code. Being able to read the code, in the public source repository or in a released package, does not give you more rights than this agreement does. Viewing and forking the source repository on GitHub, as GitHub's terms of service allow, is not a breach of this section.
 
 ## 4. Other services and your accounts
 

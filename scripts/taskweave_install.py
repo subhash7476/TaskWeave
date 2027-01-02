@@ -48,7 +48,7 @@ GITHUB_API = "https://api.github.com"
 USER_AGENT = "taskweave-installer"
 DOWNLOAD_PAGE = f"https://github.com/{PUBLIC_REPO}/releases/latest"
 EULA_NAME = "EULA.md"
-EULA_VERSION = "2026-11-03-draft"  # change it whenever EULA.md changes, so people accept the new text
+EULA_VERSION = "2027-01-02-draft"  # change it whenever EULA.md changes, so people accept the new text
 EULA_URL = f"https://github.com/{PUBLIC_REPO}/blob/main/{EULA_NAME}"
 INSTALL_RECORD = "install.json"  # in the install root: what this installer did, for updates and uninstall
 # When no Python 3.10+ is found, install.ps1 and install.sh fetch Astral's uv and let it install a private
