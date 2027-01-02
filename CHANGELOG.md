@@ -2,6 +2,13 @@
 
 All notable changes to TaskWeave. Releases are published on the public TaskWeave releases page (https://github.com/subhash7476/taskweave-releases/releases); TaskWeave is not published to PyPI.
 
+## Unreleased
+
+### Changed
+
+- **The source code is public, and still proprietary.** The TaskWeave source repository can now be read by anyone, so that the code can be reviewed. It is not open source: `LICENSE` and the EULA still say what you may do with it. Downloads and support stay on the releases page and its Issues.
+- **New EULA version (2027-01-02-draft).** Section 3 now says that reading the published source, or viewing and forking it on GitHub, is allowed, while redistributing it or publishing a modified version is not. The installer asks you to accept the new text once.
+
 ## 0.3.0rc5 (2026-11-19)
 
 Fifth release candidate for 0.3.0, with two fixes found by the pre-final checks on 0.3.0rc4. Nothing else changed. Install it with `-Tag v0.3.0rc5` (`--tag v0.3.0rc5` on macOS and Linux), or `taskweave update --tag v0.3.0rc5`.

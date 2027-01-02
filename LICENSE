@@ -3,5 +3,9 @@ Proprietary notice
 TaskWeave is proprietary software. All rights reserved.
 
 Using TaskWeave is licensed only under the TaskWeave End User License Agreement (EULA.md, published
-with every release and shown by the installer). No other license is granted. Access to this source
-repository, or to the source code inside a released package, gives no further rights.
+with every release and shown by the installer). No other license is granted.
+
+The source code is published so that anyone can read and review it. It is not open source. Being
+able to read this repository, or the source code inside a released package, gives no further rights:
+you may not copy, modify, redistribute or publish it, except as the EULA allows or as GitHub's Terms
+of Service allow for viewing and forking on github.com.
